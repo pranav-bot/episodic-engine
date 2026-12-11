@@ -2,7 +2,11 @@ import json
 
 import pytest
 
-from episodic.ingest.markdown_node import ingest_markdown_node, parse_markdown_node
+from episodic.ingest.markdown_node import (
+    ingest_file_context,
+    ingest_markdown_node,
+    parse_markdown_node,
+)
 from episodic.model.document import load_graph
 from episodic.model.identity import node_id
 
@@ -89,3 +93,81 @@ def test_load_graph_rejects_a_legacy_node(tmp_path):
 
     with pytest.raises(ValueError, match="invalid graph.json"):
         load_graph(graph)
+
+
+def test_ingest_file_context_writes_md_in_graph_dir_and_links_nodes(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    source = repo / "billing.ts"
+    source.write_text("export function charge() {}\n", encoding="utf-8")
+    peer = repo / "auth.py"
+    peer.write_text("def verify(): pass\n", encoding="utf-8")
+
+    graph_dir = tmp_path / "graph"
+    graph_dir.mkdir()
+    graph = graph_dir / "graph.json"
+    peer_id = node_id("file", str(peer.resolve()), "auth.py")
+    graph.write_text(
+        json.dumps(
+            {
+                "name": "app",
+                "nodes": [
+                    {
+                        "id": peer_id,
+                        "type": "file",
+                        "label": "auth.py",
+                        "provenance": {"source_path": str(peer.resolve()), "locator": None},
+                    }
+                ],
+                "edges": [],
+                "payloads": {},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    result = ingest_file_context(
+        source,
+        graph,
+        "# Billing\n\nCharges cards.\n\n## API {references}\n\nCalls verify.\n",
+        links=[
+            {"target": peer_id, "type": "references"},
+            {"source": node_id("file", str(source.resolve()), "billing.ts"), "target": peer_id, "type": "calls"},
+        ],
+    )
+
+    context_file = graph_dir / "context" / f"billing.ts-{result['file_id'][:8]}.md"
+    assert result["created"] is True
+    assert result["context_path"] == str(context_file)
+    assert context_file.is_file()
+    assert not (repo / "billing.ts.md").exists()
+
+    _, loaded = load_graph(graph)
+    assert result["file_id"] in loaded.neighbors(result["document_id"], edge_type="describes")
+    assert peer_id in loaded.neighbors(result["document_id"], edge_type="references")
+    assert peer_id in loaded.neighbors(result["file_id"], edge_type="calls")
+    assert len(result["chunk_ids"]) == 2
+
+    updated = ingest_file_context(source, graph, "# Billing\n\nUpdated.\n")
+    assert updated["created"] is False
+    assert updated["file_id"] == result["file_id"]
+
+
+def test_ingest_file_context_rejects_missing_link_target_without_leaving_file(tmp_path):
+    source = tmp_path / "app.ts"
+    source.write_text("export const x = 1;\n", encoding="utf-8")
+    graph_dir = tmp_path / "graph"
+    graph_dir.mkdir()
+    graph = graph_dir / "graph.json"
+    graph.write_text('{"name": "app", "nodes": [], "edges": [], "payloads": {}}\n', encoding="utf-8")
+
+    with pytest.raises(KeyError, match="missing-id"):
+        ingest_file_context(
+            source,
+            graph,
+            "# App\n\nDetails.\n",
+            links=[{"target": "missing-id", "type": "references"}],
+        )
+
+    assert not (graph_dir / "context").exists()
