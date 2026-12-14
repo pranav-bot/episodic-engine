@@ -2,6 +2,7 @@ name: Episodic CI
 
 on:
   push:
+    branches: [master]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -15,7 +16,36 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  episodic-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out Episodic Engine
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install Episodic Engine
+        run: uv sync --locked --extra dev
+
+      - name: Test Episodic Engine
+        run: uv run pytest -q
+
+      - name: Check CLI entrypoints
+        run: |
+          uv run episodic --help
+          uv run episodic-mcp --help
+
+  mcp-sonar-stdio-contract:
+    needs: episodic-tests
     runs-on: ubuntu-latest
     steps:
       - name: Check out Episodic Engine
@@ -54,10 +84,6 @@ jobs:
         working-directory: episodic-engine
         run: uv sync --locked --extra dev
 
-      - name: Test Episodic Engine
-        working-directory: episodic-engine
-        run: uv run pytest -q
-
       - name: Install mcp-sonar
         working-directory: mcp-sonar
         run: uv sync --locked --group dev
@@ -66,14 +92,12 @@ jobs:
         working-directory: mcp-sonar
         run: uv run pytest -q
 
-      - name: Prepare isolated graph home
-        run: mkdir -p "$RUNNER_TEMP/episodic-home"
-
       - name: Run graph-creation suite
         working-directory: mcp-sonar
         env:
-          HOME: ${{ runner.temp }}/episodic-home
+          HOME: ${{ runner.temp }}/episodic-ci-home
         run: |
+          mkdir -p "$HOME"
           uv run sonar run \
             --config config/targets.episodic.example.yaml \
             --target episodic-engine \

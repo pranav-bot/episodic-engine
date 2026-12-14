@@ -30,7 +30,7 @@ source .venv/bin/activate
 pip install -e ".[dev]"
 ```
 
-Run the test suite (77 unit and integration tests):
+Run the unit and integration test suites:
 
 ```bash
 uv run pytest -q
@@ -38,7 +38,7 @@ uv run pytest -q
 
 ## Cross-repository graph-creation CI
 
-The `.github/workflows/episodic-ci.yml` workflow is the sole CI pipeline for testing Episodic Engine through mcp-sonar. It runs both repositories' test suites in their own locked environments, then exercises graph creation, registration, Markdown ingestion, and neighbor lookup over Episodic's stdio MCP server. The Sonar report is uploaded as a workflow artifact.
+The `.github/workflows/episodic-ci.yml` workflow is the sole CI pipeline for testing Episodic Engine through mcp-sonar. Its first job runs the full Episodic test suite and CLI help checks. After it passes, a second job installs both projects in separate locked environments, runs mcp-sonar's full test suite, then checks creation-profile schemas, graph creation, Markdown and file ingestion, refresh/link preservation, neighbor lookup, and expected error codes over stdio. The Sonar JSON report is uploaded as a workflow artifact, including when the integration fails.
 
 Pushes and pull requests use mcp-sonar's `main` branch. To test a coordinated mcp-sonar branch, run this workflow with `workflow_dispatch` and set `mcp_sonar_ref` to that branch, tag, or commit. See the [mcp-sonar README](https://github.com/pranav-bot/mcp-sonar#test-episodic-engine-graph-creation) for the local suite command and target configuration.
 
