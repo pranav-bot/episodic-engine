@@ -239,6 +239,7 @@ source = { editable = "." }
 dependencies = [
     { name = "mcp" },
     { name = "typer" },
+    { name = "typing-extensions" },
 ]
 
 [package.optional-dependencies]
@@ -251,6 +252,7 @@ requires-dist = [
     { name = "mcp", specifier = ">=2.3.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "typer", specifier = ">=0.12" },
+    { name = "typing-extensions", specifier = ">=4.0" },
 ]
 provides-extras = ["dev"]
 
