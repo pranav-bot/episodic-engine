@@ -180,3 +180,531 @@ def test_parse_args_and_http_transport_dispatch(monkeypatch):
 def test_streamable_http_app_mounts_mcp_route():
     routes = {route.path for route in build_server().streamable_http_app().routes}
     assert "/mcp" in routes
+
+
+def test_concurrent_writes_to_same_graph_preserve_all_updates(monkeypatch, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    files = []
+    for i in range(10):
+        f = repo / f"mod_{i}.ts"
+        f.write_text(f"export const v{i} = {i};\n", encoding="utf-8")
+        files.append(f)
+
+    server = build_server()
+    _call_tool(server, "create_graph", {"name": "Concurrent"})
+
+    def ingest_one(index: int) -> dict:
+        return _call_tool(
+            server,
+            "ingest_file",
+            {
+                "name": "Concurrent",
+                "source": str(files[index]),
+                "markdown": f"# Module {index}\n\nDetails {index}.\n",
+            },
+        )
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(ingest_one, range(len(files))))
+
+    def link_one(index: int) -> dict:
+        nxt = (index + 1) % len(results)
+        return _call_tool(
+            server,
+            "link",
+            {
+                "name": "Concurrent",
+                "source": results[index]["file_id"],
+                "target": results[nxt]["file_id"],
+                "edge_type": "calls",
+            },
+        )
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        list(pool.map(link_one, range(len(files))))
+
+    nodes = _call_tool(server, "list_nodes", {"name": "Concurrent", "limit": 200})["nodes"]
+    file_labels = {n["label"] for n in nodes if n["type"] == "file"}
+    assert file_labels == {f"mod_{i}.ts" for i in range(10)}
+    for i in range(len(results)):
+        nxt = (i + 1) % len(results)
+        neighbors = _call_tool(
+            server,
+            "neighbors",
+            {"name": "Concurrent", "node": results[i]["file_id"], "edge_type": "calls"},
+        )["neighbors"]
+        assert [item["id"] for item in neighbors] == [results[nxt]["file_id"]]
+
+
+def test_create_graph_tool_rejects_duplicate_name_cleanly(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    server = build_server()
+
+    created = _call_tool(server, "create_graph", {"name": "Shared"})
+    other_dir = tmp_path / "other"
+
+    with pytest.raises(ToolError, match="already registered"):
+        asyncio.run(server.call_tool("create_graph", {"name": "Shared", "directory": str(other_dir)}))
+
+    assert not (other_dir / "graph.json").exists()
+    listed = _call_tool(server, "list_graphs", {})["graphs"]
+    assert [(item["name"], item["path"]) for item in listed] == [("Shared", created["path"])]
+
+
+def test_http_transport_rejects_non_loopback_without_allow_remote_or_token(monkeypatch):
+    calls = []
+
+    class FakeServer:
+        def run(self, **kwargs):
+            calls.append(kwargs)
+
+    monkeypatch.setattr("episodic.mcp_server.build_server", lambda *a, **kw: FakeServer())
+
+    with pytest.raises(ValueError, match="non-loopback"):
+        main(["--transport", "streamable-http", "--host", "0.0.0.0"])
+    with pytest.raises(ValueError, match="non-loopback"):
+        main(["--transport", "sse", "--host", "192.168.1.20"])
+    with pytest.raises(ValueError, match="bearer token"):
+        main(["--transport", "streamable-http", "--host", "0.0.0.0", "--token", "   "])
+
+    main(["--transport", "streamable-http", "--host", "localhost"])
+    main(["--transport", "streamable-http", "--host", "::1"])
+    main(["--transport", "streamable-http", "--host", "0.0.0.0", "--allow-remote"])
+    main(["--transport", "sse", "--host", "0.0.0.0", "--token", "secret-token"])
+
+    assert calls == [
+        {"transport": "streamable-http", "host": "localhost", "port": 8000},
+        {"transport": "streamable-http", "host": "::1", "port": 8000},
+        {"transport": "streamable-http", "host": "0.0.0.0", "port": 8000},
+        {"transport": "sse", "host": "0.0.0.0", "port": 8000},
+    ]
+
+
+def test_http_transport_enforces_bearer_token_and_restricts_create_graph_directory(monkeypatch, tmp_path):
+    from starlette.testclient import TestClient
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    server = build_server(token="top-secret")
+
+    with TestClient(server.sse_app(), base_url="http://127.0.0.1:8000") as sse_client:
+        assert sse_client.get("/sse").status_code == 401
+        assert sse_client.post("/messages/", json={}).status_code == 401
+
+    with TestClient(server.streamable_http_app(), base_url="http://127.0.0.1:8000") as client:
+        assert client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "initialize"}).status_code == 401
+        assert (
+            client.post(
+                "/mcp",
+                headers={"Authorization": "Bearer wrong"},
+                json={"jsonrpc": "2.0", "id": 1, "method": "initialize"},
+            ).status_code
+            == 401
+        )
+
+        headers = {
+            "Authorization": "Bearer top-secret",
+            "Accept": "application/json, text/event-stream",
+        }
+        init = client.post(
+            "/mcp",
+            headers=headers,
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": {"name": "test", "version": "1.0"},
+                },
+            },
+        )
+        assert init.status_code == 200
+        headers["mcp-session-id"] = init.headers["mcp-session-id"]
+
+        client.post(
+            "/mcp",
+            headers=headers,
+            json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+        )
+
+        outside = tmp_path / "outside"
+        rejected = client.post(
+            "/mcp",
+            headers=headers,
+            json={
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "create_graph",
+                    "arguments": {"name": "Escaped", "directory": str(outside)},
+                },
+            },
+        )
+        assert rejected.status_code == 200
+        rejected_body = _parse_sse_or_json(rejected)
+        assert rejected_body["result"]["isError"] is True
+        assert "graphs directory" in rejected_body["result"]["content"][0]["text"]
+        assert not (outside / "graph.json").exists()
+
+        managed = tmp_path / "home" / ".episodic" / "graphs" / "custom-dir"
+        allowed = client.post(
+            "/mcp",
+            headers=headers,
+            json={
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "create_graph",
+                    "arguments": {"name": "Managed", "directory": str(managed)},
+                },
+            },
+        )
+        assert allowed.status_code == 200
+        allowed_body = _parse_sse_or_json(allowed)
+        assert not allowed_body["result"].get("isError", False)
+        assert (managed / "graph.json").is_file()
+
+
+def _parse_sse_or_json(response) -> dict:
+    if response.headers.get("content-type", "").startswith("application/json"):
+        return response.json()
+    for line in response.text.splitlines():
+        if line.startswith("data: "):
+            return json.loads(line[len("data: "):])
+    raise AssertionError(f"unexpected response payload: {response.text}")
+
+
+def test_get_payload_handles_missing_and_binary_payloads(monkeypatch, tmp_path):
+    import base64
+
+    import episodic.graph as graph_store
+    from episodic.model.document import load_graph, save_graph
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "mod.py").write_text("def compute():\n    return 42\n", encoding="utf-8")
+
+    server = build_server()
+    _call_tool(server, "create_context_graph", {"folder": str(repo), "name": "Payloads"})
+
+    file_node = _call_tool(server, "list_nodes", {"name": "Payloads", "node_type": "file"})["nodes"][0]
+    symbol_node = _call_tool(server, "list_nodes", {"name": "Payloads", "node_type": "symbol"})["nodes"][0]
+
+    file_payload = _call_tool(server, "get_payload", {"name": "Payloads", "node": file_node["id"]})
+    assert file_payload["payload"] is None
+    assert file_payload["provenance"]["source_path"].endswith("mod.py")
+
+    symbol_payload = _call_tool(server, "get_payload", {"name": "Payloads", "node": symbol_node["id"]})
+    assert symbol_payload["payload"] is None
+
+    raw_binary = b"\x89PNG\r\n\x1a\n\x00\xff\xfe\xfd"
+    graph_path = graph_store.resolve_registered_graph("Payloads")
+    gname, graph = load_graph(graph_path)
+    graph.put_payload(file_node["id"], raw_binary)
+    save_graph(graph_path, gname, graph)
+
+    binary_payload = _call_tool(server, "get_payload", {"name": "Payloads", "node": file_node["id"]})
+    assert binary_payload["payload"] == {"base64": base64.b64encode(raw_binary).decode("ascii")}
+    assert base64.b64decode(binary_payload["payload"]["base64"]) == raw_binary
+
+
+def test_sse_app_mounts_sse_route():
+    routes = {route.path for route in build_server().sse_app().routes}
+    assert "/sse" in routes
+
+
+def test_list_nodes_enforces_limit_bounds(monkeypatch, tmp_path):
+    from episodic.mcp_server import list_nodes_tool
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    server = build_server()
+    _call_tool(server, "create_graph", {"name": "Bounded"})
+
+    for bad_limit in (0, -1, 2001):
+        with pytest.raises(ToolError, match="limit must be between 1 and 2000"):
+            asyncio.run(server.call_tool("list_nodes", {"name": "Bounded", "limit": bad_limit}))
+
+    for bool_limit in (True, False):
+        with pytest.raises(ToolError, match="valid integer"):
+            asyncio.run(server.call_tool("list_nodes", {"name": "Bounded", "limit": bool_limit}))
+        with pytest.raises(ValueError, match="limit must be between 1 and 2000"):
+            list_nodes_tool("Bounded", limit=bool_limit)
+
+    assert _call_tool(server, "list_nodes", {"name": "Bounded", "limit": 1})["count"] == 0
+    assert _call_tool(server, "list_nodes", {"name": "Bounded", "limit": 2000})["count"] == 0
+
+
+def test_create_graph_tool_rejects_empty_directory(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    server = build_server()
+
+    for empty_dir in ("", "   "):
+        with pytest.raises(ToolError, match="cannot be empty"):
+            asyncio.run(server.call_tool("create_graph", {"name": "EmptyDir", "directory": empty_dir}))
+
+
+def test_sse_authenticated_stream_enforces_create_graph_directory_restriction(monkeypatch, tmp_path):
+    import anyio
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    server = build_server(token="top-secret")
+    app = server.sse_app()
+
+    async def exercise() -> tuple[dict, dict]:
+        to_client_send, to_client_recv = anyio.create_memory_object_stream(100)
+        from_client_send, from_client_recv = anyio.create_memory_object_stream(100)
+
+        async def sse_send(msg):
+            await to_client_send.send(msg)
+
+        async def sse_recv():
+            return await from_client_recv.receive()
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": "/sse",
+            "raw_path": b"/sse",
+            "query_string": b"",
+            "headers": [
+                (b"host", b"127.0.0.1:8000"),
+                (b"authorization", b"Bearer top-secret"),
+            ],
+            "client": ("127.0.0.1", 12345),
+            "server": ("127.0.0.1", 8000),
+        }
+
+        async def post_msg(path_and_query: str, body: dict) -> list[dict]:
+            path, _, qs = path_and_query.partition("?")
+            payload = json.dumps(body).encode("utf-8")
+            sent = False
+
+            async def recv():
+                nonlocal sent
+                if not sent:
+                    sent = True
+                    return {"type": "http.request", "body": payload, "more_body": False}
+                return {"type": "http.disconnect"}
+
+            responses: list[dict] = []
+
+            async def snd(msg):
+                responses.append(msg)
+
+            await app(
+                {
+                    "type": "http",
+                    "asgi": {"version": "3.0"},
+                    "http_version": "1.1",
+                    "method": "POST",
+                    "scheme": "http",
+                    "path": path,
+                    "raw_path": path.encode(),
+                    "query_string": qs.encode(),
+                    "headers": [
+                        (b"host", b"127.0.0.1:8000"),
+                        (b"authorization", b"Bearer top-secret"),
+                        (b"content-type", b"application/json"),
+                        (b"content-length", str(len(payload)).encode()),
+                    ],
+                    "client": ("127.0.0.1", 12345),
+                    "server": ("127.0.0.1", 8000),
+                },
+                recv,
+                snd,
+            )
+            return responses
+
+        outside = tmp_path / "outside"
+        managed = tmp_path / "home" / ".episodic" / "graphs" / "sse-managed"
+        results: dict[int, dict] = {}
+
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(app, scope, sse_recv, sse_send)
+            endpoint = None
+            while True:
+                msg = await to_client_recv.receive()
+                if msg["type"] == "http.response.start":
+                    assert msg["status"] == 200
+                elif msg["type"] == "http.response.body":
+                    text = msg.get("body", b"").decode("utf-8")
+                    for line in text.splitlines():
+                        if not line.startswith("data: "):
+                            continue
+                        data = line[len("data: "):]
+                        if endpoint is None:
+                            endpoint = data
+                            res = await post_msg(
+                                endpoint,
+                                {
+                                    "jsonrpc": "2.0",
+                                    "id": 1,
+                                    "method": "initialize",
+                                    "params": {
+                                        "protocolVersion": "2025-03-26",
+                                        "capabilities": {},
+                                        "clientInfo": {"name": "test", "version": "1.0"},
+                                    },
+                                },
+                            )
+                            assert res[0]["status"] == 202
+                        else:
+                            parsed = json.loads(data)
+                            results[parsed["id"]] = parsed
+                            if parsed["id"] == 1:
+                                await post_msg(endpoint, {"jsonrpc": "2.0", "method": "notifications/initialized"})
+                                res = await post_msg(
+                                    endpoint,
+                                    {
+                                        "jsonrpc": "2.0",
+                                        "id": 2,
+                                        "method": "tools/call",
+                                        "params": {
+                                            "name": "create_graph",
+                                            "arguments": {"name": "BadSSE", "directory": str(outside)},
+                                        },
+                                    },
+                                )
+                                assert res[0]["status"] == 202
+                            elif parsed["id"] == 2:
+                                res = await post_msg(
+                                    endpoint,
+                                    {
+                                        "jsonrpc": "2.0",
+                                        "id": 3,
+                                        "method": "tools/call",
+                                        "params": {
+                                            "name": "create_graph",
+                                            "arguments": {"name": "GoodSSE", "directory": str(managed)},
+                                        },
+                                    },
+                                )
+                                assert res[0]["status"] == 202
+                            elif parsed["id"] == 3:
+                                await from_client_send.send({"type": "http.disconnect"})
+                                tg.cancel_scope.cancel()
+                                return results[2], results[3]
+
+    rejected, allowed = anyio.run(exercise)
+    assert rejected["result"]["isError"] is True
+    assert "graphs directory" in rejected["result"]["content"][0]["text"]
+    assert not (tmp_path / "outside" / "graph.json").exists()
+    assert not allowed["result"].get("isError", False)
+    assert (tmp_path / "home" / ".episodic" / "graphs" / "sse-managed" / "graph.json").is_file()
+
+
+def _free_port() -> int:
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+@pytest.mark.parametrize(
+    ("transport", "method", "path", "body", "headers"),
+    [
+        (
+            "streamable-http",
+            "POST",
+            "/mcp",
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-03-26",
+                        "capabilities": {},
+                        "clientInfo": {"name": "tcp-test", "version": "1.0"},
+                    },
+                }
+            ).encode("utf-8"),
+            {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"},
+        ),
+        ("sse", "GET", "/sse", None, {"Accept": "text/event-stream"}),
+    ],
+)
+def test_live_uvicorn_tcp_http_and_sse_auth_and_handshake(
+    tmp_path, transport, method, path, body, headers
+):
+    import os
+    import subprocess
+    import sys
+    import time
+    import urllib.error
+    import urllib.request
+
+    port = _free_port()
+    token = "live-secret"
+    env = {**os.environ, "HOME": str(tmp_path / "home")}
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "episodic.mcp_server",
+            "--transport",
+            transport,
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+            "--token",
+            token,
+        ],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    url = f"http://127.0.0.1:{port}{path}"
+    try:
+        # Wait for socket readiness: unauthenticated request must be rejected with 401.
+        for _ in range(50):
+            if proc.poll() is not None:
+                raise AssertionError(f"server exited early: {proc.stderr.read()}")
+            req = urllib.request.Request(url, data=body, headers=headers, method=method)
+            try:
+                urllib.request.urlopen(req, timeout=2)
+                raise AssertionError("expected 401 for unauthenticated request")
+            except urllib.error.HTTPError as exc:
+                assert exc.code == 401
+                break
+            except urllib.error.URLError:
+                time.sleep(0.1)
+        else:
+            raise AssertionError(f"live {transport} server did not start on port {port}")
+
+        authed_req = urllib.request.Request(
+            url,
+            data=body,
+            headers={**headers, "Authorization": f"Bearer {token}"},
+            method=method,
+        )
+        with urllib.request.urlopen(authed_req, timeout=5) as resp:
+            assert resp.status == 200
+            if transport == "streamable-http":
+                text = resp.read().decode("utf-8")
+                assert '"serverInfo"' in text
+            else:
+                first_chunk = resp.readline().decode("utf-8")
+                assert first_chunk.startswith("event: endpoint")
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+

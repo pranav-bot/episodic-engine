@@ -11,8 +11,11 @@ from episodic.graph import (
     GRAPH_STRUCTURE,
     create_graph,
     delete_graph,
+    ensure_graph_name_available,
     list_registered_graphs,
+    path_lock,
     register_graph,
+    registry_path,
     resolve_registered_graph,
 )
 from episodic.ingest.markdown_node import ingest_markdown_node
@@ -55,8 +58,11 @@ def create_graph_cmd(
         episodic create-graph --name "My graph" --directory ./my-graph
     """
     try:
-        graph_path = create_graph(directory, name)
-        register_graph(graph_path)
+        registry = registry_path()
+        with path_lock(registry):
+            ensure_graph_name_available(name, registry)
+            graph_path = create_graph(directory, name)
+            register_graph(graph_path, registry)
     except (FileExistsError, OSError, ValueError, json.JSONDecodeError) as exc:
         typer.secho(str(exc), fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from exc
@@ -156,9 +162,10 @@ def link_cmd(
         if edge_type not in EDGE_TYPES:
             raise ValueError(f"unknown edge type: {edge_type}")
         graph_path = resolve_registered_graph(name)
-        graph_name, graph = load_graph(graph_path)
-        graph.add_edge(Edge(edge_id(source, target, edge_type), edge_type, source, target))
-        save_graph(graph_path, graph_name, graph)
+        with path_lock(graph_path):
+            graph_name, graph = load_graph(graph_path)
+            graph.add_edge(Edge(edge_id(source, target, edge_type), edge_type, source, target))
+            save_graph(graph_path, graph_name, graph)
     except (FileNotFoundError, KeyError, OSError, ValueError, json.JSONDecodeError) as exc:
         typer.secho(str(exc), fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from exc
@@ -200,10 +207,11 @@ def merge_graphs_cmd(
     try:
         into_path = resolve_registered_graph(into)
         source_path = resolve_registered_graph(source_name)
-        into_name, destination = load_graph(into_path)
-        _source_name, source = load_graph(source_path)
-        destination.merge(source)
-        save_graph(into_path, into_name, destination)
+        with path_lock(into_path, source_path):
+            into_name, destination = load_graph(into_path)
+            _source_name, source = load_graph(source_path)
+            destination.merge(source)
+            save_graph(into_path, into_name, destination)
     except (FileNotFoundError, KeyError, OSError, ValueError, json.JSONDecodeError) as exc:
         typer.secho(str(exc), fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from exc

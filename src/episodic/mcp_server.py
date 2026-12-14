@@ -3,15 +3,21 @@
 from __future__ import annotations
 
 import argparse
+import contextvars
 import functools
+import ipaddress
 import json
+import secrets
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
+from mcp.server.auth.provider import AccessToken
+from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
+from pydantic import AnyHttpUrl, StrictInt
 
 import episodic.graph as graph_store
 from episodic.ingest.folder import create_context_graph
@@ -19,6 +25,8 @@ from episodic.ingest.markdown_node import ingest_file_context, ingest_markdown_n
 from episodic.model.document import _encode_payload, load_graph, save_graph
 from episodic.model.identity import edge_id
 from episodic.model.types import EDGE_TYPES, Edge
+
+_HTTP_TRANSPORT: contextvars.ContextVar[bool] = contextvars.ContextVar("_HTTP_TRANSPORT", default=False)
 
 
 def create_context_graph_tool(folder: str, name: str) -> str:
@@ -48,15 +56,22 @@ def create_graph_tool(name: str, directory: str | None = None) -> str:
     clean = name.strip()
     if not clean:
         raise ValueError("graph name cannot be empty")
+    registry = graph_store.registry_path()
     if directory is None:
-        root = (graph_store.registry_path().parent / "graphs").resolve()
-        target = (root / clean).resolve()
+        target = graph_store.managed_graph_directory(name, registry)
+    elif not directory.strip():
+        raise ValueError("graph directory cannot be empty")
+    elif _HTTP_TRANSPORT.get():
+        root = (registry.parent / "graphs").resolve()
+        target = Path(directory).resolve()
         if target == root or not target.is_relative_to(root):
-            raise ValueError(f"graph name must stay inside the graphs directory: {name}")
+            raise ValueError(f"graph directory must stay inside the graphs directory: {directory}")
     else:
         target = Path(directory)
-    graph_path = graph_store.create_graph(target, clean)
-    graph_store.register_graph(graph_path)
+    with graph_store.path_lock(registry):
+        graph_store.ensure_graph_name_available(clean, registry)
+        graph_path = graph_store.create_graph(target, clean)
+        graph_store.register_graph(graph_path, registry)
     return json.dumps({"name": clean, "path": str(graph_path)})
 
 
@@ -84,15 +99,18 @@ def ingest_file_tool(
     return json.dumps(ingest_file_context(Path(source), graph_path, markdown, links=links))
 
 
+_MAX_LIST_NODES_LIMIT = 2000
+
+
 def list_nodes_tool(
     name: str,
     node_type: str | None = None,
     query: str | None = None,
-    limit: int = 100,
+    limit: StrictInt = 100,
 ) -> str:
     """List nodes in a registered graph, optionally filtered by type or label substring."""
-    if limit < 1:
-        raise ValueError("limit must be >= 1")
+    if isinstance(limit, bool) or limit < 1 or limit > _MAX_LIST_NODES_LIMIT:
+        raise ValueError(f"limit must be between 1 and {_MAX_LIST_NODES_LIMIT}")
     _graph_name, graph = load_graph(graph_store.resolve_registered_graph(name))
     needle = query.casefold() if query else None
     matches = []
@@ -120,9 +138,10 @@ def link_tool(name: str, source: str, target: str, edge_type: str) -> str:
     if edge_type not in EDGE_TYPES:
         raise ValueError(f"unknown edge type: {edge_type}")
     graph_path = graph_store.resolve_registered_graph(name)
-    graph_name, graph = load_graph(graph_path)
-    edge = graph.add_edge(Edge(edge_id(source, target, edge_type), edge_type, source, target))
-    save_graph(graph_path, graph_name, graph)
+    with graph_store.path_lock(graph_path):
+        graph_name, graph = load_graph(graph_path)
+        edge = graph.add_edge(Edge(edge_id(source, target, edge_type), edge_type, source, target))
+        save_graph(graph_path, graph_name, graph)
     return json.dumps({"id": edge.id, "type": edge.type, "source": edge.source, "target": edge.target})
 
 
@@ -168,10 +187,11 @@ def merge_graphs_tool(into: str, source: str) -> str:
     """Copy nodes, edges, and missing payloads from source into destination."""
     into_path = graph_store.resolve_registered_graph(into)
     source_path = graph_store.resolve_registered_graph(source)
-    into_name, destination = load_graph(into_path)
-    _source_name, source_graph = load_graph(source_path)
-    destination.merge(source_graph)
-    save_graph(into_path, into_name, destination)
+    with graph_store.path_lock(into_path, source_path):
+        into_name, destination = load_graph(into_path)
+        _source_name, source_graph = load_graph(source_path)
+        destination.merge(source_graph)
+        save_graph(into_path, into_name, destination)
     return json.dumps(
         {
             "into": into,
@@ -225,8 +245,52 @@ _INSTRUCTIONS = (
 )
 
 
-def build_server() -> MCPServer:
-    server = MCPServer("episodic", instructions=_INSTRUCTIONS)
+class _StaticTokenVerifier:
+    def __init__(self, token: str) -> None:
+        self._token = token
+
+    async def verify_token(self, token: str) -> AccessToken | None:
+        if secrets.compare_digest(token, self._token):
+            return AccessToken(token=token, client_id="episodic-client", scopes=[])
+        return None
+
+
+class _HttpTransportMiddleware:
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        reset_token = _HTTP_TRANSPORT.set(True)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _HTTP_TRANSPORT.reset(reset_token)
+
+
+class _EpisodicMCPServer(MCPServer):
+    def streamable_http_app(self, **kwargs: Any) -> Any:
+        app = super().streamable_http_app(**kwargs)
+        app.add_middleware(_HttpTransportMiddleware)
+        return app
+
+    def sse_app(self, **kwargs: Any) -> Any:
+        app = super().sse_app(**kwargs)
+        app.add_middleware(_HttpTransportMiddleware)
+        return app
+
+
+def build_server(token: str | None = None) -> MCPServer:
+    kwargs: dict[str, Any] = {"instructions": _INSTRUCTIONS}
+    if token is not None:
+        clean_token = token.strip()
+        if not clean_token:
+            raise ValueError("bearer token cannot be empty")
+        kwargs["token_verifier"] = _StaticTokenVerifier(clean_token)
+        kwargs["auth"] = AuthSettings(
+            issuer_url=AnyHttpUrl("http://127.0.0.1"),
+            resource_server_url=None,
+        )
+    server = _EpisodicMCPServer("episodic", **kwargs)
     read_only = ToolAnnotations(readOnlyHint=True)
     destructive = ToolAnnotations(destructiveHint=True)
     server.tool(name="create_context_graph")(_mcp_tool(create_context_graph_tool))
@@ -243,6 +307,16 @@ def build_server() -> MCPServer:
     return server
 
 
+def _is_loopback_host(host: str) -> bool:
+    candidate = host.strip().strip("[]")
+    if candidate.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(candidate).is_loopback
+    except ValueError:
+        return False
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run the Episodic MCP server over stdio or HTTP.")
     parser.add_argument(
@@ -253,16 +327,38 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--host", default="127.0.0.1", help="HTTP bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8000, help="HTTP bind port (default: 8000)")
+    parser.add_argument(
+        "--allow-remote",
+        action="store_true",
+        help="Allow binding HTTP transport to a non-loopback host without a bearer token",
+    )
+    parser.add_argument(
+        "--token",
+        default=None,
+        help="Require bearer token authentication for HTTP transports",
+    )
     return parser.parse_args(argv)
 
 
 def main(argv: Sequence[str] | None = None) -> None:
     args = parse_args(argv)
-    server = build_server()
+    if args.token is not None and not args.token.strip():
+        raise ValueError("bearer token cannot be empty")
     if args.transport == "stdio":
+        server = build_server() if args.token is None else build_server(token=args.token)
         server.run(transport="stdio")
-    else:
+        return
+
+    if not _is_loopback_host(args.host) and not args.allow_remote and not args.token:
+        raise ValueError(
+            f"refusing to bind non-loopback host {args.host!r} without --allow-remote or --token"
+        )
+    server = build_server() if args.token is None else build_server(token=args.token)
+    reset_token = _HTTP_TRANSPORT.set(True)
+    try:
         server.run(transport=args.transport, host=args.host, port=args.port)
+    finally:
+        _HTTP_TRANSPORT.reset(reset_token)
 
 
 if __name__ == "__main__":

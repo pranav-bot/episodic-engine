@@ -7,7 +7,15 @@ import os
 from pathlib import Path
 from typing import Any
 
-from episodic.graph import create_graph, register_graph, registry_path, resolve_registered_graph
+from episodic.graph import (
+    GraphNotFoundError,
+    create_graph,
+    managed_graph_directory,
+    path_lock,
+    register_graph,
+    registry_path,
+    resolve_registered_graph,
+)
 from episodic.ingest.markdown_node import add_markdown_file
 from episodic.model.document import memory_graph_class, save_graph
 from episodic.model.identity import edge_id, node_id
@@ -25,11 +33,13 @@ def create_context_graph(folder: Path, name: str, *, registry: Path | None = Non
     if not name:
         raise ValueError("graph name cannot be empty")
     registry = registry or registry_path()
-    _reject_escaped_name(name, registry)
+    managed_graph_directory(name, registry)
     graph = memory_graph_class()()
     _fill_tree(graph, folder)
-    graph_path = _graph_path(name, registry)
-    save_graph(graph_path, name, graph)
+    with path_lock(registry):
+        graph_path = _graph_path(name, registry)
+        with path_lock(graph_path):
+            save_graph(graph_path, name, graph)
     return {
         "name": name,
         "path": str(graph_path),
@@ -41,18 +51,11 @@ def create_context_graph(folder: Path, name: str, *, registry: Path | None = Non
     }
 
 
-def _reject_escaped_name(name: str, registry: Path) -> None:
-    root = (registry.parent / "graphs").resolve()
-    chosen = (root / name).resolve()
-    if chosen == root or not chosen.is_relative_to(root):
-        raise ValueError(f"graph name must stay inside the graphs directory: {name}")
-
-
 def _graph_path(name: str, registry: Path) -> Path:
     try:
         return resolve_registered_graph(name, registry)
-    except ValueError:
-        path = create_graph(registry.parent / "graphs" / name, name)
+    except GraphNotFoundError:
+        path = create_graph(managed_graph_directory(name, registry), name)
         register_graph(path, registry)
         return path
 

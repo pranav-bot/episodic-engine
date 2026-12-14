@@ -140,3 +140,21 @@ def test_link_neighbors_and_merge(monkeypatch, tmp_path):
     docs_saved = json.loads((docs / "graph.json").read_text(encoding="utf-8"))
     assert any(node["id"] == extra_id for node in docs_saved["nodes"])
     assert not any(node["label"] == "Login" for node in docs_saved["nodes"])
+
+
+def test_create_graph_rejects_duplicate_name_via_cli(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    runner = CliRunner()
+    first_dir = tmp_path / "first"
+    second_dir = tmp_path / "second"
+
+    first = runner.invoke(app, ["create-graph", "--name", "Shared", "--directory", str(first_dir)])
+    second = runner.invoke(app, ["create-graph", "--name", "Shared", "--directory", str(second_dir)])
+
+    assert first.exit_code == 0
+    assert second.exit_code == 1
+    assert "already registered" in second.output
+    assert not second_dir.exists()
+    registry = json.loads((tmp_path / "home" / ".episodic" / "graphs.json").read_text(encoding="utf-8"))
+    assert registry == [str((first_dir / "graph.json").resolve())]
+

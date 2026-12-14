@@ -171,3 +171,145 @@ def test_ingest_file_context_rejects_missing_link_target_without_leaving_file(tm
         )
 
     assert not (graph_dir / "context").exists()
+
+
+def test_ingest_file_context_reingest_prunes_stale_chunks_edges_and_updates_label(tmp_path):
+    from episodic.model.document import save_graph
+    from episodic.model.identity import edge_id
+    from episodic.model.types import Edge
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    source = repo / "billing.ts"
+    source.write_text("export function charge() {}\n", encoding="utf-8")
+    peer_a = repo / "auth.py"
+    peer_a.write_text("def verify(): pass\n", encoding="utf-8")
+    peer_b = repo / "ledger.py"
+    peer_b.write_text("def record(): pass\n", encoding="utf-8")
+
+    graph_dir = tmp_path / "graph"
+    graph_dir.mkdir()
+    graph = graph_dir / "graph.json"
+    peer_a_id = node_id("file", str(peer_a.resolve()), "auth.py")
+    peer_b_id = node_id("file", str(peer_b.resolve()), "ledger.py")
+    graph.write_text(
+        json.dumps(
+            {
+                "name": "app",
+                "nodes": [
+                    {
+                        "id": peer_a_id,
+                        "type": "file",
+                        "label": "auth.py",
+                        "provenance": {"source_path": str(peer_a.resolve()), "locator": None},
+                    },
+                    {
+                        "id": peer_b_id,
+                        "type": "file",
+                        "label": "ledger.py",
+                        "provenance": {"source_path": str(peer_b.resolve()), "locator": None},
+                    },
+                ],
+                "edges": [],
+                "payloads": {},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    first = ingest_file_context(
+        source,
+        graph,
+        "# Old Billing\n\nOld intro.\n\n## Obsolete Section {references}\n\nGone soon.\n\n## Shared Section\n\nReferenced externally.\n",
+        links=[{"target": peer_a_id, "type": "references"}],
+    )
+
+    # Add an external reference from peer_b -> Shared Section so Shared Section must be kept.
+    gname, loaded = load_graph(graph)
+    chunks_by_label = {loaded.nodes[cid].label: cid for cid in first["chunk_ids"]}
+    obsolete_id = chunks_by_label["Obsolete Section"]
+    old_root_chunk_id = chunks_by_label["Old Billing"]
+    shared_id = chunks_by_label["Shared Section"]
+    loaded.add_edge(Edge(edge_id(peer_b_id, shared_id, "references"), "references", peer_b_id, shared_id))
+    save_graph(graph, gname, loaded)
+
+    second = ingest_file_context(
+        source,
+        graph,
+        "# New Billing\n\nNew intro.\n\n## Ledger Hook {calls}\n\nRecords charge.\n",
+        links=[{"target": peer_b_id, "type": "calls"}],
+    )
+
+    assert second["created"] is False
+    assert second["document_id"] == first["document_id"]
+
+    _, updated = load_graph(graph)
+    doc_id = second["document_id"]
+    assert updated.nodes[doc_id].label == "New Billing"
+    assert obsolete_id not in updated.nodes
+    assert obsolete_id not in updated.payloads
+    assert old_root_chunk_id not in updated.nodes
+    # Shared Section was referenced by peer_b, so it is preserved.
+    assert shared_id in updated.nodes
+    assert shared_id in updated.neighbors(peer_b_id, edge_type="references")
+    # Old document -> peer_a link is pruned; new document -> peer_b link and describes -> file remain.
+    assert peer_a_id not in updated.neighbors(doc_id)
+    assert peer_b_id in updated.neighbors(doc_id, edge_type="calls")
+    assert second["file_id"] in updated.neighbors(doc_id, edge_type="describes")
+    assert {updated.nodes[cid].label for cid in second["chunk_ids"]} == {"New Billing", "Ledger Hook"}
+
+
+def test_ingest_file_context_rejects_invalid_heading_edge_without_leaving_file(tmp_path):
+    source = tmp_path / "app.ts"
+    source.write_text("export const x = 1;\n", encoding="utf-8")
+    graph_dir = tmp_path / "graph"
+    graph_dir.mkdir()
+    graph = graph_dir / "graph.json"
+    graph.write_text('{"name": "app", "nodes": [], "edges": [], "payloads": {}}\n', encoding="utf-8")
+
+    with pytest.raises(ValueError, match="unknown edge type"):
+        ingest_file_context(source, graph, "# App\n\n## Broken {bogus}\n\nDetails.\n")
+
+    assert not (graph_dir / "context").exists()
+
+
+def test_ingest_file_context_is_safe_across_concurrent_subprocesses(tmp_path):
+    import subprocess
+    import sys
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    graph_dir = tmp_path / "graph"
+    graph_dir.mkdir()
+    graph = graph_dir / "graph.json"
+    graph.write_text('{"name": "app", "nodes": [], "edges": [], "payloads": {}}\n', encoding="utf-8")
+
+    sources = []
+    for index in range(4):
+        src = repo / f"mod_{index}.py"
+        src.write_text(f"def fn_{index}():\n    return {index}\n", encoding="utf-8")
+        sources.append(src)
+
+    procs = [
+        subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "from pathlib import Path; "
+                    "from episodic.ingest.markdown_node import ingest_file_context; "
+                    f"ingest_file_context(Path({str(src)!r}), Path({str(graph)!r}), "
+                    f"'# Mod {index}\\n\\nBody {index}\\n')"
+                ),
+            ]
+        )
+        for index, src in enumerate(sources)
+    ]
+    for proc in procs:
+        assert proc.wait(timeout=15) == 0
+
+    _, loaded = load_graph(graph)
+    labels = {node.label for node in loaded.nodes.values() if node.type == "file"}
+    assert labels == {f"mod_{index}.py" for index in range(4)}
+

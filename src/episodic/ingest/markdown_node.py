@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from episodic.graph import write_text_atomic
+from episodic.graph import path_lock, write_text_atomic
 from episodic.model.document import load_graph, save_graph
 from episodic.model.identity import edge_id, node_id
 from episodic.model.types import EDGE_TYPES, Edge, HotNode, Provenance
@@ -44,7 +44,11 @@ def add_markdown_file(graph: Any, markdown_path: Path, *, edge_type: str = "cont
         label,
         Provenance(source_path, None),
     )
-    graph.add_node(document)
+    existing = graph.nodes.get(document.id)
+    if existing is None:
+        graph.add_node(document)
+    elif existing != document:
+        graph.nodes[document.id] = document
     graph.put_payload(document.id, text.encode("utf-8"))
     for heading, body in sections:
         title, kind = _link_type(heading, edge_type)
@@ -57,6 +61,8 @@ def add_markdown_file(graph: Any, markdown_path: Path, *, edge_type: str = "cont
         graph.add_node(chunk)
         if body:
             graph.put_payload(chunk.id, body.encode("utf-8"))
+        else:
+            graph.payloads.pop(chunk.id, None)
         graph.add_edge(Edge(edge_id(document.id, chunk.id, kind), kind, document.id, chunk.id))
     return document.id
 
@@ -74,14 +80,15 @@ def ingest_markdown_node(
     """
     resolved = _markdown_file(markdown_path)
     graph_path = graph_json_path.resolve()
-    if not graph_path.is_file():
-        raise FileNotFoundError(f"graph.json not found: {graph_path}")
-    name, graph = load_graph(graph_path)
-    document = parse_markdown_node(resolved)
-    created = document.id not in graph.nodes
-    add_markdown_file(graph, resolved, edge_type=edge_type)
-    save_graph(graph_path, name, graph)
-    return {"id": document.id, "label": graph.nodes[document.id].label, "created": created}
+    with path_lock(graph_path):
+        if not graph_path.is_file():
+            raise FileNotFoundError(f"graph.json not found: {graph_path}")
+        name, graph = load_graph(graph_path)
+        document = parse_markdown_node(resolved)
+        created = document.id not in graph.nodes
+        add_markdown_file(graph, resolved, edge_type=edge_type)
+        save_graph(graph_path, name, graph)
+        return {"id": document.id, "label": graph.nodes[document.id].label, "created": created}
 
 
 def ingest_file_context(
@@ -98,49 +105,94 @@ def ingest_file_context(
     body = markdown.strip()
     if not body:
         raise ValueError("markdown context cannot be empty")
+    for heading, _section_body in _sections(body):
+        _link_type(heading, "contains")
     parsed_links = _validate_links(links)
 
     graph_path = graph_json_path.resolve()
-    if not graph_path.is_file():
-        raise FileNotFoundError(f"graph.json not found: {graph_path}")
-    name, graph = load_graph(graph_path)
+    with path_lock(graph_path):
+        if not graph_path.is_file():
+            raise FileNotFoundError(f"graph.json not found: {graph_path}")
+        name, graph = load_graph(graph_path)
 
-    file_node = HotNode(
-        node_id("file", str(resolved_source), resolved_source.name),
-        "file",
-        resolved_source.name,
-        Provenance(str(resolved_source), None),
+        file_node = HotNode(
+            node_id("file", str(resolved_source), resolved_source.name),
+            "file",
+            resolved_source.name,
+            Provenance(str(resolved_source), None),
+        )
+        created = file_node.id not in graph.nodes
+        context_dir = graph_path.parent / "context"
+        context_path = context_dir / f"{resolved_source.name}-{file_node.id[:8]}.md"
+        document_id = node_id("document", str(context_path.resolve()), context_path.name)
+        known = set(graph.nodes) | {file_node.id, document_id}
+        for src, dst, _kind in parsed_links:
+            endpoint = src if src is not None else document_id
+            if endpoint not in known:
+                raise KeyError(endpoint)
+            if dst not in known:
+                raise KeyError(dst)
+
+        prior_chunks = (
+            [nid for nid in graph.neighbors(document_id) if graph.nodes[nid].type == "chunk"]
+            if document_id in graph.nodes
+            else []
+        )
+        if document_id in graph.nodes:
+            _remove_outgoing_edges(graph, document_id)
+
+        graph.add_node(file_node)
+        context_dir.mkdir(parents=True, exist_ok=True)
+        write_text_atomic(context_path, body + "\n")
+        add_markdown_file(graph, context_path)
+        graph.add_edge(Edge(edge_id(document_id, file_node.id, "describes"), "describes", document_id, file_node.id))
+        for src, dst, kind in parsed_links:
+            endpoint = src if src is not None else document_id
+            graph.add_edge(Edge(edge_id(endpoint, dst, kind), kind, endpoint, dst))
+
+        current_chunks = {
+            nid for nid in graph.neighbors(document_id) if graph.nodes[nid].type == "chunk"
+        }
+        for chunk_id in prior_chunks:
+            if chunk_id in current_chunks:
+                continue
+            if _has_edges(graph, chunk_id):
+                continue
+            graph.nodes.pop(chunk_id, None)
+            graph.incoming.pop(chunk_id, None)
+            graph.outgoing.pop(chunk_id, None)
+            graph.payloads.pop(chunk_id, None)
+
+        save_graph(graph_path, name, graph)
+        chunk_ids = [nid for nid in graph.neighbors(document_id) if graph.nodes[nid].type == "chunk"]
+        return {
+            "file_id": file_node.id,
+            "document_id": document_id,
+            "context_path": str(context_path),
+            "chunk_ids": chunk_ids,
+            "created": created,
+        }
+
+
+def _remove_outgoing_edges(graph: Any, source_id: str) -> None:
+    by_type = graph.outgoing.get(source_id)
+    if not by_type:
+        return
+    for edge_type, targets in list(by_type.items()):
+        for target_id, eid in list(targets.items()):
+            graph.edges.pop(eid, None)
+            incoming_by_type = graph.incoming.get(target_id)
+            if incoming_by_type and edge_type in incoming_by_type:
+                incoming_by_type[edge_type].pop(source_id, None)
+                if not incoming_by_type[edge_type]:
+                    del incoming_by_type[edge_type]
+    by_type.clear()
+
+
+def _has_edges(graph: Any, node_id_value: str) -> bool:
+    return any(graph.incoming.get(node_id_value, {}).values()) or any(
+        graph.outgoing.get(node_id_value, {}).values()
     )
-    created = file_node.id not in graph.nodes
-    context_dir = graph_path.parent / "context"
-    context_path = context_dir / f"{resolved_source.name}-{file_node.id[:8]}.md"
-    document_id = node_id("document", str(context_path.resolve()), context_path.name)
-    known = set(graph.nodes) | {file_node.id, document_id}
-    for src, dst, _kind in parsed_links:
-        endpoint = src if src is not None else document_id
-        if endpoint not in known:
-            raise KeyError(endpoint)
-        if dst not in known:
-            raise KeyError(dst)
-
-    graph.add_node(file_node)
-    context_dir.mkdir(parents=True, exist_ok=True)
-    write_text_atomic(context_path, body + "\n")
-    add_markdown_file(graph, context_path)
-    graph.add_edge(Edge(edge_id(document_id, file_node.id, "describes"), "describes", document_id, file_node.id))
-    for src, dst, kind in parsed_links:
-        endpoint = src if src is not None else document_id
-        graph.add_edge(Edge(edge_id(endpoint, dst, kind), kind, endpoint, dst))
-
-    save_graph(graph_path, name, graph)
-    chunk_ids = [nid for nid in graph.neighbors(document_id) if graph.nodes[nid].type == "chunk"]
-    return {
-        "file_id": file_node.id,
-        "document_id": document_id,
-        "context_path": str(context_path),
-        "chunk_ids": chunk_ids,
-        "created": created,
-    }
 
 
 def _validate_links(links: list[dict[str, str]] | None) -> list[tuple[str | None, str, str]]:

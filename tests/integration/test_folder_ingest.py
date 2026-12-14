@@ -98,3 +98,18 @@ def test_bad_python_encoding_does_not_register_a_graph(tmp_path):
 
     assert not registry.exists()
     assert not (tmp_path / "graphs").exists()
+
+
+def test_corrupt_registry_does_not_create_orphan_graph_file(tmp_path):
+    folder = tmp_path / "repo"
+    folder.mkdir()
+    (folder / "a.py").write_text("def start():\n    return 1\n", encoding="utf-8")
+    registry = tmp_path / "home" / "graphs.json"
+    registry.parent.mkdir(parents=True)
+    registry.write_text("{corrupt", encoding="utf-8")
+
+    with pytest.raises(ValueError):
+        create_context_graph(folder, "App", registry=registry)
+
+    assert not (tmp_path / "home" / "graphs" / "App" / "graph.json").exists()
+
