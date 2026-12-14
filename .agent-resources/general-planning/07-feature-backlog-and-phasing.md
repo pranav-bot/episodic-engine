@@ -26,7 +26,7 @@ Use **two phase namespaces** when reading plans:
 
 The grand-plan MVP is one end-to-end path. On the implementation track it decomposes as:
 
-1. **Done / in flight:** Slice 0 — ingest one subgraph, delta episodes, idempotent re-save ([PRD](./prds/2026-07-06-single-subgraph-save.md)).
+1. **Done / in flight:** Slice 0 — ingest one subgraph, delta episodes, idempotent re-save ([PRD](../plans-and-prds/prds/2026-07-06-single-subgraph-save.md)).
 2. **Impl Phase 1:** Multi-subgraph registry, Tier 1 resolution, Neo4j projection, CLI `query` + `--as-of` — proves synthesis loop.
 3. **Impl Phase 2:** Router + token-budgeted context packs + MCP + embedding retrieval baseline — proves harness value.
 4. **Parallel:** Grand Plan Phase 0 benchmark corpus and scoring rubric before optimizing retrieval.

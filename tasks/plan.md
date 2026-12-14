@@ -1,6 +1,6 @@
 # Implementation Plan: graph-model
 
-Canonical copy: [.agent-resources/plans/2026-10-27-graph-model.md](../.agent-resources/plans/2026-10-27-graph-model.md)
+Canonical copy: [.agent-resources/plans-and-prds/plans/2026-10-27-graph-model.md](../.agent-resources/plans-and-prds/plans/2026-10-27-graph-model.md)
 
 This file exists so the default plan path matches the task list in [todo.md](./todo.md). Edit the canonical plan first, then keep this summary in sync.
 

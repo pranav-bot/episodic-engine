@@ -2,13 +2,13 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Build **Implementation Phase 1** (see [07-feature-backlog-and-phasing.md](../07-feature-backlog-and-phasing.md)) — ingest graphify `graph.json` subgraphs, emit delta episodes, resolve entities (Tier 1), project to Neo4j, and query via CLI with basic time-travel — using the hybrid-local profile (SQLite + local blobs + Neo4j + graphify delegation). This is the synthesis half of the [Grand Plan](../episodic-grand-plan.md) MVP vertical slice (Phases 1 + 3 foundations); harness MCP and unified retrieval land in Impl Phase 2.
+**Goal:** Build **Implementation Phase 1** (see [07-feature-backlog-and-phasing.md](../../general-planning/07-feature-backlog-and-phasing.md)) — ingest graphify `graph.json` subgraphs, emit delta episodes, resolve entities (Tier 1), project to Neo4j, and query via CLI with basic time-travel — using the hybrid-local profile (SQLite + local blobs + Neo4j + graphify delegation). This is the synthesis half of the [Grand Plan](../../general-planning/episodic-grand-plan.md) MVP vertical slice (Phases 1 + 3 foundations); harness MCP and unified retrieval land in Impl Phase 2.
 
-**Architecture:** Pluggable StoragePorts with local drivers; cold blob snapshots; warm SQLite episode log; hot Neo4j supergraph projection + optional NetworkX subgraph cache; graphify subprocess for subgraph queries. See [09-hybrid-architecture.md](../09-hybrid-architecture.md).
+**Architecture:** Pluggable StoragePorts with local drivers; cold blob snapshots; warm SQLite episode log; hot Neo4j supergraph projection + optional NetworkX subgraph cache; graphify subprocess for subgraph queries. See [09-hybrid-architecture.md](../../general-planning/09-hybrid-architecture.md).
 
 **Tech Stack:** Python 3.11+, pydantic v2, typer (CLI), neo4j Python driver, networkx, sqlite3 (stdlib), pytest, graphify (`graphifyy` on PyPI)
 
-**Design refs:** [02-temporal-schema-design.md](../02-temporal-schema-design.md), [03-entity-resolution.md](../03-entity-resolution.md), [08-graphify-integration.md](../08-graphify-integration.md)
+**Design refs:** [02-temporal-schema-design.md](../../general-planning/02-temporal-schema-design.md), [03-entity-resolution.md](../../general-planning/03-entity-resolution.md), [08-graphify-integration.md](../../general-planning/08-graphify-integration.md)
 
 ---
 
@@ -229,14 +229,14 @@ Expected: FAIL — module not found
 
 - [ ] **Step 3: Implement operations.py and episode.py**
 
-`src/episodic/models/operations.py` — define `OpType` enum with all 8 op types from [02-temporal-schema-design.md](../02-temporal-schema-design.md): `ASSERT_NODE`, `UPDATE_NODE`, `RETRACT_NODE`, `ASSERT_EDGE`, `RETRACT_EDGE`, `MERGE_ENTITIES`, `SPLIT_ENTITY`, `RESOLVE_CROSS_LINK`. Use pydantic discriminated union on `op` field.
+`src/episodic/models/operations.py` — define `OpType` enum with all 8 op types from [02-temporal-schema-design.md](../../general-planning/02-temporal-schema-design.md): `ASSERT_NODE`, `UPDATE_NODE`, `RETRACT_NODE`, `ASSERT_EDGE`, `RETRACT_EDGE`, `MERGE_ENTITIES`, `SPLIT_ENTITY`, `RESOLVE_CROSS_LINK`. Use pydantic discriminated union on `op` field.
 
 `src/episodic/models/episode.py` — `Episode`, `EpisodeStats` pydantic models.
 Canonical `Episode` fields (must match `src/episodic/models/episode.py` and the
 slice implementation): `episode_id` (`{subgraph_id}__ep_{sequence:06d}`),
 `sequence`, `recorded_at`, `subgraph_id`, `snapshot_hash`, `trigger_type`,
 `operations`, `stats`, `parent_episode_id`. Rich `snapshot`/`trigger`/`provenance`
-objects from [02-temporal-schema-design.md](../02-temporal-schema-design.md) are
+objects from [02-temporal-schema-design.md](../../general-planning/02-temporal-schema-design.md) are
 logical metadata — persist flattened as `snapshot_hash` + `trigger_type` in this slice.
 
 `src/episodic/models/subgraph.py` — `SubgraphRegistration(subgraph_id, source_path, graphify_out_path, latest_snapshot_hash, registered_at, last_seen_at)`.
@@ -436,7 +436,7 @@ Parse `graph.json` — handle both `links` and `edges` keys (NetworkX compat). R
 
 - [ ] **Step 4: Implement fingerprint.py**
 
-Per [03-entity-resolution.md](../03-entity-resolution.md):
+Per [03-entity-resolution.md](../../general-planning/03-entity-resolution.md):
 - Code: `{type}:{file_path}:{qualified_name}`
 - Doc/concept: `{type}:{file_path}:{heading_slug}`
 - Fallback: `{type}:{normalized_label}:{file_path or 'unknown'}`
@@ -757,7 +757,7 @@ git commit -m "chore: phase 1 hybrid-local complete"
 
 ## Phase 2 Preview (Not In This Plan)
 
-- Rule + LLM hybrid query router ([04-query-routing-engine.md](../04-query-routing-engine.md))
+- Rule + LLM hybrid query router ([04-query-routing-engine.md](../../general-planning/04-query-routing-engine.md))
 - Tier 3 embedding resolution + local vector store
 - Hybrid query merge (Neo4j anchors + graphify expansion)
 - MCP server extensions

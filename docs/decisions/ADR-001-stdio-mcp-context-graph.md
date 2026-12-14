@@ -73,7 +73,7 @@ Ship one stdio MCP server whose first tool is `create_context_graph(folder, name
 ## Consequences
 
 - The grand plan’s “MCP is read-only” line is superseded for this slice by a create tool. Search tools from that plan are not in this slice.
-- [SPEC-corpus-ingestion.md](../../.agent-resources/SPEC-corpus-ingestion.md) remains the full folder spec. This ADR is the first build cut: no PDFs, no images, no model.
+- [SPEC-corpus-ingestion.md](../../.agent-resources/general-planning/SPEC-corpus-ingestion.md) remains the full folder spec. This ADR is the first build cut: no PDFs, no images, no model.
 - Unresolved calls are missing on purpose. A later pass can fill them. This slice must not invent them.
 - Any harness that can launch a stdio MCP process can use the server. Product-specific install docs are separate from the server.
 - Idea notes: [context-graph-from-folder.md](../ideas/context-graph-from-folder.md).

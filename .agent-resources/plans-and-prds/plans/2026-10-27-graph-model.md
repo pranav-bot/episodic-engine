@@ -1,8 +1,8 @@
 # Implementation Plan: graph-model
 
 **PRD:** [2026-10-27-graph-model.md](../prds/2026-10-27-graph-model.md)  
-**Spec:** [SPEC-graph-model.md](../SPEC-graph-model.md)  
-**Task list:** [tasks/todo.md](../../tasks/todo.md) (same tasks as below)
+**Spec:** [SPEC-graph-model.md](../../general-planning/SPEC-graph-model.md)  
+**Task list:** [tasks/todo.md](../../../tasks/todo.md) (same tasks as below)
 
 ## Overview
 

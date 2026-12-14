@@ -2,7 +2,7 @@
 
 **Status:** Approved via grilling (2026-07-06)  
 **Slice:** Cold + warm storage only — **no Neo4j, no supergraph, no query router**  
-**Parent docs:** [09-hybrid-architecture.md](../09-hybrid-architecture.md), [02-temporal-schema-design.md](../02-temporal-schema-design.md)
+**Parent docs:** [09-hybrid-architecture.md](../../general-planning/09-hybrid-architecture.md), [02-temporal-schema-design.md](../../general-planning/02-temporal-schema-design.md)
 
 ---
 
@@ -134,7 +134,7 @@ Print table: `subgraph_id`, `latest_hash` (short), `episodes`, `last_seen_at`, `
 
 ### Episodes (`episodes` table)
 
-Per [02-temporal-schema-design.md](../02-temporal-schema-design.md), simplified for this slice:
+Per [02-temporal-schema-design.md](../../general-planning/02-temporal-schema-design.md), simplified for this slice:
 
 | Column | Type |
 |--------|------|

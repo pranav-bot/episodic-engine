@@ -1,7 +1,7 @@
 # Tasks: graph-model
 
-Plan: [.agent-resources/plans/2026-10-27-graph-model.md](../.agent-resources/plans/2026-10-27-graph-model.md)  
-PRD: [.agent-resources/prds/2026-10-27-graph-model.md](../.agent-resources/prds/2026-10-27-graph-model.md)
+Plan: [.agent-resources/plans-and-prds/plans/2026-10-27-graph-model.md](../.agent-resources/plans-and-prds/plans/2026-10-27-graph-model.md)  
+PRD: [.agent-resources/plans-and-prds/prds/2026-10-27-graph-model.md](../.agent-resources/plans-and-prds/prds/2026-10-27-graph-model.md)
 
 ## Task 1: Fingerprint ids and locked edge types
 

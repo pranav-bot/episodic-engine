@@ -3,7 +3,7 @@
 **Status:** Ready to build (2026-10-27)  
 **Module id:** `graph-model`  
 **Slice:** In-memory hot graph only. No ingest, no search, no Neo4j.  
-**Parents:** [SPEC-graph-model.md](../SPEC-graph-model.md), [capability-map-initial-graph.md](../capability-map-initial-graph.md)  
+**Parents:** [SPEC-graph-model.md](../../general-planning/SPEC-graph-model.md), [capability-map-initial-graph.md](../../general-planning/capability-map-initial-graph.md)  
 **Plan:** [2026-10-27-graph-model.md](../plans/2026-10-27-graph-model.md)
 
 ---
@@ -59,7 +59,7 @@ Callers need to walk a context graph by node id and edge type without loading fi
 
 ## Success Criteria
 
-The checklist in [SPEC-graph-model.md](../SPEC-graph-model.md) under Success Criteria, verified by:
+The checklist in [SPEC-graph-model.md](../../general-planning/SPEC-graph-model.md) under Success Criteria, verified by:
 
 ```bash
 pip install -e ".[dev]"

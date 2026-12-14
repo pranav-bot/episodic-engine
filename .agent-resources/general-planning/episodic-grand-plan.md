@@ -3,7 +3,7 @@
 **Status:** North-star product direction (2026-10-27)  
 **Implementation detail:** [00](./00-system-overview.md)–[09](./09-hybrid-architecture.md)  
 **Build order & feature list:** [07-feature-backlog-and-phasing.md](./07-feature-backlog-and-phasing.md)  
-**In repo today:** [Single Subgraph Save PRD](./prds/2026-07-06-single-subgraph-save.md)
+**In repo today:** [Single Subgraph Save PRD](../plans-and-prds/prds/2026-07-06-single-subgraph-save.md)
 
 This plan subsumes the earlier standalone notes on the context compiler and scoped-graph MCP (merged here). The July 2026 architecture set remains the engineering specification for supergraph synthesis, hybrid storage, and graphify integration.
 

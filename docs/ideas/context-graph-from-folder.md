@@ -38,7 +38,7 @@ Out of the tool result: file bytes. Out of the parser: PDFs, images, a model, an
 ## Not Doing (and Why)
 
 - A Claude Code-only config inside the server. Any harness that speaks stdio MCP can launch the same process.
-- PDFs, images, and a model organizer. Those stay in [SPEC-corpus-ingestion.md](../../.agent-resources/SPEC-corpus-ingestion.md) for a later slice.
+- PDFs, images, and a model organizer. Those stay in [SPEC-corpus-ingestion.md](../../.agent-resources/general-planning/SPEC-corpus-ingestion.md) for a later slice.
 - A drawn graph. The tool returns structure.
 - Invented cross-layer edges. A button-to-database arrow is in scope only when a call or import states it.
 - Branch-level control flow. Call flow answers how a run moves. A graph of every `if` would bury that map.
