@@ -1,0 +1,181 @@
+# Episodic Engine
+
+**Episodic Engine** is a Python 3.11+ context compiler and knowledge-graph layer for AI coding harnesses (Claude Code, Cursor, OpenCode, Antigravity, etc.). It turns codebases and Markdown notes into named, mergeable graphs where **hot graph structure** stays separate from **cold file payloads**, allowing agents to traverse architecture and call flow without loading raw file bytes into every prompt.
+
+---
+
+## Core Design
+
+* **Hot Structure vs. Cold Payloads:** [`HotNode`](src/episodic/model/types.py) records hold only `id`, `type`, `label`, and `provenance_ref` (`source_path`, `locator`). Raw Markdown/file bodies live separately in `payloads` (or on disk) and are never read during neighbor traversal.
+* **Deterministic Fingerprints:** [`node_id`](src/episodic/model/identity.py) and [`edge_id`](src/episodic/model/identity.py) compute SHA-256 hashes over a fixed `v1` tuple layout so re-ingesting unchanged files produces identical IDs without duplicate nodes.
+* **Locked Edge Types:** Edges are strictly validated against five types: `contains`, `imports`, `calls`, `references`, and `describes`.
+* **O(1) Adjacency Lookups:** [`MemoryGraph`](demo-graph/test-graph/adjacency.py) indexes `outgoing` and `incoming` neighbors by `node_id` and `edge_type`—`neighbors()` never scans all edges.
+* **Non-Destructive Graph Merging:** Merging graph `B` into graph `A` copies new nodes, edges, and missing payloads while leaving `B` unchanged. On a `label` or `type` clash for the same node ID, `A`'s value stays, `B`'s provenance is preserved in `extra_provenance`, and a `MergeConflict` is recorded.
+* **Atomic, Lock-Safe Persistence:** Graphs are registered in `~/.episodic/graphs.json` and written via `NamedTemporaryFile` + `os.replace` under a reentrant `threading.RLock` + `fcntl.flock` lock (`path_lock`).
+
+---
+
+## Installation & Verification
+
+Requires **Python 3.11+**.
+
+```bash
+# Using uv (recommended)
+uv venv .venv
+uv pip install -e ".[dev]"
+
+# Or using pip
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+```
+
+Run the test suite (77 unit and integration tests):
+
+```bash
+uv run pytest -q
+```
+
+---
+
+## CLI Usage (`episodic`)
+
+Inspect all commands with `uv run episodic --help`.
+
+| Command | Purpose |
+|---|---|
+| `episodic create-graph --name N --directory D` | Create an empty `D/graph.json` and register it under `N` |
+| `episodic graphs` | List every registered graph with last-updated timestamp and node count |
+| `episodic ingest-node --source F.md --name N [--type T]` | Parse a Markdown file into a `document` node + heading `chunk` nodes |
+| `episodic link --name N --source A --target B --type T` | Add a typed edge (`contains`, `imports`, `calls`, `references`, `describes`) |
+| `episodic neighbors --name N --node ID [--edge-type T] [--direction out\|in]` | Print one-hop neighbor IDs and labels without reading payloads |
+| `episodic merge-graphs --into A --from B` | Merge graph `B` into `A` non-destructively and report any conflicts |
+| `episodic delete-graph --name N` | Confirm and unregister a graph (removes its folder only if `graph.json` was the sole file) |
+
+### Example CLI Workflow
+
+```bash
+# 1. Create and register a graph
+uv run episodic create-graph --name "My project" --directory ./my-graph
+
+# 2. Ingest a Markdown note (headings become chunks; {type} overrides the edge type)
+cat <<'EOF' > note.md
+# Authentication
+Handles session verification.
+
+## Tokens {describes}
+JWT signing and rotation details.
+EOF
+uv run episodic ingest-node --source note.md --name "My project"
+
+# 3. Inspect neighbors or link nodes manually
+uv run episodic neighbors --name "My project" --node <document-id> --edge-type describes
+uv run episodic link --name "My project" --source <id-a> --target <id-b> --type calls
+
+# 4. List registered graphs or merge two graphs
+uv run episodic graphs
+uv run episodic merge-graphs --into "My project" --from "Other graph"
+```
+
+---
+
+## MCP Server (`episodic-mcp`)
+
+`episodic-mcp` exposes Episodic over **stdio**, **Streamable HTTP**, and **SSE** so any MCP-compatible AI harness can inspect, build, and link context graphs.
+
+### Connecting a Harness
+
+**Stdio (recommended for local harnesses):**
+
+```json
+{
+  "mcpServers": {
+    "episodic": {
+      "command": "/path/to/episodic-engine/.venv/bin/episodic-mcp"
+    }
+  }
+}
+```
+
+**HTTP (`streamable-http` or `sse`):**
+
+```bash
+# Streamable HTTP on http://127.0.0.1:8000/mcp
+uv run episodic-mcp --transport streamable-http --host 127.0.0.1 --port 8000
+
+# Require bearer token auth (required automatically when binding non-loopback hosts unless --allow-remote is passed)
+uv run episodic-mcp --transport streamable-http --host 0.0.0.0 --port 8000 --token "<secret>"
+
+# Legacy SSE transport on /sse
+uv run episodic-mcp --transport sse --host 127.0.0.1 --port 8000
+```
+
+> Over HTTP transports, `create_graph` directory writes are confined to `~/.episodic/graphs/` and non-loopback `--host` binds require `--token` or `--allow-remote`.
+
+### Exposed MCP Tools (11)
+
+| Tool | Read-Only / Destructive | Description |
+|---|---|---|
+| `create_context_graph(folder, name)` | Write | Walk a folder, parse `.py` via `ast` (directory hubs, files, qualified symbols, `imports`, `calls`) and `.md` via `add_markdown_file`, save `graph.json`, and return the hot map without file bytes |
+| `list_graphs()` | Read-only | List registered graphs, paths, node counts, and timestamps |
+| `create_graph(name, directory=None)` | Write | Create and register an empty graph (defaults to `~/.episodic/graphs/<name>` when `directory` is omitted) |
+| `ingest_node(source, name, edge_type="contains")` | Write | Ingest or update an existing `.md` file |
+| `ingest_file(name, source, markdown, links=None)` | Write | Ingest any file using harness-authored Markdown saved under `<graph_dir>/context/<file>-<hash>.md`, linking `document --describes--> file` and requested `links`, pruning stale chunks on re-ingest |
+| `list_nodes(name, node_type=None, query=None, limit=100)` | Read-only | Search nodes by type or case-insensitive label substring (`limit` bounded to `1..2000`) |
+| `link(name, source, target, edge_type)` | Write | Add a typed edge between two existing nodes |
+| `neighbors(name, node, edge_type=None, direction="out")` | Read-only | Traverse one hop without reading cold payloads |
+| `get_payload(name, node)` | Read-only | Return node provenance and stored cold payload (UTF-8 text, base64, or `null` if stored on disk) |
+| `merge_graphs(into, source)` | Write | Merge `source` into `into`, preserving conflicts |
+| `delete_graph(name)` | Destructive | Delete and unregister a named graph |
+
+### How Arbitrary-File Ingestion Works
+
+For non-Markdown files (`.ts`, `.rs`, `.pdf`, images, configs, etc.), `MCPServer` sends instructions guiding the harness to:
+1. Read the source file directly.
+2. Call `list_nodes` to find related nodes already in the graph.
+3. Author concise structured Markdown (headings become chunks and can end with `{describes}`, `{references}`, `{calls}`, or `{imports}`).
+4. Call `ingest_file(name, source, markdown, links)` — Episodic stores the generated `.md` context file inside `<graph_dir>/context/` (keeping the source repository untouched) and links it to the source file and related nodes.
+
+---
+
+## Repository Layout
+
+```text
+episodic-engine/
+├── AGENTS.md                        # Agent instructions, conventions, and .agent-resources pointers
+├── pyproject.toml                   # Package metadata, dependencies (mcp, typer), scripts
+├── demo-graph/test-graph/           # Shipped MemoryGraph adjacency implementation
+├── src/episodic/
+│   ├── graph.py                     # Registry (~/.episodic/graphs.json), path_lock, atomic writes
+│   ├── mcp_server.py                # Stdio / Streamable HTTP / SSE MCP server (11 tools)
+│   ├── cli/main.py                  # Typer CLI commands
+│   ├── ingest/
+│   │   ├── markdown_node.py         # Single .md ingest & harness context ingest_file_context
+│   │   └── folder.py                # Python AST + Markdown folder context-graph builder
+│   └── model/
+│       ├── types.py                 # HotNode, Edge, Provenance, MergeConflict, locked EDGE_TYPES
+│       ├── identity.py              # SHA-256 v1 node_id / edge_id fingerprints
+│       └── document.py              # graph.json load/save & MemoryGraph loader
+├── tests/
+│   ├── unit/                        # Hot-graph contract & adjacency tests
+│   └── integration/                 # CLI, registry, Markdown/folder ingest, and MCP tests
+├── docs/                            # Accepted ADRs (ADR-001) and idea notes
+├── tasks/                           # Task checklist mirrors (todo.md, plan.md)
+└── .agent-resources/                # Organized planning, specs, PRDs, and commit context archive
+    ├── README.md                    # Master index
+    ├── general-planning/            # Grand plan, architecture (00–09), capability map, module specs
+    ├── plans-and-prds/              # Implementation plans and PRDs
+    └── commits/                     # Per-commit context folders (01–31) + teamwork artifacts
+```
+
+> **Note:** `src/episodic/models/`, `src/episodic/drivers/`, `temp-graph/graph.json`, and `scripts/setup.sh` are legacy artifacts from an earlier prototype layout (`init` / `save` / `"links"` schema). Active development uses `src/episodic/model/` and the `episodic` / `episodic-mcp` entry points above.
+
+---
+
+## Roadmap & Next Steps
+
+Planned modules and specifications live in [`.agent-resources/general-planning/`](.agent-resources/general-planning/episodic-grand-plan.md):
+
+1. **Bounded Graph Search ([`SPEC-graph-search.md`](.agent-resources/general-planning/SPEC-graph-search.md)):** Multi-hop BFS `walk` (`depth <= 5`, `limit <= 2000`), case-insensitive label prefix search, `episodic search` CLI commands, and 10k / 100k / 1M latency benchmarks.
+2. **Full Corpus Ingestion ([`SPEC-corpus-ingestion.md`](.agent-resources/general-planning/SPEC-corpus-ingestion.md)):** `episodic ingest-corpus` CLI (`--code-only`, `--skip-assets`), pluggable `model-context` / `file-provenance` organizers for PDFs and images, relative provenance paths, and symlink guards.
+3. **Temporal Episodes, Subgraphs & Retrieval Research ([`episodic-grand-plan.md`](.agent-resources/general-planning/episodic-grand-plan.md)):** Immutable saved subgraphs, git-like delta episodes with `as_of` time-travel queries, multi-tier entity resolution, and side-by-side benchmarks of deterministic, embedding, and model-guided retrieval.
