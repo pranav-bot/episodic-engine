@@ -18,6 +18,8 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import AnyHttpUrl, StrictInt
+from starlette.requests import Request
+from starlette.responses import JSONResponse
 
 import episodic.graph as graph_store
 from episodic.ingest.folder import OnExistsMode, create_context_graph
@@ -427,6 +429,11 @@ def build_server(token: str | None = None, tool_profile: ToolProfile = "all") ->
             resource_server_url=None,
         )
     server = _EpisodicMCPServer("episodic", **kwargs)
+
+    @server.custom_route("/health", methods=["GET"])
+    async def health_check(_request: Request) -> JSONResponse:
+        return JSONResponse({"status": "ok"})
+
     read_only = ToolAnnotations(readOnlyHint=True)
     destructive = ToolAnnotations(destructiveHint=True)
     server.tool(name="create_context_graph")(_mcp_tool(create_context_graph_tool))
