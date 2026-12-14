@@ -18,7 +18,11 @@ def test_help_explains_graph_workflow():
 
 
 def test_ingest_help_explains_the_graph_model():
-    output = CliRunner().invoke(app, ["ingest-node", "--help"]).stdout
+    output = CliRunner().invoke(
+        app,
+        ["ingest-node", "--help"],
+        env={"TERM": "dumb"},
+    ).stdout
 
     assert "fingerprint" in output
     assert "--type" in output
