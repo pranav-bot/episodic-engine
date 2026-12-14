@@ -1,0 +1,91 @@
+name: Episodic CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      mcp_sonar_ref:
+        description: mcp-sonar branch, tag, or commit to test with this revision
+        required: false
+        default: main
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out Episodic Engine
+        uses: actions/checkout@v4
+        with:
+          path: episodic-engine
+
+      - name: Check out mcp-sonar
+        uses: actions/checkout@v4
+        with:
+          repository: pranav-bot/mcp-sonar
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.mcp_sonar_ref || 'main' }}
+          path: mcp-sonar
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            episodic-engine/uv.lock
+            mcp-sonar/uv.lock
+
+      - name: Record tested revisions
+        run: |
+          {
+            echo "Episodic Engine: \`$(git -C episodic-engine rev-parse HEAD)\`"
+            echo "mcp-sonar: \`$(git -C mcp-sonar rev-parse HEAD)\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install Episodic Engine
+        working-directory: episodic-engine
+        run: uv sync --locked --extra dev
+
+      - name: Test Episodic Engine
+        working-directory: episodic-engine
+        run: uv run pytest -q
+
+      - name: Install mcp-sonar
+        working-directory: mcp-sonar
+        run: uv sync --locked --group dev
+
+      - name: Test mcp-sonar
+        working-directory: mcp-sonar
+        run: uv run pytest -q
+
+      - name: Prepare isolated graph home
+        run: mkdir -p "$RUNNER_TEMP/episodic-home"
+
+      - name: Run graph-creation suite
+        working-directory: mcp-sonar
+        env:
+          HOME: ${{ runner.temp }}/episodic-home
+        run: |
+          uv run sonar run \
+            --config config/targets.episodic.example.yaml \
+            --target episodic-engine \
+            --suite episodic-engine-graph \
+            --warmup 0 --iterations 1 \
+            --out "$RUNNER_TEMP/episodic-engine-graph-report.json" \
+            --format json
+
+      - name: Upload Sonar report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: episodic-engine-graph-report
+          path: ${{ runner.temp }}/episodic-engine-graph-report.json
+          if-no-files-found: warn
