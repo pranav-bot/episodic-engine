@@ -29,8 +29,14 @@ def parse_markdown_node(path: Path) -> HotNode:
     )
 
 
-def add_markdown_file(graph: Any, markdown_path: Path, *, edge_type: str = "contains") -> str:
-    """Add one Markdown file to an in-memory graph. Does not write the file."""
+def add_markdown_file(
+    graph: Any,
+    markdown_path: Path,
+    *,
+    edge_type: str = "contains",
+    clear_outgoing: bool = False,
+) -> str:
+    """Add one Markdown file to an in-memory graph, pruning obsolete chunks on re-ingest."""
     if edge_type not in EDGE_TYPES:
         raise ValueError(f"unknown edge type: {edge_type}")
     resolved = _markdown_file(markdown_path)
@@ -44,12 +50,25 @@ def add_markdown_file(graph: Any, markdown_path: Path, *, edge_type: str = "cont
         label,
         Provenance(source_path, None),
     )
+    prior_chunks = (
+        [nid for nid in graph.neighbors(document.id) if graph.nodes[nid].type == "chunk"]
+        if document.id in graph.nodes
+        else []
+    )
+    if document.id in graph.nodes:
+        if clear_outgoing:
+            _remove_outgoing_edges(graph, document.id)
+        else:
+            _remove_outgoing_edges(graph, document.id, targets=set(prior_chunks))
+
     existing = graph.nodes.get(document.id)
     if existing is None:
         graph.add_node(document)
     elif existing != document:
         graph.nodes[document.id] = document
     graph.put_payload(document.id, text.encode("utf-8"))
+
+    current_chunks: set[str] = set()
     for heading, body in sections:
         title, kind = _link_type(heading, edge_type)
         chunk = HotNode(
@@ -59,11 +78,14 @@ def add_markdown_file(graph: Any, markdown_path: Path, *, edge_type: str = "cont
             Provenance(source_path, title),
         )
         graph.add_node(chunk)
+        current_chunks.add(chunk.id)
         if body:
             graph.put_payload(chunk.id, body.encode("utf-8"))
         else:
             graph.payloads.pop(chunk.id, None)
         graph.add_edge(Edge(edge_id(document.id, chunk.id, kind), kind, document.id, chunk.id))
+
+    _prune_orphan_chunks(graph, prior_chunks, current_chunks)
     return document.id
 
 
@@ -133,35 +155,14 @@ def ingest_file_context(
             if dst not in known:
                 raise KeyError(dst)
 
-        prior_chunks = (
-            [nid for nid in graph.neighbors(document_id) if graph.nodes[nid].type == "chunk"]
-            if document_id in graph.nodes
-            else []
-        )
-        if document_id in graph.nodes:
-            _remove_outgoing_edges(graph, document_id)
-
         graph.add_node(file_node)
         context_dir.mkdir(parents=True, exist_ok=True)
         write_text_atomic(context_path, body + "\n")
-        add_markdown_file(graph, context_path)
+        add_markdown_file(graph, context_path, clear_outgoing=True)
         graph.add_edge(Edge(edge_id(document_id, file_node.id, "describes"), "describes", document_id, file_node.id))
         for src, dst, kind in parsed_links:
             endpoint = src if src is not None else document_id
             graph.add_edge(Edge(edge_id(endpoint, dst, kind), kind, endpoint, dst))
-
-        current_chunks = {
-            nid for nid in graph.neighbors(document_id) if graph.nodes[nid].type == "chunk"
-        }
-        for chunk_id in prior_chunks:
-            if chunk_id in current_chunks:
-                continue
-            if _has_edges(graph, chunk_id):
-                continue
-            graph.nodes.pop(chunk_id, None)
-            graph.incoming.pop(chunk_id, None)
-            graph.outgoing.pop(chunk_id, None)
-            graph.payloads.pop(chunk_id, None)
 
         save_graph(graph_path, name, graph)
         chunk_ids = [nid for nid in graph.neighbors(document_id) if graph.nodes[nid].type == "chunk"]
@@ -174,19 +175,33 @@ def ingest_file_context(
         }
 
 
-def _remove_outgoing_edges(graph: Any, source_id: str) -> None:
+def _prune_orphan_chunks(graph: Any, prior_chunks: list[str], current_chunks: set[str]) -> None:
+    for chunk_id in prior_chunks:
+        if chunk_id in current_chunks or _has_edges(graph, chunk_id):
+            continue
+        graph.nodes.pop(chunk_id, None)
+        graph.incoming.pop(chunk_id, None)
+        graph.outgoing.pop(chunk_id, None)
+        graph.payloads.pop(chunk_id, None)
+
+
+def _remove_outgoing_edges(graph: Any, source_id: str, *, targets: set[str] | None = None) -> None:
     by_type = graph.outgoing.get(source_id)
     if not by_type:
         return
-    for edge_type, targets in list(by_type.items()):
-        for target_id, eid in list(targets.items()):
+    for edge_type, edge_targets in list(by_type.items()):
+        for target_id, eid in list(edge_targets.items()):
+            if targets is not None and target_id not in targets:
+                continue
             graph.edges.pop(eid, None)
+            edge_targets.pop(target_id, None)
             incoming_by_type = graph.incoming.get(target_id)
             if incoming_by_type and edge_type in incoming_by_type:
                 incoming_by_type[edge_type].pop(source_id, None)
                 if not incoming_by_type[edge_type]:
                     del incoming_by_type[edge_type]
-    by_type.clear()
+        if not edge_targets:
+            del by_type[edge_type]
 
 
 def _has_edges(graph: Any, node_id_value: str) -> bool:

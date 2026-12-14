@@ -10,10 +10,12 @@ from episodic.mcp_server import build_server, create_context_graph_tool, main, p
 def _call_tool(server, name: str, arguments: dict) -> dict:
     result = asyncio.run(server.call_tool(name, arguments))
     assert not result.is_error
-    return json.loads(result.content[0].text)
+    assert result.structured_content is not None
+    assert json.loads(result.content[0].text) == result.structured_content
+    return result.structured_content
 
 
-def test_create_context_graph_tool_returns_the_hot_map(tmp_path):
+def test_create_context_graph_tool_returns_compact_summary(tmp_path):
     folder = tmp_path / "repo"
     folder.mkdir()
     (folder / "a.py").write_text("def start():\n    return 1\n", encoding="utf-8")
@@ -27,14 +29,17 @@ def test_create_context_graph_tool_returns_the_hot_map(tmp_path):
     graph_module.registry_path = lambda: registry_home / "graphs.json"
     folder_module.registry_path = graph_module.registry_path
     try:
-        payload = json.loads(create_context_graph_tool(str(folder), "Repo"))
+        payload = create_context_graph_tool("Repo", str(folder))
     finally:
         graph_module.registry_path = original
         folder_module.registry_path = original
 
     assert payload["name"] == "Repo"
-    assert any(node["label"] == "start" for node in payload["nodes"])
+    assert payload["node_count"] == 3
+    assert payload["edge_count"] == 2
+    assert [item["label"] for item in payload["top_level_nodes"]] == ["a.py"]
     assert "def start" not in json.dumps(payload)
+    assert "nodes" not in payload and "edges" not in payload
 
 
 def test_server_exposes_all_episodic_tools_over_mcp(monkeypatch, tmp_path):
@@ -66,8 +71,8 @@ def test_server_exposes_all_episodic_tools_over_mcp(monkeypatch, tmp_path):
     assert created["name"] == "Code"
     _call_tool(server, "create_graph", {"name": "Docs", "directory": str(tmp_path / "docs")})
 
-    ingested = _call_tool(server, "ingest_node", {"source": str(note), "name": "Code"})
-    _call_tool(server, "ingest_node", {"source": str(other), "name": "Docs"})
+    ingested = _call_tool(server, "ingest_node", {"name": "Code", "source": str(note)})
+    _call_tool(server, "ingest_node", {"name": "Docs", "source": str(other)})
 
     chunks = _call_tool(
         server,
@@ -112,7 +117,7 @@ def test_harness_ingests_arbitrary_file_with_context_md_and_links(monkeypatch, t
     frontend.write_text("export function Checkout() { return null; }\n", encoding="utf-8")
 
     server = build_server()
-    _call_tool(server, "create_context_graph", {"folder": str(repo), "name": "App"})
+    _call_tool(server, "create_context_graph", {"name": "App", "folder": str(repo)})
 
     found = _call_tool(server, "list_nodes", {"name": "App", "node_type": "symbol", "query": "verify"})
     assert found["count"] == 1
@@ -393,7 +398,7 @@ def test_get_payload_handles_missing_and_binary_payloads(monkeypatch, tmp_path):
     (repo / "mod.py").write_text("def compute():\n    return 42\n", encoding="utf-8")
 
     server = build_server()
-    _call_tool(server, "create_context_graph", {"folder": str(repo), "name": "Payloads"})
+    _call_tool(server, "create_context_graph", {"name": "Payloads", "folder": str(repo)})
 
     file_node = _call_tool(server, "list_nodes", {"name": "Payloads", "node_type": "file"})["nodes"][0]
     symbol_node = _call_tool(server, "list_nodes", {"name": "Payloads", "node_type": "symbol"})["nodes"][0]
@@ -707,4 +712,109 @@ def test_live_uvicorn_tcp_http_and_sse_auth_and_handshake(
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait(timeout=5)
+
+
+def test_mcp_schemas_advertise_typed_enums_and_structured_outputs():
+    server = build_server()
+    tools = {tool.name: tool for tool in asyncio.run(server.list_tools())}
+
+    assert list(tools["create_context_graph"].input_schema["properties"]) == ["name", "folder", "on_exists"]
+    assert list(tools["ingest_node"].input_schema["properties"]) == ["name", "source", "edge_type"]
+    assert list(tools["ingest_file"].input_schema["properties"]) == ["name", "source", "markdown", "links"]
+    assert tools["ingest_node"].input_schema["properties"]["edge_type"]["enum"] == [
+        "contains",
+        "imports",
+        "calls",
+        "references",
+        "describes",
+    ]
+    assert tools["create_context_graph"].input_schema["properties"]["on_exists"]["enum"] == [
+        "error",
+        "refresh",
+        "overwrite",
+    ]
+    link_def = tools["ingest_file"].input_schema["$defs"]["LinkSpec"]
+    assert set(link_def["required"]) == {"target", "type"}
+    assert link_def["properties"]["type"]["enum"] == [
+        "contains",
+        "imports",
+        "calls",
+        "references",
+        "describes",
+    ]
+    assert "node_count" in tools["create_context_graph"].output_schema["properties"]
+    assert "graphs" in tools["list_graphs"].output_schema["properties"]
+    assert "create_context_graph" in (server.instructions or "")
+
+
+def test_mcp_tool_errors_use_machine_readable_codes(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    bad_py = repo / "broken.py"
+    bad_py.write_text("def broken(:\n", encoding="utf-8")
+    server = build_server()
+
+    with pytest.raises(ToolError, match=r"NOT_FOUND:"):
+        asyncio.run(server.call_tool("list_nodes", {"name": "Missing"}))
+
+    _call_tool(server, "create_graph", {"name": "Dup"})
+    with pytest.raises(ToolError, match=r"ALREADY_EXISTS:"):
+        asyncio.run(server.call_tool("create_graph", {"name": "Dup"}))
+
+    with pytest.raises(ToolError, match=r"PATH_ESCAPE:"):
+        asyncio.run(server.call_tool("create_graph", {"name": "../../outside"}))
+
+    with pytest.raises(ToolError, match=r"PARSE_ERROR:"):
+        asyncio.run(server.call_tool("create_context_graph", {"name": "Broken", "folder": str(repo)}))
+
+    with pytest.raises(ToolError, match=r"VALIDATION_ERROR:"):
+        asyncio.run(server.call_tool("list_nodes", {"name": "Dup", "limit": 9999}))
+
+    ok_repo = tmp_path / "ok_repo"
+    ok_repo.mkdir()
+    (ok_repo / "app.py").write_text("def hello():\n    return 1\n", encoding="utf-8")
+    summary = _call_tool(server, "create_context_graph", {"name": "FolderApp", "folder": str(ok_repo)})
+    assert summary["node_count"] == 3
+    with pytest.raises(ToolError, match=r"ALREADY_EXISTS:"):
+        asyncio.run(server.call_tool("create_context_graph", {"name": "FolderApp", "folder": str(ok_repo)}))
+    refreshed = _call_tool(
+        server,
+        "create_context_graph",
+        {"name": "FolderApp", "folder": str(ok_repo), "on_exists": "refresh"},
+    )
+    assert refreshed["node_count"] == 3
+
+
+def test_creation_tool_profile_exposes_only_creation_and_inspection_tools(monkeypatch):
+    creation = build_server(tool_profile="creation")
+    names = {tool.name for tool in asyncio.run(creation.list_tools())}
+    assert names == {
+        "create_graph",
+        "create_context_graph",
+        "ingest_node",
+        "ingest_file",
+        "list_graphs",
+        "list_nodes",
+        "neighbors",
+        "link",
+    }
+
+    parsed = parse_args(["--tool-profile", "creation"])
+    assert parsed.tool_profile == "creation"
+
+    calls = []
+
+    class FakeServer:
+        def run(self, **kwargs):
+            calls.append(kwargs)
+
+    seen_kwargs = []
+    monkeypatch.setattr(
+        "episodic.mcp_server.build_server",
+        lambda **kw: seen_kwargs.append(kw) or FakeServer(),
+    )
+    main(["--tool-profile", "creation"])
+    assert seen_kwargs == [{"tool_profile": "creation"}]
+    assert calls == [{"transport": "stdio"}]
 

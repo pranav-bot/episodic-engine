@@ -8,7 +8,7 @@
 
 - **Run full test suite:** `uv run pytest -q` (currently 77 tests across `tests/unit/` and `tests/integration/`).
 - **CLI entry point:** `uv run episodic --help` (`create-graph`, `graphs`, `delete-graph`, `ingest-node`, `link`, `neighbors`, `merge-graphs`).
-- **MCP server entry point:** `uv run episodic-mcp` (`--transport stdio|streamable-http|sse`, `--host`, `--port`, `--allow-remote`, `--token`).
+- **MCP server entry point:** `uv run episodic-mcp` (`--transport stdio|streamable-http|sse`, `--host`, `--port`, `--allow-remote`, `--token`, `--tool-profile creation|all`).
 
 ---
 
@@ -50,6 +50,7 @@ Consult when designing features, checking module contracts, or verifying what is
   - [`SPEC-graph-model.md`](./.agent-resources/general-planning/SPEC-graph-model.md) — hot/cold split, fingerprint layout, adjacency & merge rules (implemented).
   - [`SPEC-corpus-ingestion.md`](./.agent-resources/general-planning/SPEC-corpus-ingestion.md) — full folder ingest (`ingest-corpus`, `--code-only`, `--skip-assets`, `model-context` seam, relative provenance paths; currently only `.py`/`.md` via `folder.py` and MCP `ingest_file` are implemented).
   - [`SPEC-graph-search.md`](./.agent-resources/general-planning/SPEC-graph-search.md) — bounded BFS `walk`, case-insensitive label search, and 10k/100k/1M latency gates (next unbuilt module).
+  - [`SPEC-harness-graph-creation.md`](./.agent-resources/general-planning/SPEC-harness-graph-creation.md) — one-session MCP graph-creation hardening (`on_exists`, compact summaries, typed schemas, structured outputs/errors, shared chunk pruning).
 - **System architecture (`00`–`09`):** [`00-system-overview.md`](./.agent-resources/general-planning/00-system-overview.md) through [`09-hybrid-architecture.md`](./.agent-resources/general-planning/09-hybrid-architecture.md) — read [`07-feature-backlog-and-phasing.md`](./.agent-resources/general-planning/07-feature-backlog-and-phasing.md) for implementation phasing, [`02-temporal-schema-design.md`](./.agent-resources/general-planning/02-temporal-schema-design.md) / [`06-time-travel-queries.md`](./.agent-resources/general-planning/06-time-travel-queries.md) for episode deltas & `as_of`, [`03-entity-resolution.md`](./.agent-resources/general-planning/03-entity-resolution.md) for multi-tier resolution, [`04-query-routing-engine.md`](./.agent-resources/general-planning/04-query-routing-engine.md) for context packaging, [`05-storage-and-database-decision.md`](./.agent-resources/general-planning/05-storage-and-database-decision.md) for Neo4j/SQLite/Postgres choices, and [`08-graphify-integration.md`](./.agent-resources/general-planning/08-graphify-integration.md) for graphify bridge rules.
 
 ### 3. Plans & PRDs ([`.agent-resources/plans-and-prds/`](./.agent-resources/plans-and-prds/))

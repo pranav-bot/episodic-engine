@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from episodic.graph import (
     GraphNotFoundError,
@@ -16,16 +16,26 @@ from episodic.graph import (
     registry_path,
     resolve_registered_graph,
 )
-from episodic.ingest.markdown_node import add_markdown_file
-from episodic.model.document import memory_graph_class, save_graph
+from episodic.ingest.markdown_node import _has_edges, add_markdown_file
+from episodic.model.document import load_graph, memory_graph_class, save_graph
 from episodic.model.identity import edge_id, node_id
 from episodic.model.types import Edge, HotNode, Provenance
 
 _SKIP = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build"}
+OnExistsMode = Literal["error", "refresh", "overwrite"]
+_ON_EXISTS_MODES = frozenset({"error", "refresh", "overwrite"})
 
 
-def create_context_graph(folder: Path, name: str, *, registry: Path | None = None) -> dict[str, Any]:
-    """Register ``name`` and write a hot graph of ``folder``. The caller chooses the name."""
+def create_context_graph(
+    folder: Path,
+    name: str,
+    *,
+    registry: Path | None = None,
+    on_exists: OnExistsMode = "error",
+) -> dict[str, Any]:
+    """Register ``name`` and write a hot graph of ``folder``, returning a compact summary."""
+    if on_exists not in _ON_EXISTS_MODES:
+        raise ValueError(f"unknown on_exists mode: {on_exists}")
     folder = folder.resolve()
     if not folder.is_dir():
         raise FileNotFoundError(f"folder not found: {folder}")
@@ -34,30 +44,106 @@ def create_context_graph(folder: Path, name: str, *, registry: Path | None = Non
         raise ValueError("graph name cannot be empty")
     registry = registry or registry_path()
     managed_graph_directory(name, registry)
-    graph = memory_graph_class()()
-    _fill_tree(graph, folder)
+    if on_exists == "error" and _find_registered_graph(name, registry) is not None:
+        raise FileExistsError(f"graph already exists: {name}")
+    fresh = memory_graph_class()()
+    _fill_tree(fresh, folder)
     with path_lock(registry):
-        graph_path = _graph_path(name, registry)
+        existing_path = _find_registered_graph(name, registry)
+        if existing_path is not None and on_exists == "error":
+            raise FileExistsError(f"graph already exists: {name}")
+        if existing_path is None:
+            graph_path = create_graph(managed_graph_directory(name, registry), name)
+            register_graph(graph_path, registry)
+        else:
+            graph_path = existing_path
         with path_lock(graph_path):
-            save_graph(graph_path, name, graph)
+            if existing_path is not None and on_exists == "refresh":
+                _existing_name, target = load_graph(graph_path)
+                _refresh_folder_graph(target, fresh, folder)
+            else:
+                target = fresh
+            save_graph(graph_path, name, target)
+    root_id = _directory_id(folder)
+    top_level_nodes = [
+        {
+            "id": target.nodes[nid].id,
+            "type": target.nodes[nid].type,
+            "label": target.nodes[nid].label,
+        }
+        for nid in target.neighbors(root_id, edge_type="contains", direction="out")
+    ]
     return {
         "name": name,
         "path": str(graph_path),
-        "nodes": [{"id": node.id, "type": node.type, "label": node.label} for node in graph.nodes.values()],
-        "edges": [
-            {"type": edge.type, "source": edge.source, "target": edge.target}
-            for edge in graph.edges.values()
-        ],
+        "root_id": root_id,
+        "node_count": len(target.nodes),
+        "edge_count": len(target.edges),
+        "top_level_nodes": top_level_nodes,
     }
 
 
-def _graph_path(name: str, registry: Path) -> Path:
+def _find_registered_graph(name: str, registry: Path) -> Path | None:
     try:
         return resolve_registered_graph(name, registry)
     except GraphNotFoundError:
-        path = create_graph(managed_graph_directory(name, registry), name)
-        register_graph(path, registry)
-        return path
+        return None
+
+
+def _in_folder(source_path: str, folder: Path) -> bool:
+    if not source_path:
+        return False
+    try:
+        return Path(source_path).resolve().is_relative_to(folder)
+    except OSError:
+        return False
+
+
+def _drop_edge(graph: Any, edge: Edge) -> None:
+    graph.edges.pop(edge.id, None)
+    out_bucket = graph.outgoing.get(edge.source, {})
+    if edge.type in out_bucket:
+        out_bucket[edge.type].pop(edge.target, None)
+        if not out_bucket[edge.type]:
+            del out_bucket[edge.type]
+    in_bucket = graph.incoming.get(edge.target, {})
+    if edge.type in in_bucket:
+        in_bucket[edge.type].pop(edge.source, None)
+        if not in_bucket[edge.type]:
+            del in_bucket[edge.type]
+
+
+def _refresh_folder_graph(existing: Any, fresh: Any, folder: Path) -> None:
+    folder_nodes = {
+        nid for nid, node in existing.nodes.items() if _in_folder(node.provenance_ref.source_path, folder)
+    }
+    for edge in list(existing.edges.values()):
+        if (
+            edge.source in folder_nodes
+            and edge.target in folder_nodes
+            and edge.type in ("contains", "imports", "calls")
+            and edge.id not in fresh.edges
+        ):
+            _drop_edge(existing, edge)
+    for node in fresh.nodes.values():
+        if node.id not in existing.nodes:
+            existing.add_node(node)
+        elif existing.nodes[node.id] != node:
+            existing.nodes[node.id] = node
+        body = fresh.payloads.get(node.id)
+        if body is not None:
+            existing.put_payload(node.id, body)
+        elif node.type in ("document", "chunk"):
+            existing.payloads.pop(node.id, None)
+    for edge in fresh.edges.values():
+        if edge.id not in existing.edges:
+            existing.add_edge(edge)
+    for nid in folder_nodes:
+        if nid not in fresh.nodes and not _has_edges(existing, nid):
+            existing.nodes.pop(nid, None)
+            existing.incoming.pop(nid, None)
+            existing.outgoing.pop(nid, None)
+            existing.payloads.pop(nid, None)
 
 
 def _fill_tree(graph: Any, folder: Path) -> None:

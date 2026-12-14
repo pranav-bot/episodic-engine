@@ -50,6 +50,7 @@ The **Grand Plan** and the **July 2026 architecture set** describe the same syst
 | — | [SPEC-graph-model](./general-planning/SPEC-graph-model.md) | Traversal-oriented node and edge contract |
 | — | [SPEC-corpus-ingestion](./general-planning/SPEC-corpus-ingestion.md) | Folder → graph; coding repo benchmark |
 | — | [SPEC-graph-search](./general-planning/SPEC-graph-search.md) | Bounded search with 10k / 100k / 1M milestones |
+| — | [SPEC-harness-graph-creation](./general-planning/SPEC-harness-graph-creation.md) | **Ready for agent** — harden MCP graph-creation schemas, idempotency, and bounded outputs |
 
 ### Plans & PRDs ([`plans-and-prds/`](./plans-and-prds/))
 

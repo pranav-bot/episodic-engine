@@ -84,6 +84,41 @@ def test_ingest_markdown_node_updates_the_same_file_in_place(tmp_path):
     assert saved["payloads"][first["id"]]["text"] == "# Authentication\n\nChanged\n"
 
 
+def test_ingest_markdown_node_prunes_stale_chunks_and_updates_label(tmp_path):
+    from episodic.model.document import save_graph
+    from episodic.model.identity import edge_id
+    from episodic.model.types import Edge, HotNode, Provenance
+
+    markdown = tmp_path / "note.md"
+    markdown.write_text(
+        "# Old Auth\n\nDetails\n\n## Obsolete {references}\n\nOld body\n\n## Shared\n\nKeep me\n",
+        encoding="utf-8",
+    )
+    graph = tmp_path / "graph.json"
+    graph.write_text('{"name": "notes", "nodes": [], "edges": [], "payloads": {}}\n', encoding="utf-8")
+
+    first = ingest_markdown_node(markdown, graph)
+    gname, loaded = load_graph(graph)
+    chunks = {loaded.nodes[cid].label: cid for cid in loaded.neighbors(first["id"])}
+    peer = HotNode(node_id("file", str(tmp_path / "app.py"), "app.py"), "file", "app.py", Provenance("app.py", None))
+    loaded.add_node(peer)
+    loaded.add_edge(Edge(edge_id(peer.id, chunks["Shared"], "references"), "references", peer.id, chunks["Shared"]))
+    save_graph(graph, gname, loaded)
+
+    markdown.write_text("# New Auth\n\nUpdated\n\n## Tokens {describes}\n\nJWT\n", encoding="utf-8")
+    second = ingest_markdown_node(markdown, graph)
+
+    assert second["label"] == "New Auth"
+    _, updated = load_graph(graph)
+    doc_id = first["id"]
+    assert updated.nodes[doc_id].label == "New Auth"
+    assert chunks["Obsolete"] not in updated.nodes
+    assert chunks["Obsolete"] not in updated.payloads
+    assert chunks["Old Auth"] not in updated.nodes
+    assert chunks["Shared"] in updated.nodes
+    assert {updated.nodes[nid].label for nid in updated.neighbors(doc_id)} == {"New Auth", "Tokens"}
+
+
 def test_load_graph_rejects_a_legacy_node(tmp_path):
     graph = tmp_path / "graph.json"
     graph.write_text(

@@ -108,6 +108,9 @@ uv run episodic-mcp --transport streamable-http --host 0.0.0.0 --port 8000 --tok
 
 # Legacy SSE transport on /sse
 uv run episodic-mcp --transport sse --host 127.0.0.1 --port 8000
+
+# Restrict a harness to graph-creation and inspection tools only
+uv run episodic-mcp --tool-profile creation
 ```
 
 > Over HTTP transports, `create_graph` directory writes are confined to `~/.episodic/graphs/` and non-loopback `--host` binds require `--token` or `--allow-remote`.
@@ -116,10 +119,10 @@ uv run episodic-mcp --transport sse --host 127.0.0.1 --port 8000
 
 | Tool | Read-Only / Destructive | Description |
 |---|---|---|
-| `create_context_graph(folder, name)` | Write | Walk a folder, parse `.py` via `ast` (directory hubs, files, qualified symbols, `imports`, `calls`) and `.md` via `add_markdown_file`, save `graph.json`, and return the hot map without file bytes |
+| `create_context_graph(name, folder, on_exists="error")` | Write | Walk a folder, parse `.py` via `ast` (directory hubs, files, qualified symbols, `imports`, `calls`) and `.md` via `add_markdown_file`, save `graph.json`, and return a compact summary (`root_id`, counts, `top_level_nodes`). Supports `on_exists` (`error`, `refresh`, `overwrite`). |
 | `list_graphs()` | Read-only | List registered graphs, paths, node counts, and timestamps |
 | `create_graph(name, directory=None)` | Write | Create and register an empty graph (defaults to `~/.episodic/graphs/<name>` when `directory` is omitted) |
-| `ingest_node(source, name, edge_type="contains")` | Write | Ingest or update an existing `.md` file |
+| `ingest_node(name, source, edge_type="contains")` | Write | Ingest or update an existing `.md` file, pruning stale heading chunks on re-ingest |
 | `ingest_file(name, source, markdown, links=None)` | Write | Ingest any file using harness-authored Markdown saved under `<graph_dir>/context/<file>-<hash>.md`, linking `document --describes--> file` and requested `links`, pruning stale chunks on re-ingest |
 | `list_nodes(name, node_type=None, query=None, limit=100)` | Read-only | Search nodes by type or case-insensitive label substring (`limit` bounded to `1..2000`) |
 | `link(name, source, target, edge_type)` | Write | Add a typed edge between two existing nodes |
