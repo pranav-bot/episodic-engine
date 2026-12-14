@@ -1,106 +1,69 @@
-# Implementation Plan: Episodic Engine CI with mcp-sonar
+# mcp-sonar Integration Pipeline
 
-## Overview
+## Purpose and ownership
 
-Use mcp-sonar to test Episodic Engine's MCP graph-creation flow, while keeping project ownership clear: mcp-sonar owns reusable testing features and the graph-test suite; Episodic Engine owns the cross-repository CI workflow that runs that suite against Episodic. There is one integration pipeline, located in the Episodic Engine repository.
+Provide a deterministic, offline, zero-LLM-token CI contract for Episodic Engine's MCP graph-creation surface. mcp-sonar owns reusable checks, the suite, fixtures, and its local execution instructions. Episodic Engine owns the only cross-repository workflow: `.github/workflows/episodic-ci.yml`.
 
-## Findings
+The projects have independent Python dependency locks. CI installs each in its own `uv` environment and communicates only through the Episodic stdio MCP server. The integration uses no LLM provider, API key, external MCP service, or credential.
 
-- Both repositories use `uv` and `pytest`; neither currently has a `.github/workflows/` directory.
-- Episodic Engine exposes a stdio MCP server (`episodic-mcp`) and graph tools including `create_graph`, `list_graphs`, `ingest_node`, and `neighbors`.
-- mcp-sonar supports stdio targets, ordered YAML scenarios, functional checks, and can launch a target as a subprocess.
-- The projects have separate Python dependency locks. Install and test each repository independently; connect them only over MCP.
-- Stateful graph tests need a job-local `HOME` and one measured iteration (`--warmup 0 --iterations 1`).
+## Workflow contract
 
-## Ownership and Architecture Decisions
+Triggers:
 
-- **mcp-sonar repository:** Own generic test-runner features (`json_path_equals`, `json_path_contains`, scenario output references), the Episodic graph-creation suite/fixture, and local usage documentation. Do not put the cross-repository CI workflow here.
-- **Episodic Engine repository:** Own the single CI workflow. It checks out and tests both repositories, launches the checked-out Episodic MCP server through the mcp-sonar suite, and retains the report artifact.
-- Keep each project installed in its own locked `uv` environment; do not combine dependencies or import one project's Python package into the other.
-- Run the deterministic graph suite offline over stdio, without LLM providers, API keys, public endpoints, or third-party test servers.
-- CI uses an isolated temporary home so graph registry/files cannot affect the runner or either checkout.
-- Default CI pairs the current Episodic revision with mcp-sonar's default branch. Manual dispatch may select a mcp-sonar ref for coordinated unmerged work; no cross-repository PAT or dispatch secret is needed.
+- Pushes to `master`
+- Pull requests
+- Manual `workflow_dispatch`, with optional `mcp_sonar_ref` (defaults to `main`)
 
-## Task List
+### Job 1: `episodic-tests`
 
-### Phase 1: mcp-sonar testing features
+1. `uv sync --locked --extra dev`
+2. `uv run pytest -q`
+3. `uv run episodic --help`
+4. `uv run episodic-mcp --help`
 
-These are tracked and implemented in the mcp-sonar repository; they are not Episodic CI workflow tasks.
+### Job 2: `mcp-sonar-stdio-contract`
 
-- [ ] **pranav-bot/mcp-sonar#2:** Add value-aware JSON path equality and array-membership checks.
-- [ ] **pranav-bot/mcp-sonar#3:** Resolve arguments from earlier scenario JSON outputs, with clear failures for invalid references/results.
-- [ ] **pranav-bot/mcp-sonar#1:** Provide the Episodic graph-creation suite, target example, fixture, and local usage instructions.
+Runs only after `episodic-tests` succeeds. Checks out Episodic Engine and the selected mcp-sonar ref into sibling directories and installs each independently:
 
-### Phase 2: Episodic-owned CI pipeline
+1. Episodic Engine: `uv sync --locked --extra dev`
+2. mcp-sonar: `uv sync --locked --group dev`
+3. mcp-sonar tests: `uv run pytest -q`
+4. Run `episodic-engine-graph` against `episodic-engine/.venv/bin/episodic-mcp --tool-profile creation`, with `HOME` set to `${{ runner.temp }}/episodic-ci-home`, `--warmup 0`, and `--iterations 1`.
+5. Upload the Sonar JSON report with `if: always()` and record both tested commit SHAs in the workflow summary.
 
-#### Task 1: Add the paired CI workflow to Episodic Engine
+The Sonar process and the target server inherit the isolated `HOME`; graph state therefore remains within the runner's temporary directory. A failed suite check must fail the workflow, while the report upload still runs.
 
-**Description:** Add the only cross-repository pipeline under Episodic Engine's `.github/workflows/`. It tests each project in its own locked environment and uses mcp-sonar to verify graph creation through Episodic's stdio MCP server.
+## Graph suite contract
 
-**Acceptance criteria:**
-- [ ] Pull requests and pushes to Episodic Engine run `uv sync --locked --extra dev` and its complete pytest suite.
-- [ ] The same Episodic workflow checks out mcp-sonar, runs `uv sync --locked --group dev` and its complete pytest suite, then runs the `episodic-engine-graph` Sonar suite against the checked-out Episodic executable.
-- [ ] The integration uses stdio, an isolated temporary `HOME`, and `--warmup 0 --iterations 1`; failures in functional checks fail the workflow.
-- [ ] Upload a Sonar JSON or Markdown report as an artifact even when the integration step fails.
-- [ ] Manual dispatch allows selecting the mcp-sonar ref; default pull-request runs use mcp-sonar's default branch.
-- [ ] No mcp-sonar workflow is added to orchestrate this cross-repository pipeline.
+The mcp-sonar `episodic-engine-graph` suite must verify:
 
-**Verification:**
-- [ ] Run both repositories' full pytest suites from their own locked environments.
-- [ ] Run the graph-creation suite against the checked-out Episodic MCP server.
-- [ ] Confirm a failing functional check fails the job and the report artifact is still uploaded.
-- [ ] Confirm graph state is confined to the temporary home.
-- [ ] Dispatch with a non-default mcp-sonar ref and confirm the selected revision is used.
+- Creation tool profile names, `on_exists` options, `EdgeType` values, and `ingest_file` `LinkSpec` requirements and edge values using the `__list_tool_definitions__` suite pseudo-tool.
+- `create_graph` -> `ingest_node` -> `list_graphs`.
+- `create_context_graph` -> `list_nodes` -> `ingest_file` with a generated-symbol link -> `create_context_graph(on_exists="refresh")` -> `neighbors`. The context node and its edge to the generated symbol must remain after refresh.
+- Exact error prefixes: `NOT_FOUND:`, `ALREADY_EXISTS:`, `PATH_ESCAPE:`, `PARSE_ERROR:`, and `VALIDATION_ERROR:`.
 
-**Dependencies:** pranav-bot/mcp-sonar#1, pranav-bot/mcp-sonar#2, and pranav-bot/mcp-sonar#3
+Stateful scenarios run once without warmup. The fixture set is deterministic and contains no generated graph data or credentials.
 
-**Files likely touched:**
-- `episodic-engine/.github/workflows/episodic-ci.yml`
-- `episodic-engine/README.md`
+## Local execution
 
-**Estimated scope:** Medium
+From sibling `episodic-engine` and `mcp-sonar` checkouts:
 
-### Phase 3: Contributor workflow
+```bash
+cd ../episodic-engine && uv sync --locked --extra dev
+cd ../mcp-sonar && uv sync --locked --group dev
+HOME="$(mktemp -d)" uv run sonar run \
+  --config config/targets.episodic.example.yaml \
+  --target episodic-engine \
+  --suite episodic-engine-graph \
+  --warmup 0 --iterations 1 \
+  --out /tmp/episodic-engine-graph-report.json --format json
+```
 
-#### Task 2: Document the Episodic-side CI workflow
+## Related issues
 
-**Description:** Document that CI orchestration belongs to Episodic Engine, how it checks out mcp-sonar, how to pair unmerged refs, and how to inspect artifacts. Keep mcp-sonar's README focused on the reusable suite and local test command.
-
-**Acceptance criteria:**
-- [ ] Episodic Engine documentation links to the workflow and explains its triggers, selected refs, and report artifacts.
-- [ ] mcp-sonar documentation describes only its suite/features and local execution; it does not imply that mcp-sonar owns cross-repository CI.
-- [ ] Instructions use isolated graph state and require no secrets for the offline stdio test.
-
-**Verification:**
-- [ ] Follow the documented local suite command from sibling checkouts.
-- [ ] Confirm paths, suite ID, and workflow filename match the implementation.
-
-**Dependencies:** Task 1
-
-**Files likely touched:**
-- `episodic-engine/README.md`
-- `mcp-sonar/README.md`
-
-**Estimated scope:** Small
-
-### Checkpoint: Complete
-
-- [ ] mcp-sonar feature issues remain independently scoped to the mcp-sonar repository.
-- [ ] The sole cross-repository CI workflow lives in Episodic Engine.
-- [ ] Both repositories' full tests pass and the graph-creation Sonar suite passes against Episodic stdio.
-- [ ] Functional failures fail CI, and reports are retained.
-- [ ] Contributors can run the local suite and manually pair unmerged mcp-sonar refs.
-
-## Risks and Mitigations
-
-| Risk | Impact | Mitigation |
-|---|---|---|
-| MCP SDK constraints differ | A shared environment may be unsatisfiable or hide packaging issues | Install and test each project from its own lockfile; invoke Episodic as a subprocess |
-| Stateful scenarios repeat | Duplicate graph creation or order-dependent results | Run the suite with zero warmups and one iteration |
-| CI touches a persistent graph registry | Test contamination or data loss | Set a job-local temporary `HOME` |
-| Coordinated PRs need each other's unmerged changes | Default-branch pairing misses the combined change | Add a manual mcp-sonar ref input to the Episodic workflow |
-| Pipeline ownership becomes duplicated | Conflicting triggers and unclear responsibility | Keep the cross-repository workflow only in Episodic Engine; keep Sonar changes to reusable test capabilities |
-
-## Open Questions
-
-None block implementation. The pipeline is stdio-only and deterministic; HTTP deployment tests and LLM-evaluated suites are out of scope.
+- `pranav-bot/mcp-sonar#1`: graph-creation suite and fixtures
+- `pranav-bot/mcp-sonar#2`: JSON path assertions
+- `pranav-bot/mcp-sonar#3`: prior-scenario output references
+- `pranav-bot/mcp-sonar#5`: tool-definition discovery for schemas
+- `pranav-bot/mcp-sonar#6`: machine-readable error-prefix checks
+- `pranav-bot/episodic-engine#2`: Episodic-owned CI pipeline
