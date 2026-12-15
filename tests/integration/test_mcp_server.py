@@ -296,10 +296,16 @@ def test_http_transport_enforces_bearer_token_and_restricts_create_graph_directo
     server = build_server(token="top-secret")
 
     with TestClient(server.sse_app(), base_url="http://127.0.0.1:8000") as sse_client:
+        health = sse_client.get("/health")
+        assert health.status_code == 200
+        assert health.json() == {"status": "ok"}
         assert sse_client.get("/sse").status_code == 401
         assert sse_client.post("/messages/", json={}).status_code == 401
 
     with TestClient(server.streamable_http_app(), base_url="http://127.0.0.1:8000") as client:
+        health = client.get("/health")
+        assert health.status_code == 200
+        assert health.json() == {"status": "ok"}
         assert client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "initialize"}).status_code == 401
         assert (
             client.post(
