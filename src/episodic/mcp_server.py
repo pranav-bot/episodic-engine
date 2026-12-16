@@ -10,7 +10,7 @@ import json
 import secrets
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from typing_extensions import NotRequired, TypedDict
 
 from mcp.server.auth.provider import AccessToken
@@ -18,7 +18,7 @@ from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
-from pydantic import AnyHttpUrl, StrictInt
+from pydantic import AnyHttpUrl, Field, StrictInt
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
@@ -35,6 +35,10 @@ _MAX_LIST_NODES_LIMIT = 2000
 EdgeType = Literal["contains", "imports", "calls", "references", "describes"]
 Direction = Literal["out", "in"]
 ToolProfile = Literal["creation", "all"]
+OnExistsInput = Annotated[
+    str,
+    Field(json_schema_extra={"enum": ["error", "refresh", "overwrite"]}),
+]
 
 
 class LinkSpec(TypedDict):
@@ -148,12 +152,13 @@ class DeleteGraphResult(TypedDict):
 def create_context_graph_tool(
     name: str,
     folder: str,
-    on_exists: OnExistsMode = "error",
+    on_exists: OnExistsInput = "error",
 ) -> CreateContextGraphResult:
-    """Build or refresh a context graph for a Python and Markdown folder.
+    """Initialize or refresh a folder's directory and file skeleton.
 
-    Returns a compact summary (counts and top-level nodes). Use list_nodes and
-    neighbors to explore details without loading file bytes.
+    This does not parse source code or read file bytes into cold payloads. Use
+    list_nodes and neighbors to explore the skeleton, then ingest_file,
+    ingest_node, and link to add verified context. Returns a compact summary.
     """
     return create_context_graph(Path(folder), name, on_exists=on_exists)  # type: ignore[return-value]
 
@@ -201,7 +206,7 @@ def ingest_node_tool(
     source: str,
     edge_type: EdgeType = "contains",
 ) -> IngestNodeResult:
-    """Add or update an existing Markdown file as a document node and heading chunks."""
+    """Ingest Markdown as a document and heading chunks under its known parent directory."""
     graph_path = graph_store.resolve_registered_graph(name)
     return ingest_markdown_node(Path(source), graph_path, edge_type=edge_type)  # type: ignore[return-value]
 
@@ -218,7 +223,8 @@ def ingest_file_tool(
     chunks and may end with {describes|references|calls|imports}), optionally call
     list_nodes to find related node ids, and pass links as
     [{"target": "<node_id>", "type": "<edge_type>", "source": "<optional_node_id>"}].
-    Saves the .md context file under <graph_dir>/context/ and links it to the source file.
+    Saves the .md context file under <graph_dir>/context/ and links it to the existing
+    source file node when present, preserving its directory containment edge.
     """
     graph_path = graph_store.resolve_registered_graph(name)
     raw_links = [dict(item) for item in links] if links is not None else None
@@ -367,11 +373,17 @@ def _mcp_tool(fn: Callable[..., Any]) -> Callable[..., Any]:
 
 _INSTRUCTIONS = (
     "Episodic graph-creation workflow:\n"
-    "- For a Python + Markdown codebase, call create_context_graph(name, folder, on_exists=...) "
-    "(on_exists='error' rejects duplicates, 'refresh' updates folder code/docs while keeping "
-    "ingest_file context and manual links, 'overwrite' rebuilds from scratch).\n"
+    "- For a folder, call create_context_graph(name, folder, on_exists=...) to initialize only "
+    "directory and file inventory nodes with contains edges. It skips standard ignored directories "
+    "and does not parse source code, read file bytes into payloads, or chunk Markdown. "
+    "(on_exists='error' rejects duplicates, 'refresh' syncs the skeleton while preserving enriched "
+    "documents, chunks, and manual links, 'overwrite' rebuilds from scratch).\n"
+    "- Explore the initialized structure with list_nodes and neighbors. Use link for verified "
+    "typed relationships between existing nodes.\n"
     "- For an empty graph, call create_graph(name).\n"
-    "- To ingest an existing .md file on disk, call ingest_node(name, source, edge_type=...).\n"
+    "- To ingest an existing .md file on disk, call ingest_node(name, source, edge_type=...). "
+    "When the folder graph contains its parent directory, the document is attached there and its "
+    "unenriched file inventory node is replaced.\n"
     "- To ingest any other file (.ts, .pdf, images, configs, etc.): "
     "1) Read the target file yourself; "
     "2) Call list_nodes to find related nodes already in the graph; "

@@ -1,5 +1,7 @@
 # Context graph from a code folder
 
+> Historical proposal: its AST and automatic Markdown extraction decisions were superseded by [ADR-002](../decisions/ADR-002-initialize-only-context-graph.md).
+
 ## Problem Statement
 
 How might we let any agent harness turn one code folder into a named context graph, over stdio, so it sees how the code is structured and how calls move through it, without pasting the repo into the prompt?

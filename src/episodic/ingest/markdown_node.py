@@ -109,6 +109,7 @@ def ingest_markdown_node(
         document = parse_markdown_node(resolved)
         created = document.id not in graph.nodes
         add_markdown_file(graph, resolved, edge_type=edge_type)
+        _attach_to_folder(graph, resolved, document.id)
         save_graph(graph_path, name, graph)
         return {"id": document.id, "label": graph.nodes[document.id].label, "created": created}
 
@@ -156,9 +157,15 @@ def ingest_file_context(
                 raise KeyError(dst)
 
         graph.add_node(file_node)
+        parent = resolved_source.parent
+        parent_id = node_id("directory", str(parent), parent.name)
+        if parent_id in graph.nodes and graph.nodes[parent_id].type == "directory":
+            graph.add_edge(
+                Edge(edge_id(parent_id, file_node.id, "contains"), "contains", parent_id, file_node.id)
+            )
         context_dir.mkdir(parents=True, exist_ok=True)
         write_text_atomic(context_path, body + "\n")
-        add_markdown_file(graph, context_path, clear_outgoing=True)
+        add_markdown_file(graph, context_path)
         graph.add_edge(Edge(edge_id(document_id, file_node.id, "describes"), "describes", document_id, file_node.id))
         for src, dst, kind in parsed_links:
             endpoint = src if src is not None else document_id
@@ -208,6 +215,52 @@ def _has_edges(graph: Any, node_id_value: str) -> bool:
     return any(graph.incoming.get(node_id_value, {}).values()) or any(
         graph.outgoing.get(node_id_value, {}).values()
     )
+
+
+def _attach_to_folder(graph: Any, markdown_path: Path, document_id: str) -> None:
+    parent = markdown_path.parent.resolve()
+    parent_id = node_id("directory", str(parent), parent.name)
+    parent_node = graph.nodes.get(parent_id)
+    if parent_node is None or parent_node.type != "directory":
+        return
+
+    stub_id = node_id("file", str(markdown_path), markdown_path.name)
+    stub = graph.nodes.get(stub_id)
+    if stub is not None and stub.type == "file":
+        related_nodes = [
+            graph.nodes[nid]
+            for nid in set(graph.neighbors(stub_id)) | set(graph.neighbors(stub_id, direction="in"))
+            if nid in graph.nodes
+        ]
+        enriched = any(node.type in {"document", "chunk"} for node in related_nodes)
+        if not enriched and stub_id != document_id:
+            for edge in list(graph.edges.values()):
+                if edge.source != stub_id and edge.target != stub_id:
+                    continue
+                _remove_edge(graph, edge)
+                source = document_id if edge.source == stub_id else edge.source
+                target = document_id if edge.target == stub_id else edge.target
+                graph.add_edge(Edge(edge_id(source, target, edge.type), edge.type, source, target))
+            graph.nodes.pop(stub_id, None)
+            graph.incoming.pop(stub_id, None)
+            graph.outgoing.pop(stub_id, None)
+            graph.payloads.pop(stub_id, None)
+
+    graph.add_edge(Edge(edge_id(parent_id, document_id, "contains"), "contains", parent_id, document_id))
+
+
+def _remove_edge(graph: Any, edge: Edge) -> None:
+    graph.edges.pop(edge.id, None)
+    outgoing = graph.outgoing.get(edge.source, {}).get(edge.type)
+    if outgoing is not None:
+        outgoing.pop(edge.target, None)
+        if not outgoing:
+            graph.outgoing[edge.source].pop(edge.type, None)
+    incoming = graph.incoming.get(edge.target, {}).get(edge.type)
+    if incoming is not None:
+        incoming.pop(edge.source, None)
+        if not incoming:
+            graph.incoming[edge.target].pop(edge.type, None)
 
 
 def _validate_links(links: list[dict[str, str]] | None) -> list[tuple[str | None, str, str]]:
