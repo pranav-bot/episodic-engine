@@ -39,8 +39,8 @@ The mcp-sonar `episodic-engine-graph` suite must verify:
 
 - Creation tool profile names, `on_exists` options, `EdgeType` values, and `ingest_file` `LinkSpec` requirements and edge values using the `__list_tool_definitions__` suite pseudo-tool.
 - `create_graph` -> `ingest_node` -> `list_graphs`.
-- `create_context_graph` -> `list_nodes` -> `ingest_file` with a generated-symbol link -> `create_context_graph(on_exists="refresh")` -> `neighbors`. The context node and its edge to the generated symbol must remain after refresh.
-- Exact error prefixes: `NOT_FOUND:`, `ALREADY_EXISTS:`, `PATH_ESCAPE:`, `PARSE_ERROR:`, and `VALIDATION_ERROR:`.
+- `create_context_graph` -> `list_nodes` -> `ingest_file` with a link to an initialized file node -> `create_context_graph(on_exists="refresh")` -> `neighbors`. The context node and its edge to the file must remain after refresh.
+- Exact error prefixes: `NOT_FOUND:`, `ALREADY_EXISTS:`, `PATH_ESCAPE:`, and `VALIDATION_ERROR:`.
 
 Stateful scenarios run once without warmup. The fixture set is deterministic and contains no generated graph data or credentials.
 

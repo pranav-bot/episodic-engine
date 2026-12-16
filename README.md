@@ -160,7 +160,7 @@ episodic-engine/
 │   ├── cli/main.py                  # Typer CLI commands
 │   ├── ingest/
 │   │   ├── markdown_node.py         # Single .md ingest & harness context ingest_file_context
-│   │   └── folder.py                # Python AST + Markdown folder context-graph builder
+│   │   └── folder.py                # Initialize directory/file context-graph skeletons
 │   └── model/
 │       ├── types.py                 # HotNode, Edge, Provenance, MergeConflict, locked EDGE_TYPES
 │       ├── identity.py              # SHA-256 v1 node_id / edge_id fingerprints
