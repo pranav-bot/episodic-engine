@@ -6,6 +6,8 @@
 **Depends on:** [SPEC-graph-model.md](./SPEC-graph-model.md)  
 **Background:** [ADR-001](../../docs/decisions/ADR-001-stdio-mcp-context-graph.md), [episodic-grand-plan.md](./episodic-grand-plan.md)
 
+**Current implementation note:** Issue [#9](https://github.com/pranav-bot/episodic-engine/issues/9) supersedes this spec's earlier folder auto-parsing assumptions. `create_context_graph` initializes directory/file inventory only; semantic and Markdown enrichment is harness-driven.
+
 ## Problem Statement
 
 AI coding harnesses (Claude Code, Cursor, OpenCode, Antigravity) can connect to Episodic over stdio and HTTP MCP today, but the graph-creation surface is unsafe and unpredictable for real repositories: re-running folder graph creation silently wipes previously ingested context files and manual links, folder creation returns the entire graph in one unbounded JSON string that can overflow MCP context limits, tool schemas lack typed edge-type enums and link field requirements, parameter order flips between sibling tools, outputs are double-encoded JSON strings without machine-readable error codes, and Markdown re-ingestion prunes stale chunks in one path (`ingest_file`) but leaves ghost chunks in the other (`ingest_node`).
@@ -17,7 +19,7 @@ Harden and standardize Episodic's graph-creation MCP interface in a single focus
 ## User Stories
 
 1. As a harness user, I want `create_context_graph` to refuse overwriting an already-registered graph by default, so that an accidental retry never wipes my existing context notes and manual links.
-2. As a harness user, I want an explicit refresh mode on `create_context_graph`, so that I can re-scan updated Python and Markdown files in a folder while preserving previously added `ingest_file` context documents and manual edges.
+2. As a harness user, I want an explicit refresh mode on `create_context_graph`, so that I can synchronize the folder's directory/file skeleton while preserving enriched documents, chunks, and manual edges.
 3. As a harness user, I want an explicit overwrite mode on `create_context_graph`, so that I can intentionally rebuild a folder graph from scratch when needed.
 4. As a harness agent, I want `create_context_graph` to return a compact summary (graph name, path, node count, edge count, root directory node ID, and top-level child IDs) instead of every node and edge in the repository, so that indexing a medium or large codebase never exceeds MCP tool output limits.
 5. As a harness agent, I want to inspect nodes created by `create_context_graph` incrementally through `list_nodes` and `neighbors`, so that I can explore large repositories within my context budget.
@@ -33,14 +35,14 @@ Harden and standardize Episodic's graph-creation MCP interface in a single focus
 
 ## Implementation Decisions
 
-- **Explicit existence policy for folder graph creation:** Add an `on_exists` parameter to `create_context_graph` with allowed enum values `"error"` (default, matching `create_graph` semantics), `"refresh"` (non-destructively updates folder-owned directory, file, symbol, and Markdown nodes/edges while preserving `ingest_file` context documents, chunks, and manual cross-edges), and `"overwrite"` (replaces the graph cleanly from scratch).
+- **Explicit existence policy for folder graph creation:** Add an `on_exists` parameter to `create_context_graph` with allowed enum values `"error"` (default, matching `create_graph` semantics), `"refresh"` (synchronizes folder-owned directory/file inventory nodes and `contains` edges while preserving enriched documents, chunks, and manual cross-edges), and `"overwrite"` (replaces the graph cleanly from scratch).
 - **Bounded response contract for `create_context_graph`:** Return a compact summary payload containing `name`, `path`, `node_count`, `edge_count`, `root_id`, and `top_level_nodes` (immediate children of the root folder) instead of serializing all nodes and edges. Keep full node/edge inspection routed through bounded `list_nodes` and `neighbors`.
 - **Typed MCP input schemas:** Define a structured `LinkSpec` input shape (`target: str`, `type: EdgeType`, `source: str | None = None`) and an `EdgeType` literal (`"contains" | "imports" | "calls" | "references" | "describes"`) for MCP tools (`ingest_file`, `ingest_node`, `link`) so schema generation advertises exact field requirements and allowed values.
 - **Consistent parameter ordering:** Standardize graph-creation and ingestion MCP tools on `name` first (`create_graph(name, directory=None)`, `create_context_graph(name, folder, on_exists="error")`, `ingest_node(name, source, edge_type="contains")`, `ingest_file(name, source, markdown, links=None)`). Keep the underlying library function signatures backwards-compatible for existing Python callers if needed, or update internal call sites cleanly within this single-repo session.
 - **Structured tool outputs & unified error codes:** Return structured dictionaries/objects from MCP tool handlers (instead of `json.dumps` strings) so MCP clients receive real `output_schema` definitions, and format `ToolError` messages consistently as `<ERROR_CODE>: <message>` using a small closed code set (`NOT_FOUND`, `ALREADY_EXISTS`, `VALIDATION_ERROR`, `PATH_ESCAPE`, `PARSE_ERROR`).
 - **Shared stale-chunk cleanup:** Extract stale-chunk pruning and document-label refresh into a single shared helper in the Markdown ingestion module and apply it identically in both `ingest_markdown_node` and `ingest_file_context`.
 - **Optional creation-scoped server flag & updated instructions:** Add a CLI option on the MCP server entrypoint (e.g., `--tool-profile creation|all`, defaulting to `all` for backwards compatibility) so operators can restrict harnesses to graph-creation and inspection tools without exposing `delete_graph` or `merge_graphs`, and expand server `instructions` to cover the full creation decision tree (`create_context_graph` vs `create_graph` + `ingest_file`/`ingest_node`).
-- **No external dependencies or storage changes:** Keep stdlib `ast`, `MemoryGraph`, `path_lock`, and `graph.json` persistence unchanged; fit the entire change cleanly inside one coding session.
+- **No external dependencies or storage changes:** Keep `MemoryGraph`, `path_lock`, and `graph.json` persistence unchanged; `create_context_graph` does not use AST or Markdown parsing.
 
 ```text
 Structured MCP Tool Contract (graph creation surface):
@@ -69,4 +71,4 @@ Structured MCP Tool Contract (graph creation surface):
 ## Further Notes
 
 - **One-session scope:** All changes sit within the existing MCP server, folder ingestion, Markdown ingestion, and integration tests, making this comfortably achievable in a single focused session.
-- **ADR alignment:** Keeps Python `ast` call-graph extraction (`ADR-001`) scoped to direct/imported calls and leaves dynamic variable calls unresolved.
+- **ADR alignment:** Issue #9 supersedes ADR-001's automatic AST and Markdown extraction in `create_context_graph`; see the superseding decision in [ADR-002](../../docs/decisions/ADR-002-initialize-only-context-graph.md).

@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Accepted; its automatic AST and Markdown extraction decision is superseded by [ADR-002](ADR-002-initialize-only-context-graph.md).
 
 ## Date
 
