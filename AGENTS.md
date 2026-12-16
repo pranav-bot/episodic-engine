@@ -66,3 +66,19 @@ Consult when investigating why code looks the way it does or reviewing historica
 ### 5. Decisions & Task Tracking (`docs/`, `tasks/`)
 - **Accepted ADR & idea note:** Read [`docs/decisions/ADR-001-stdio-mcp-context-graph.md`](./docs/decisions/ADR-001-stdio-mcp-context-graph.md) and [`docs/ideas/context-graph-from-folder.md`](./docs/ideas/context-graph-from-folder.md) before changing Python AST call-graph extraction or MCP create behavior.
 - **Working task mirror:** [`tasks/todo.md`](./tasks/todo.md) and [`tasks/plan.md`](./tasks/plan.md) mirror the `graph-model` implementation checklist.
+
+---
+
+## Agent skills
+
+### Issue tracker
+
+Issues are tracked in this repository's GitHub Issues; use the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default five-label vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context repo; consult root `GLOSSARY.md` when present and relevant decisions in `docs/decisions/`. See `docs/agents/domain.md`.
