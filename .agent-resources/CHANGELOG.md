@@ -3,6 +3,7 @@
 Auto-updated on pushes to `master`.
 
 <!-- entries -->
+- 2026-12-16 `7d3c6f6` chore(agent-resources): replace commits archive with automated changelog
 - 2026-12-16 `ab6a9d8` docs: configure repository agent skills
 - 2026-12-15 `58a8cec` fix(mcp): add GET /health route
 - 2026-12-14 `a091420` Merge pull request #8 from pranav-bot/feature/episodic-mcp-sonar-ci
