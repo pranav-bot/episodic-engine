@@ -58,6 +58,20 @@ def test_neighbors_returns_only_the_requested_type():
     assert graph.neighbors(callee.id, edge_type="calls", direction="in") == (caller.id,)
 
 
+def test_removing_an_edge_updates_both_neighbor_indexes():
+    graph = memory_graph()
+    caller = graph.add_node(hot_node("login", "login"))
+    callee = graph.add_node(hot_node("check", "check"))
+    edge = Edge(edge_id(caller.id, callee.id, "calls"), "calls", caller.id, callee.id)
+    graph.add_edge(edge)
+
+    assert graph.remove_edge(edge.id) == edge
+    assert graph.neighbors(caller.id, edge_type="calls") == ()
+    assert graph.neighbors(callee.id, edge_type="calls", direction="in") == ()
+    assert edge.id not in graph.edges
+    assert graph.remove_edge(edge.id) is None
+
+
 def test_same_pair_can_have_two_edge_types():
     graph = memory_graph()
     left = hot_node("left", "left")

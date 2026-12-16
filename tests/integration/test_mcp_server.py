@@ -35,11 +35,274 @@ def test_create_context_graph_tool_returns_compact_summary(tmp_path):
         folder_module.registry_path = original
 
     assert payload["name"] == "Repo"
-    assert payload["node_count"] == 3
-    assert payload["edge_count"] == 2
+    assert payload["node_count"] == 2
+    assert payload["edge_count"] == 1
     assert [item["label"] for item in payload["top_level_nodes"]] == ["a.py"]
     assert "def start" not in json.dumps(payload)
     assert "nodes" not in payload and "edges" not in payload
+
+
+def test_create_context_graph_initializes_only_the_folder_skeleton(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "app.py").write_text("def run():\n    return 1\n", encoding="utf-8")
+    (repo / "README.md").write_text("# Readme\n\nPrivate body.\n", encoding="utf-8")
+    (repo / "data.bin").write_bytes(b"\x00\x01")
+    (repo / ".git" / "objects").mkdir(parents=True)
+    (repo / ".git" / "objects" / "ignored").write_text("ignored", encoding="utf-8")
+    server = build_server()
+
+    summary = _call_tool(
+        server,
+        "create_context_graph",
+        {"name": "Repo", "folder": str(repo)},
+    )
+    nodes = _call_tool(server, "list_nodes", {"name": "Repo"})["nodes"]
+
+    assert set(summary) == {
+        "name",
+        "path",
+        "root_id",
+        "node_count",
+        "edge_count",
+        "top_level_nodes",
+    }
+    assert {(node["type"], node["label"]) for node in nodes} == {
+        ("directory", "repo"),
+        ("directory", "src"),
+        ("file", "README.md"),
+        ("file", "data.bin"),
+        ("file", "app.py"),
+    }
+    assert all(node["type"] not in {"symbol", "document", "chunk"} for node in nodes)
+    assert len(_call_tool(server, "neighbors", {"name": "Repo", "node": summary["root_id"]})["neighbors"]) == 3
+    app_id = next(node["id"] for node in nodes if node["label"] == "app.py")
+    assert _call_tool(server, "get_payload", {"name": "Repo", "node": app_id})["payload"] is None
+
+
+def test_ingest_node_replaces_markdown_stub_and_preserves_its_relationships(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    note = repo / "note.md"
+    note.write_text("# Notes\n\nBody.\n", encoding="utf-8")
+    other = repo / "other.py"
+    other.write_text("pass\n", encoding="utf-8")
+    server = build_server()
+
+    summary = _call_tool(server, "create_context_graph", {"name": "Repo", "folder": str(repo)})
+    nodes = _call_tool(server, "list_nodes", {"name": "Repo"})["nodes"]
+    stub = next(node for node in nodes if node["label"] == "note.md")
+    peer = next(node for node in nodes if node["label"] == "other.py")
+    _call_tool(
+        server,
+        "link",
+        {
+            "name": "Repo",
+            "source": peer["id"],
+            "target": stub["id"],
+            "edge_type": "references",
+        },
+    )
+
+    ingested = _call_tool(server, "ingest_node", {"name": "Repo", "source": str(note)})
+    nodes = _call_tool(server, "list_nodes", {"name": "Repo"})["nodes"]
+
+    assert ingested["id"] in {node["id"] for node in nodes}
+    assert not any(node["id"] == stub["id"] for node in nodes)
+    top_level = _call_tool(
+        server,
+        "neighbors",
+        {"name": "Repo", "node": summary["root_id"], "edge_type": "contains"},
+    )["neighbors"]
+    assert {node["id"] for node in top_level} == {ingested["id"], peer["id"]}
+    assert ingested["id"] in {
+        node["id"]
+        for node in _call_tool(
+            server,
+            "neighbors",
+            {"name": "Repo", "node": peer["id"], "edge_type": "references"},
+        )["neighbors"]
+    }
+
+
+def test_ingest_node_keeps_a_markdown_file_node_that_is_already_enriched(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    note = repo / "note.md"
+    note.write_text("# Notes\n\nBody.\n", encoding="utf-8")
+    server = build_server()
+
+    summary = _call_tool(server, "create_context_graph", {"name": "Repo", "folder": str(repo)})
+    file_node = _call_tool(server, "list_nodes", {"name": "Repo", "node_type": "file"})["nodes"][0]
+    context = _call_tool(
+        server,
+        "ingest_file",
+        {"name": "Repo", "source": str(note), "markdown": "# Context\n\nReview notes.\n"},
+    )
+    markdown_doc = _call_tool(server, "ingest_node", {"name": "Repo", "source": str(note)})
+    nodes = _call_tool(server, "list_nodes", {"name": "Repo"})["nodes"]
+
+    assert file_node["id"] in {node["id"] for node in nodes}
+    assert markdown_doc["id"] in {node["id"] for node in nodes}
+    assert file_node["id"] in {
+        node["id"]
+        for node in _call_tool(
+            server,
+            "neighbors",
+            {"name": "Repo", "node": context["document_id"], "edge_type": "describes"},
+        )["neighbors"]
+    }
+    assert {node["id"] for node in _call_tool(
+        server,
+        "neighbors",
+        {"name": "Repo", "node": summary["root_id"], "edge_type": "contains"},
+    )["neighbors"]} == {file_node["id"], markdown_doc["id"]}
+
+
+def test_refresh_preserves_enrichment_and_manual_links_while_syncing_skeleton(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    repo = tmp_path / "repo"
+    source_dir = repo / "src"
+    source_dir.mkdir(parents=True)
+    kept = source_dir / "kept.ts"
+    kept.write_text("export const kept = true;\n", encoding="utf-8")
+    removed = source_dir / "removed.ts"
+    removed.write_text("export const removed = true;\n", encoding="utf-8")
+    peer = repo / "peer.py"
+    peer.write_text("pass\n", encoding="utf-8")
+    note = repo / "note.md"
+    note.write_text("# Markdown doc\n\nRetained.\n", encoding="utf-8")
+    server = build_server()
+
+    summary = _call_tool(server, "create_context_graph", {"name": "Repo", "folder": str(repo)})
+    before = _call_tool(server, "list_nodes", {"name": "Repo"})["nodes"]
+    kept_id = next(node["id"] for node in before if node["label"] == "kept.ts")
+    removed_id = next(node["id"] for node in before if node["label"] == "removed.ts")
+    peer_id = next(node["id"] for node in before if node["label"] == "peer.py")
+    context = _call_tool(
+        server,
+        "ingest_file",
+        {
+            "name": "Repo",
+            "source": str(kept),
+            "markdown": "# Kept context\n\nImportant.\n",
+            "links": [{"target": peer_id, "type": "references"}],
+        },
+    )
+    markdown_doc = _call_tool(server, "ingest_node", {"name": "Repo", "source": str(note)})
+    note.unlink()
+    _call_tool(
+        server,
+        "link",
+        {"name": "Repo", "source": kept_id, "target": peer_id, "edge_type": "calls"},
+    )
+    removed.unlink()
+    added = source_dir / "new.rs"
+    added.write_text("fn main() {}\n", encoding="utf-8")
+
+    refreshed = _call_tool(
+        server,
+        "create_context_graph",
+        {"name": "Repo", "folder": str(repo), "on_exists": "refresh"},
+    )
+    nodes = _call_tool(server, "list_nodes", {"name": "Repo"})["nodes"]
+    node_ids = {node["id"] for node in nodes}
+
+    assert refreshed["node_count"] == len(nodes)
+    assert kept_id in node_ids
+    assert removed_id not in node_ids
+    assert context["document_id"] in node_ids
+    assert context["chunk_ids"][0] in node_ids
+    assert markdown_doc["id"] in node_ids
+    added_id = next(node["id"] for node in nodes if node["label"] == "new.rs")
+    assert added_id in node_ids
+    assert peer_id in {
+        node["id"]
+        for node in _call_tool(
+            server,
+            "neighbors",
+            {"name": "Repo", "node": kept_id, "edge_type": "calls"},
+        )["neighbors"]
+    }
+    assert peer_id in {
+        node["id"]
+        for node in _call_tool(
+            server,
+            "neighbors",
+            {"name": "Repo", "node": context["document_id"], "edge_type": "references"},
+        )["neighbors"]
+    }
+    source_dir_id = next(node["id"] for node in nodes if node["label"] == "src" and node["type"] == "directory")
+    assert kept_id in {
+        node["id"]
+        for node in _call_tool(
+            server,
+            "neighbors",
+            {"name": "Repo", "node": source_dir_id, "edge_type": "contains"},
+        )["neighbors"]
+    }
+    assert markdown_doc["id"] in {
+        node["id"]
+        for node in _call_tool(
+            server,
+            "neighbors",
+            {"name": "Repo", "node": summary["root_id"], "edge_type": "contains"},
+        )["neighbors"]
+    }
+    overwritten = _call_tool(
+        server,
+        "create_context_graph",
+        {"name": "Repo", "folder": str(repo), "on_exists": "overwrite"},
+    )
+    after_overwrite = _call_tool(server, "list_nodes", {"name": "Repo"})["nodes"]
+    assert overwritten["node_count"] == len(after_overwrite)
+    assert not any(node["type"] in {"document", "chunk"} for node in after_overwrite)
+    assert context["document_id"] not in {node["id"] for node in after_overwrite}
+    assert markdown_doc["id"] not in {node["id"] for node in after_overwrite}
+
+
+def test_refresh_keeps_ancestor_chain_for_retained_markdown_document(monkeypatch, tmp_path):
+    import shutil
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    repo = tmp_path / "repo"
+    nested = repo / "area" / "nested"
+    nested.mkdir(parents=True)
+    note = nested / "guide.md"
+    note.write_text("# Guide\n\nRetained document.\n", encoding="utf-8")
+    server = build_server()
+
+    summary = _call_tool(server, "create_context_graph", {"name": "Repo", "folder": str(repo)})
+    ingested = _call_tool(server, "ingest_node", {"name": "Repo", "source": str(note)})
+    shutil.rmtree(repo / "area")
+    _call_tool(
+        server,
+        "create_context_graph",
+        {"name": "Repo", "folder": str(repo), "on_exists": "refresh"},
+    )
+
+    root_children = _call_tool(
+        server,
+        "neighbors",
+        {"name": "Repo", "node": summary["root_id"], "edge_type": "contains"},
+    )["neighbors"]
+    area = next(node for node in root_children if node["label"] == "area")
+    nested_children = _call_tool(
+        server,
+        "neighbors",
+        {"name": "Repo", "node": area["id"], "edge_type": "contains"},
+    )["neighbors"]
+    nested_dir = next(node for node in nested_children if node["label"] == "nested")
+    documents = _call_tool(
+        server,
+        "neighbors",
+        {"name": "Repo", "node": nested_dir["id"], "edge_type": "contains"},
+    )["neighbors"]
+
+    assert any(node["id"] == ingested["id"] and node["type"] == "document" for node in documents)
 
 
 def test_server_exposes_all_episodic_tools_over_mcp(monkeypatch, tmp_path):
@@ -119,7 +382,7 @@ def test_harness_ingests_arbitrary_file_with_context_md_and_links(monkeypatch, t
     server = build_server()
     _call_tool(server, "create_context_graph", {"name": "App", "folder": str(repo)})
 
-    found = _call_tool(server, "list_nodes", {"name": "App", "node_type": "symbol", "query": "verify"})
+    found = _call_tool(server, "list_nodes", {"name": "App", "node_type": "file", "query": "auth.py"})
     assert found["count"] == 1
     verify_id = found["nodes"][0]["id"]
 
@@ -407,14 +670,9 @@ def test_get_payload_handles_missing_and_binary_payloads(monkeypatch, tmp_path):
     _call_tool(server, "create_context_graph", {"name": "Payloads", "folder": str(repo)})
 
     file_node = _call_tool(server, "list_nodes", {"name": "Payloads", "node_type": "file"})["nodes"][0]
-    symbol_node = _call_tool(server, "list_nodes", {"name": "Payloads", "node_type": "symbol"})["nodes"][0]
-
     file_payload = _call_tool(server, "get_payload", {"name": "Payloads", "node": file_node["id"]})
     assert file_payload["payload"] is None
     assert file_payload["provenance"]["source_path"].endswith("mod.py")
-
-    symbol_payload = _call_tool(server, "get_payload", {"name": "Payloads", "node": symbol_node["id"]})
-    assert symbol_payload["payload"] is None
 
     raw_binary = b"\x89PNG\r\n\x1a\n\x00\xff\xfe\xfd"
     graph_path = graph_store.resolve_registered_graph("Payloads")
@@ -751,6 +1009,9 @@ def test_mcp_schemas_advertise_typed_enums_and_structured_outputs():
     assert "node_count" in tools["create_context_graph"].output_schema["properties"]
     assert "graphs" in tools["list_graphs"].output_schema["properties"]
     assert "create_context_graph" in (server.instructions or "")
+    assert "initialize" in tools["create_context_graph"].description.lower()
+    assert "does not parse" in tools["create_context_graph"].description.lower()
+    assert "ingest_node" in (server.instructions or "")
 
 
 def test_mcp_tool_errors_use_machine_readable_codes(monkeypatch, tmp_path):
@@ -770,18 +1031,51 @@ def test_mcp_tool_errors_use_machine_readable_codes(monkeypatch, tmp_path):
 
     with pytest.raises(ToolError, match=r"PATH_ESCAPE:"):
         asyncio.run(server.call_tool("create_graph", {"name": "../../outside"}))
+    with pytest.raises(ToolError, match=r"PATH_ESCAPE:"):
+        asyncio.run(
+            server.call_tool(
+                "create_context_graph",
+                {"name": "../../outside", "folder": str(repo)},
+            )
+        )
+    with pytest.raises(ToolError, match=r"VALIDATION_ERROR:"):
+        asyncio.run(server.call_tool("create_context_graph", {"name": " ", "folder": str(repo)}))
+    with pytest.raises(ToolError, match=r"NOT_FOUND:"):
+        asyncio.run(
+            server.call_tool(
+                "link",
+                {
+                    "name": "Dup",
+                    "source": "missing-source",
+                    "target": "missing-target",
+                    "edge_type": "references",
+                },
+            )
+        )
 
-    with pytest.raises(ToolError, match=r"PARSE_ERROR:"):
-        asyncio.run(server.call_tool("create_context_graph", {"name": "Broken", "folder": str(repo)}))
+    invalid = asyncio.run(
+        server.call_tool("create_context_graph", {"name": "Broken", "folder": str(repo)})
+    )
+    assert not invalid.is_error
+    assert invalid.structured_content["node_count"] == 2
 
     with pytest.raises(ToolError, match=r"VALIDATION_ERROR:"):
         asyncio.run(server.call_tool("list_nodes", {"name": "Dup", "limit": 9999}))
+    with pytest.raises(ToolError, match=r"NOT_FOUND:"):
+        asyncio.run(server.call_tool("create_context_graph", {"name": "Missing", "folder": str(repo / "missing")}))
+    with pytest.raises(ToolError, match=r"VALIDATION_ERROR:"):
+        asyncio.run(
+            server.call_tool(
+                "create_context_graph",
+                {"name": "InvalidMode", "folder": str(repo), "on_exists": "invalid"},
+            )
+        )
 
     ok_repo = tmp_path / "ok_repo"
     ok_repo.mkdir()
     (ok_repo / "app.py").write_text("def hello():\n    return 1\n", encoding="utf-8")
     summary = _call_tool(server, "create_context_graph", {"name": "FolderApp", "folder": str(ok_repo)})
-    assert summary["node_count"] == 3
+    assert summary["node_count"] == 2
     with pytest.raises(ToolError, match=r"ALREADY_EXISTS:"):
         asyncio.run(server.call_tool("create_context_graph", {"name": "FolderApp", "folder": str(ok_repo)}))
     refreshed = _call_tool(
@@ -789,7 +1083,7 @@ def test_mcp_tool_errors_use_machine_readable_codes(monkeypatch, tmp_path):
         "create_context_graph",
         {"name": "FolderApp", "folder": str(ok_repo), "on_exists": "refresh"},
     )
-    assert refreshed["node_count"] == 3
+    assert refreshed["node_count"] == 2
 
 
 def test_creation_tool_profile_exposes_only_creation_and_inspection_tools(monkeypatch):

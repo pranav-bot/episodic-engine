@@ -288,8 +288,8 @@ def test_ingest_file_context_reingest_prunes_stale_chunks_edges_and_updates_labe
     # Shared Section was referenced by peer_b, so it is preserved.
     assert shared_id in updated.nodes
     assert shared_id in updated.neighbors(peer_b_id, edge_type="references")
-    # Old document -> peer_a link is pruned; new document -> peer_b link and describes -> file remain.
-    assert peer_a_id not in updated.neighbors(doc_id)
+    # Caller-supplied manual links survive re-ingestion alongside the new links.
+    assert peer_a_id in updated.neighbors(doc_id, edge_type="references")
     assert peer_b_id in updated.neighbors(doc_id, edge_type="calls")
     assert second["file_id"] in updated.neighbors(doc_id, edge_type="describes")
     assert {updated.nodes[cid].label for cid in second["chunk_ids"]} == {"New Billing", "Ledger Hook"}
