@@ -196,19 +196,11 @@ def _remove_outgoing_edges(graph: Any, source_id: str, *, targets: set[str] | No
     by_type = graph.outgoing.get(source_id)
     if not by_type:
         return
-    for edge_type, edge_targets in list(by_type.items()):
-        for target_id, eid in list(edge_targets.items()):
+    for edge_targets in list(by_type.values()):
+        for target_id, edge_id_value in list(edge_targets.items()):
             if targets is not None and target_id not in targets:
                 continue
-            graph.edges.pop(eid, None)
-            edge_targets.pop(target_id, None)
-            incoming_by_type = graph.incoming.get(target_id)
-            if incoming_by_type and edge_type in incoming_by_type:
-                incoming_by_type[edge_type].pop(source_id, None)
-                if not incoming_by_type[edge_type]:
-                    del incoming_by_type[edge_type]
-        if not edge_targets:
-            del by_type[edge_type]
+            graph.remove_edge(edge_id_value)
 
 
 def _has_edges(graph: Any, node_id_value: str) -> bool:
@@ -237,7 +229,7 @@ def _attach_to_folder(graph: Any, markdown_path: Path, document_id: str) -> None
             for edge in list(graph.edges.values()):
                 if edge.source != stub_id and edge.target != stub_id:
                     continue
-                _remove_edge(graph, edge)
+                graph.remove_edge(edge.id)
                 source = document_id if edge.source == stub_id else edge.source
                 target = document_id if edge.target == stub_id else edge.target
                 graph.add_edge(Edge(edge_id(source, target, edge.type), edge.type, source, target))
@@ -247,20 +239,6 @@ def _attach_to_folder(graph: Any, markdown_path: Path, document_id: str) -> None
             graph.payloads.pop(stub_id, None)
 
     graph.add_edge(Edge(edge_id(parent_id, document_id, "contains"), "contains", parent_id, document_id))
-
-
-def _remove_edge(graph: Any, edge: Edge) -> None:
-    graph.edges.pop(edge.id, None)
-    outgoing = graph.outgoing.get(edge.source, {}).get(edge.type)
-    if outgoing is not None:
-        outgoing.pop(edge.target, None)
-        if not outgoing:
-            graph.outgoing[edge.source].pop(edge.type, None)
-    incoming = graph.incoming.get(edge.target, {}).get(edge.type)
-    if incoming is not None:
-        incoming.pop(edge.source, None)
-        if not incoming:
-            graph.incoming[edge.target].pop(edge.type, None)
 
 
 def _validate_links(links: list[dict[str, str]] | None) -> list[tuple[str | None, str, str]]:

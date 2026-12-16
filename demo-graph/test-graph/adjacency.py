@@ -37,6 +37,25 @@ class MemoryGraph:
         self.incoming[edge.target].setdefault(edge.type, {})[edge.source] = edge.id
         return edge
 
+    def remove_edge(self, edge_id: str) -> Edge | None:
+        """Remove an edge and its adjacency entries, returning it if present."""
+        edge = self.edges.pop(edge_id, None)
+        if edge is None:
+            return None
+
+        outgoing = self.outgoing.get(edge.source, {}).get(edge.type)
+        if outgoing is not None:
+            outgoing.pop(edge.target, None)
+            if not outgoing:
+                self.outgoing[edge.source].pop(edge.type, None)
+
+        incoming = self.incoming.get(edge.target, {}).get(edge.type)
+        if incoming is not None:
+            incoming.pop(edge.source, None)
+            if not incoming:
+                self.incoming[edge.target].pop(edge.type, None)
+        return edge
+
     def neighbors(
         self,
         node_id: str,

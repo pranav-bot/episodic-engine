@@ -115,20 +115,6 @@ def _is_skeleton_edge(graph: Any, edge: Edge, folder: Path) -> bool:
     return Path(target.provenance_ref.source_path).parent == Path(source.provenance_ref.source_path)
 
 
-def _drop_edge(graph: Any, edge: Edge) -> None:
-    graph.edges.pop(edge.id, None)
-    out_bucket = graph.outgoing.get(edge.source, {})
-    if edge.type in out_bucket:
-        out_bucket[edge.type].pop(edge.target, None)
-        if not out_bucket[edge.type]:
-            del out_bucket[edge.type]
-    in_bucket = graph.incoming.get(edge.target, {})
-    if edge.type in in_bucket:
-        in_bucket[edge.type].pop(edge.source, None)
-        if not in_bucket[edge.type]:
-            del in_bucket[edge.type]
-
-
 def _incident_edges(graph: Any, nid: str) -> list[Edge]:
     return [
         graph.edges[eid]
@@ -155,11 +141,9 @@ def _refresh_folder_graph(existing: Any, fresh: Any, folder: Path) -> None:
         )
     }
 
-    # Keep stale parent directories that anchor retained enriched descendants.
+    # Keep every stale ancestor needed to reach retained enriched descendants.
     for nid in list(protected):
         node_path = Path(existing.nodes[nid].provenance_ref.source_path)
-        if existing.nodes[nid].type != "file":
-            continue
         parent = node_path.parent
         while parent.is_relative_to(folder):
             ancestor_id = _directory_id(parent)
@@ -172,7 +156,7 @@ def _refresh_folder_graph(existing: Any, fresh: Any, folder: Path) -> None:
     removable = stale_nodes - protected
     for edge in list(existing.edges.values()):
         if edge.source in removable or edge.target in removable:
-            _drop_edge(existing, edge)
+            existing.remove_edge(edge.id)
     for nid in removable:
         existing.nodes.pop(nid, None)
         existing.incoming.pop(nid, None)

@@ -264,6 +264,47 @@ def test_refresh_preserves_enrichment_and_manual_links_while_syncing_skeleton(mo
     assert markdown_doc["id"] not in {node["id"] for node in after_overwrite}
 
 
+def test_refresh_keeps_ancestor_chain_for_retained_markdown_document(monkeypatch, tmp_path):
+    import shutil
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    repo = tmp_path / "repo"
+    nested = repo / "area" / "nested"
+    nested.mkdir(parents=True)
+    note = nested / "guide.md"
+    note.write_text("# Guide\n\nRetained document.\n", encoding="utf-8")
+    server = build_server()
+
+    summary = _call_tool(server, "create_context_graph", {"name": "Repo", "folder": str(repo)})
+    ingested = _call_tool(server, "ingest_node", {"name": "Repo", "source": str(note)})
+    shutil.rmtree(repo / "area")
+    _call_tool(
+        server,
+        "create_context_graph",
+        {"name": "Repo", "folder": str(repo), "on_exists": "refresh"},
+    )
+
+    root_children = _call_tool(
+        server,
+        "neighbors",
+        {"name": "Repo", "node": summary["root_id"], "edge_type": "contains"},
+    )["neighbors"]
+    area = next(node for node in root_children if node["label"] == "area")
+    nested_children = _call_tool(
+        server,
+        "neighbors",
+        {"name": "Repo", "node": area["id"], "edge_type": "contains"},
+    )["neighbors"]
+    nested_dir = next(node for node in nested_children if node["label"] == "nested")
+    documents = _call_tool(
+        server,
+        "neighbors",
+        {"name": "Repo", "node": nested_dir["id"], "edge_type": "contains"},
+    )["neighbors"]
+
+    assert any(node["id"] == ingested["id"] and node["type"] == "document" for node in documents)
+
+
 def test_server_exposes_all_episodic_tools_over_mcp(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     server = build_server()
