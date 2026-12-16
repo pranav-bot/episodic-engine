@@ -3,6 +3,11 @@
 Auto-updated on pushes to `master`.
 
 <!-- entries -->
+- 2026-12-16 `f4e390d` Merge pull request #10 from pranav-bot/integration/initialize-only-context-graph
+- 2026-12-16 `8d31d81` docs: align graph pipeline with file skeletons
+- 2026-12-16 `8f005cd` fix: preserve enriched graph ancestry on refresh
+- 2026-12-16 `ee46584` Merge branch 'implement/issue-9-initialize-only' into integration/initialize-only-context-graph
+- 2026-12-16 `15ee606` feat: initialize context graphs without parsing folders
 - 2026-12-16 `7d3c6f6` chore(agent-resources): replace commits archive with automated changelog
 - 2026-12-16 `ab6a9d8` docs: configure repository agent skills
 - 2026-12-15 `58a8cec` fix(mcp): add GET /health route
