@@ -53,15 +53,14 @@ Consult when designing features, checking module contracts, or verifying what is
   - [`SPEC-harness-graph-creation.md`](./.agent-resources/general-planning/SPEC-harness-graph-creation.md) — one-session MCP graph-creation hardening (`on_exists`, compact summaries, typed schemas, structured outputs/errors, shared chunk pruning).
 - **System architecture (`00`–`09`):** [`00-system-overview.md`](./.agent-resources/general-planning/00-system-overview.md) through [`09-hybrid-architecture.md`](./.agent-resources/general-planning/09-hybrid-architecture.md) — read [`07-feature-backlog-and-phasing.md`](./.agent-resources/general-planning/07-feature-backlog-and-phasing.md) for implementation phasing, [`02-temporal-schema-design.md`](./.agent-resources/general-planning/02-temporal-schema-design.md) / [`06-time-travel-queries.md`](./.agent-resources/general-planning/06-time-travel-queries.md) for episode deltas & `as_of`, [`03-entity-resolution.md`](./.agent-resources/general-planning/03-entity-resolution.md) for multi-tier resolution, [`04-query-routing-engine.md`](./.agent-resources/general-planning/04-query-routing-engine.md) for context packaging, [`05-storage-and-database-decision.md`](./.agent-resources/general-planning/05-storage-and-database-decision.md) for Neo4j/SQLite/Postgres choices, and [`08-graphify-integration.md`](./.agent-resources/general-planning/08-graphify-integration.md) for graphify bridge rules.
 
-### 3. Plans & PRDs ([`.agent-resources/plans-and-prds/`](./.agent-resources/plans-and-prds/))
-Consult when checking locked slice decisions or task checklists:
+### 3. Plans, PRDs & Teamwork ([`.agent-resources/plans-and-prds/`](./.agent-resources/plans-and-prds/))
+Consult when checking locked slice decisions, task checklists, or preserved teamwork handoffs:
 - **Plans (`plans/`):** [`2026-07-06-phase1-hybrid-local.md`](./.agent-resources/plans-and-prds/plans/2026-07-06-phase1-hybrid-local.md) (hybrid-local Phase 1 blueprint) and [`2026-10-27-graph-model.md`](./.agent-resources/plans-and-prds/plans/2026-10-27-graph-model.md) (hot-graph tasks 1–4).
 - **PRDs (`prds/`):** [`2026-07-06-single-subgraph-save.md`](./.agent-resources/plans-and-prds/prds/2026-07-06-single-subgraph-save.md) (earlier snapshot/SQLite slice) and [`2026-10-27-graph-model.md`](./.agent-resources/plans-and-prds/prds/2026-10-27-graph-model.md) (locked hot-graph decisions).
+- **Preserved teamwork artifacts (`teamwork/`):** [`.agent-resources/plans-and-prds/teamwork/`](./.agent-resources/plans-and-prds/teamwork/ORIGINAL_REQUEST.md) holds the original request, briefings, progress log, and implementer/reviewer handoffs for the MCP HTTP & locking slice.
 
-### 4. Commit Context Archive ([`.agent-resources/commits/`](./.agent-resources/commits/README.md))
-Consult when investigating why code looks the way it does or reviewing historical agent handoffs:
-- **Chronological index:** [`.agent-resources/commits/README.md`](./.agent-resources/commits/README.md) links all 31 commits (`01-87b26c4-init/` through `31-08edf76-feat-mcp-add-http-transport-and-file-ingest-tools/`), each containing commit messages, changed files, and diffstats.
-- **Preserved multi-agent teamwork artifacts:** [`.agent-resources/commits/31-08edf76-feat-mcp-add-http-transport-and-file-ingest-tools/teamwork/`](./.agent-resources/commits/31-08edf76-feat-mcp-add-http-transport-and-file-ingest-tools/teamwork/ORIGINAL_REQUEST.md) holds the original request, briefings, progress log, and implementer/reviewer handoffs for the MCP HTTP & locking slice.
+### 4. Changelog ([`.agent-resources/CHANGELOG.md`](./.agent-resources/CHANGELOG.md))
+Auto-updated by [`.github/workflows/changelog.yml`](./.github/workflows/changelog.yml) on pushes to `master`. Consult for a chronological summary of commits and changes.
 
 ### 5. Decisions & Task Tracking (`docs/`, `tasks/`)
 - **Accepted ADR & idea note:** Read [`docs/decisions/ADR-001-stdio-mcp-context-graph.md`](./docs/decisions/ADR-001-stdio-mcp-context-graph.md) and [`docs/ideas/context-graph-from-folder.md`](./docs/ideas/context-graph-from-folder.md) before changing Python AST call-graph extraction or MCP create behavior.

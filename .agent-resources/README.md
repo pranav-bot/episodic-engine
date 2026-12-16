@@ -1,6 +1,6 @@
 # Episodic Engine — Agent Resources
 
-Planning, design, specifications, PRDs, and commit-level context for **Episodic**: a **context compiler and retrieval engine** for agent harnesses. It sits on [graphify](https://github.com/safishamsi/graphify), turns static `graph.json` outputs into **versioned, mergeable memory**, and compiles bounded, evidence-first context for MCP tool loops.
+Planning, design, specifications, PRDs, and changelog history for **Episodic**: a **context compiler and retrieval engine** for agent harnesses. It sits on [graphify](https://github.com/safishamsi/graphify), turns static `graph.json` outputs into **versioned, mergeable memory**, and compiles bounded, evidence-first context for MCP tool loops.
 
 ---
 
@@ -9,8 +9,8 @@ Planning, design, specifications, PRDs, and commit-level context for **Episodic*
 | Folder | Contents | Entry Point |
 |--------|----------|-------------|
 | [`general-planning/`](./general-planning/) | North-star grand plan, system architecture (`00`–`09`), capability map, and module specs (`SPEC-*`) | [episodic-grand-plan.md](./general-planning/episodic-grand-plan.md) |
-| [`plans-and-prds/`](./plans-and-prds/) | Implementation [`plans/`](./plans-and-prds/plans/) and thin-slice [`prds/`](./plans-and-prds/prds/) | [2026-10-27-graph-model.md](./plans-and-prds/plans/2026-10-27-graph-model.md) |
-| [`commits/`](./commits/) | Chronological commit-by-commit context folders (messages, changed files, diffstats, and preserved agent teamwork artifacts) | [commits/README.md](./commits/README.md) |
+| [`plans-and-prds/`](./plans-and-prds/) | Implementation [`plans/`](./plans-and-prds/plans/), thin-slice [`prds/`](./plans-and-prds/prds/), and preserved [`teamwork/`](./plans-and-prds/teamwork/ORIGINAL_REQUEST.md) artifacts | [2026-10-27-graph-model.md](./plans-and-prds/plans/2026-10-27-graph-model.md) |
+| [`CHANGELOG.md`](./CHANGELOG.md) | Auto-updated chronological commit log (updated on push to `master`) | [CHANGELOG.md](./CHANGELOG.md) |
 
 ---
 
@@ -23,7 +23,7 @@ Planning, design, specifications, PRDs, and commit-level context for **Episodic*
 | **Implementation track** | What to build in order — hybrid-local Phase 1–3, feature backlog | [07](./general-planning/07-feature-backlog-and-phasing.md), [phase1 plan](./plans-and-prds/plans/2026-07-06-phase1-hybrid-local.md) |
 | **Initial graph specs** | Graph contract, corpus ingest, bounded search | [capability map](./general-planning/capability-map-initial-graph.md) |
 | **Plans & PRDs** | Thin slices and implementation plans | [graph model PRD](./plans-and-prds/prds/2026-10-27-graph-model.md), [single subgraph save PRD](./plans-and-prds/prds/2026-07-06-single-subgraph-save.md) |
-| **Commit Context** | Historical context per commit & preserved teamwork handoffs | [commits/README.md](./commits/README.md) |
+| **Changelog** | Chronological commit history (auto-updated on push) | [CHANGELOG.md](./CHANGELOG.md) |
 
 The **Grand Plan** and the **July 2026 architecture set** describe the same system at different altitudes. The grand plan emphasizes experiment-driven retrieval, harness MCP, and token budgets; docs 00–09 specify supergraph synthesis, temporal episodes, and hybrid storage. Neither replaces the other — [07](./general-planning/07-feature-backlog-and-phasing.md) maps grand-plan phases onto concrete features and build order.
 
@@ -61,13 +61,14 @@ The **Grand Plan** and the **July 2026 architecture set** describe the same syst
 | PRD | [Single Subgraph Save](./plans-and-prds/prds/2026-07-06-single-subgraph-save.md) | Earlier slice — init + save, cold+warm only |
 | PRD | [Graph Model](./plans-and-prds/prds/2026-10-27-graph-model.md) | Hot graph contract only |
 
-### Decisions, Ideas & Commits
+### Decisions, Teamwork & Changelog
 
 | Document | Purpose |
 |----------|---------|
 | [ADR-001](../docs/decisions/ADR-001-stdio-mcp-context-graph.md) | **Accepted** — stdio MCP creates a Python + Markdown context graph |
 | [Context graph idea](../docs/ideas/context-graph-from-folder.md) | One-pager for that first harness slice |
-| [Commit Context Archive](./commits/README.md) | Per-commit context folders (`01-87b26c4-init/` → `31-08edf76-.../`) and moved teamwork artifacts |
+| [Preserved Teamwork](./plans-and-prds/teamwork/ORIGINAL_REQUEST.md) | Original request, briefings, progress log, and handoffs for the MCP HTTP & locking slice |
+| [Changelog](./CHANGELOG.md) | Chronological commit log, auto-updated on pushes to `master` |
 
 ---
 

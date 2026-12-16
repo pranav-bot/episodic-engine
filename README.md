@@ -170,11 +170,11 @@ episodic-engine/
 │   └── integration/                 # CLI, registry, Markdown/folder ingest, and MCP tests
 ├── docs/                            # Accepted ADRs (ADR-001) and idea notes
 ├── tasks/                           # Task checklist mirrors (todo.md, plan.md)
-└── .agent-resources/                # Organized planning, specs, PRDs, and commit context archive
+└── .agent-resources/                # Organized planning, specs, PRDs, and changelog
     ├── README.md                    # Master index
+    ├── CHANGELOG.md                 # Auto-updated chronological commit log (on push to master)
     ├── general-planning/            # Grand plan, architecture (00–09), capability map, module specs
-    ├── plans-and-prds/              # Implementation plans and PRDs
-    └── commits/                     # Per-commit context folders (01–31) + teamwork artifacts
+    └── plans-and-prds/              # Implementation plans, PRDs, and preserved teamwork artifacts
 ```
 
 > **Note:** `src/episodic/models/`, `src/episodic/drivers/`, `temp-graph/graph.json`, and `scripts/setup.sh` are legacy artifacts from an earlier prototype layout (`init` / `save` / `"links"` schema). Active development uses `src/episodic/model/` and the `episodic` / `episodic-mcp` entry points above.
