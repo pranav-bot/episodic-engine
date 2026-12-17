@@ -3,6 +3,8 @@
 Auto-updated on pushes to `master`.
 
 <!-- entries -->
+- 2026-12-17 `d4acf6e` Merge pull request #44 from pranav-bot/integration/issue-34-non-object-json
+- 2026-12-17 `0c395ba` fix: keep graph listing resilient to non-object JSON
 - 2026-12-17 `6db22a7` Merge pull request #43 from pranav-bot/integration/issue-12-duplicate-headings
 - 2026-12-17 `cd215ea` fix: avoid duplicate heading locator collisions
 - 2026-12-17 `f9fa245` fix: preserve duplicate Markdown heading chunks
