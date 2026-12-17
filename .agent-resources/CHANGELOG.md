@@ -3,6 +3,9 @@
 Auto-updated on pushes to `master`.
 
 <!-- entries -->
+- 2026-12-17 `f9f1375` Merge pull request #40 from pranav-bot/integration/issue-11-no-resurrect-md-stub
+- 2026-12-17 `f867741` refactor: rename replaced_file_stubs and assert non-chunk node uniqueness
+- 2026-12-17 `8565977` fix: skip markdown file stubs owned by document nodes on refresh
 - 2026-12-17 `cda30f9` Merge pull request #39 from pranav-bot/integration/issue-32-folder-traversal-errors
 - 2026-12-17 `a471629` fix: fail folder graph creation on traversal errors
 - 2026-12-17 `aa4562a` Merge pull request #38 from pranav-bot/integration/issue-36-graph-cleanup
