@@ -1,5 +1,6 @@
 import asyncio
 import json
+from pathlib import Path
 
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
@@ -79,6 +80,55 @@ def test_create_context_graph_initializes_only_the_folder_skeleton(monkeypatch, 
     assert len(_call_tool(server, "neighbors", {"name": "Repo", "node": summary["root_id"]})["neighbors"]) == 3
     app_id = next(node["id"] for node in nodes if node["label"] == "app.py")
     assert _call_tool(server, "get_payload", {"name": "Repo", "node": app_id})["payload"] is None
+
+
+def test_create_context_graph_skips_external_symlinks_on_create_and_refresh(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    normal_file = repo / "normal.py"
+    normal_file.write_text("pass\n", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    external_file = outside / "external.py"
+    external_file.write_text("pass\n", encoding="utf-8")
+    external_dir = outside / "vendor"
+    external_dir.mkdir()
+    (external_dir / "nested.py").write_text("pass\n", encoding="utf-8")
+    file_link = repo / "linked.py"
+    file_link.symlink_to(external_file)
+    dir_link = repo / "vendor"
+    dir_link.symlink_to(external_dir, target_is_directory=True)
+    server = build_server()
+
+    summary = _call_tool(server, "create_context_graph", {"name": "Repo", "folder": str(repo)})
+    nodes = _call_tool(server, "list_nodes", {"name": "Repo"})["nodes"]
+
+    assert {(node["type"], node["label"]) for node in nodes} == {
+        ("directory", "repo"),
+        ("file", "normal.py"),
+    }
+    assert all(
+        Path(node["source_path"]).is_relative_to(repo.resolve())
+        for node in nodes
+    )
+    normal_id = next(node["id"] for node in nodes if node["label"] == "normal.py")
+
+    file_link.unlink()
+    dir_link.unlink()
+    refreshed = _call_tool(
+        server,
+        "create_context_graph",
+        {"name": "Repo", "folder": str(repo), "on_exists": "refresh"},
+    )
+    nodes = _call_tool(server, "list_nodes", {"name": "Repo"})["nodes"]
+
+    assert refreshed["node_count"] == 2
+    assert {node["id"] for node in nodes} == {summary["root_id"], normal_id}
+    assert all(
+        Path(node["source_path"]).is_relative_to(repo.resolve())
+        for node in nodes
+    )
 
 
 def test_ingest_node_replaces_markdown_stub_and_preserves_its_relationships(monkeypatch, tmp_path):
