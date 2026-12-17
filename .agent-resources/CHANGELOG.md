@@ -3,6 +3,9 @@
 Auto-updated on pushes to `master`.
 
 <!-- entries -->
+- 2026-12-17 `21aac77` Merge pull request #22 from pranav-bot/integration/issue-16-remove-legacy
+- 2026-12-17 `86f3174` fix: restore .gitignore and active model package guidance in AGENTS.md
+- 2026-12-17 `617bd4b` chore: remove legacy setup script, empty packages, and temp-graph notes (#16)
 - 2026-12-17 `c9a3760` Merge pull request #21 from pranav-bot/integration/issue-17-graph-cleanup
 - 2026-12-17 `d00ba2c` refactor: remove redundant incident edge wrapper
 - 2026-12-17 `4105b3a` refactor: share deterministic incident edge traversal
