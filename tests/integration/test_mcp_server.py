@@ -7,6 +7,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 import episodic.graph as graph_store
 from episodic.mcp_server import build_server, create_context_graph_tool, main, parse_args
+from episodic.model.identity import node_id
 
 
 def _call_tool(server, name: str, arguments: dict) -> dict:
@@ -262,6 +263,81 @@ def test_ingest_node_keeps_a_markdown_file_node_that_is_already_enriched(monkeyp
         "neighbors",
         {"name": "Repo", "node": summary["root_id"], "edge_type": "contains"},
     )["neighbors"]} == {file_node["id"], markdown_doc["id"]}
+
+
+def test_ingest_node_preserves_duplicate_headings_and_prunes_removed_occurrences(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    note = tmp_path / "note.md"
+    note.write_text(
+        "# Guide\n\nOverview.\n\n## Examples\n\nFirst example.\n\n## Examples\n\n",
+        encoding="utf-8",
+    )
+    server = build_server()
+    _call_tool(server, "create_graph", {"name": "Repo"})
+
+    document = _call_tool(server, "ingest_node", {"name": "Repo", "source": str(note)})
+    chunks = _call_tool(
+        server,
+        "neighbors",
+        {"name": "Repo", "node": document["id"], "edge_type": "contains"},
+    )["neighbors"]
+    examples = [chunk for chunk in chunks if chunk["label"] == "Examples"]
+
+    assert len(examples) == 2
+    first_id = node_id("chunk", str(note.resolve()), "Examples")
+    first = next(chunk for chunk in examples if chunk["id"] == first_id)
+    second = next(chunk for chunk in examples if chunk["id"] != first_id)
+    assert _call_tool(server, "get_payload", {"name": "Repo", "node": first["id"]})["payload"] == {
+        "text": "First example."
+    }
+    assert _call_tool(server, "get_payload", {"name": "Repo", "node": second["id"]})["payload"] is None
+
+    note.write_text("# Guide\n\nOverview.\n\n## Examples\n\nFirst example.\n", encoding="utf-8")
+    _call_tool(server, "ingest_node", {"name": "Repo", "source": str(note)})
+    refreshed = _call_tool(
+        server,
+        "neighbors",
+        {"name": "Repo", "node": document["id"], "edge_type": "contains"},
+    )["neighbors"]
+
+    assert [chunk["id"] for chunk in refreshed if chunk["label"] == "Examples"] == [first["id"]]
+    assert _call_tool(server, "get_payload", {"name": "Repo", "node": first["id"]})["payload"] == {
+        "text": "First example."
+    }
+
+
+def test_ingest_file_keeps_duplicate_heading_bodies_separate(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    source = tmp_path / "source.py"
+    source.write_text("pass\n", encoding="utf-8")
+    server = build_server()
+    _call_tool(server, "create_graph", {"name": "Repo"})
+
+    context = _call_tool(
+        server,
+        "ingest_file",
+        {
+            "name": "Repo",
+            "source": str(source),
+            "markdown": (
+                "# Context\n\n## Examples\n\nFirst.\n\n## Examples\n\nSecond.\n"
+                "\n## Examples\n\nSecond.\n"
+            ),
+        },
+    )
+    chunks = _call_tool(
+        server,
+        "neighbors",
+        {"name": "Repo", "node": context["document_id"], "edge_type": "contains"},
+    )["neighbors"]
+    examples = [chunk for chunk in chunks if chunk["label"] == "Examples"]
+
+    assert len(examples) == 3
+    assert len({chunk["id"] for chunk in examples}) == 3
+    assert sorted(
+        _call_tool(server, "get_payload", {"name": "Repo", "node": chunk["id"]})["payload"]["text"]
+        for chunk in examples
+    ) == ["First.", "Second.", "Second."]
 
 
 def test_refresh_preserves_enrichment_and_manual_links_while_syncing_skeleton(monkeypatch, tmp_path):

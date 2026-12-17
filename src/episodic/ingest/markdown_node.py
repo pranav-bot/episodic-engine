@@ -67,13 +67,17 @@ def add_markdown_file(
     graph.put_payload(document.id, text.encode("utf-8"))
 
     current_chunks: set[str] = set()
+    heading_occurrences: dict[str, int] = {}
     for heading, body in sections:
         title, kind = _link_type(heading, edge_type)
+        occurrence = heading_occurrences.get(title, 0) + 1
+        heading_occurrences[title] = occurrence
+        locator = title if occurrence == 1 else f"{title}#{occurrence}"
         chunk = HotNode(
-            node_id("chunk", source_path, title),
+            node_id("chunk", source_path, locator),
             "chunk",
             title,
-            Provenance(source_path, title),
+            Provenance(source_path, locator),
         )
         graph.add_node(chunk)
         current_chunks.add(chunk.id)
