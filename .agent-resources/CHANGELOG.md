@@ -3,6 +3,9 @@
 Auto-updated on pushes to `master`.
 
 <!-- entries -->
+- 2026-12-17 `7c81d5e` Merge pull request #28 from pranav-bot/integration/issue-13-skip-external-symlinks
+- 2026-12-17 `101a71e` fix: reuse validated paths for folder graph nodes
+- 2026-12-17 `7d9aeeb` fix: skip external symlinks during folder graph creation
 - 2026-12-17 `21aac77` Merge pull request #22 from pranav-bot/integration/issue-16-remove-legacy
 - 2026-12-17 `86f3174` fix: restore .gitignore and active model package guidance in AGENTS.md
 - 2026-12-17 `617bd4b` chore: remove legacy setup script, empty packages, and temp-graph notes (#16)
