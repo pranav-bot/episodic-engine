@@ -123,6 +123,10 @@ def managed_graph_directory(name: str, registry: Path | None = None) -> Path:
     clean = name.strip()
     if not clean:
         raise ValueError("graph name cannot be empty")
+    if "/" in clean or "\\" in clean:
+        raise ValueError(
+            f"graph name cannot contain path separators and must stay inside the graphs directory: {name}"
+        )
     root = ((registry or registry_path()).parent / "graphs").resolve()
     target = (root / clean).resolve()
     if target == root or not target.is_relative_to(root):

@@ -470,6 +470,30 @@ def test_create_graph_tool_blocks_escaped_name(monkeypatch, tmp_path):
         asyncio.run(server.call_tool("create_graph", {"name": "../../outside"}))
 
 
+@pytest.mark.parametrize("bad_name", ["team/api", r"team\api"])
+def test_mcp_create_tools_reject_path_separators_in_graph_name(monkeypatch, tmp_path, bad_name):
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "app.py").write_text("def run():\n    return 1\n", encoding="utf-8")
+    server = build_server()
+
+    with pytest.raises(ToolError, match=r"PATH_ESCAPE:"):
+        asyncio.run(server.call_tool("create_graph", {"name": bad_name}))
+    with pytest.raises(ToolError, match=r"PATH_ESCAPE:"):
+        asyncio.run(
+            server.call_tool(
+                "create_context_graph",
+                {"name": bad_name, "folder": str(repo)},
+            )
+        )
+
+    episodic_dir = home / ".episodic"
+    assert not (episodic_dir / "graphs.json").exists()
+    assert not (episodic_dir / "graphs").exists()
+
+
 def test_parse_args_and_http_transport_dispatch(monkeypatch):
     defaults = parse_args([])
     assert (defaults.transport, defaults.host, defaults.port) == ("stdio", "127.0.0.1", 8000)
