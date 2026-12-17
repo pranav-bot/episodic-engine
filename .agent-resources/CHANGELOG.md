@@ -3,6 +3,8 @@
 Auto-updated on pushes to `master`.
 
 <!-- entries -->
+- 2026-12-17 `cda30f9` Merge pull request #39 from pranav-bot/integration/issue-32-folder-traversal-errors
+- 2026-12-17 `a471629` fix: fail folder graph creation on traversal errors
 - 2026-12-17 `aa4562a` Merge pull request #38 from pranav-bot/integration/issue-36-graph-cleanup
 - 2026-12-17 `2754d31` feat: add safe graph and node cleanup
 - 2026-12-17 `6f01751` Merge pull request #37 from pranav-bot/integration/issue-25-error-recovery-hints
