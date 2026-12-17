@@ -64,7 +64,7 @@ def create_context_graph(
                 target = fresh
             save_graph(graph_path, name, target)
 
-    root_id = _directory_id(folder)
+    root_id = _resolved_directory_id(folder)
     top_level_nodes = [
         {
             "id": target.nodes[nid].id,
@@ -160,49 +160,69 @@ def _refresh_folder_graph(existing: Any, fresh: Any, folder: Path) -> None:
 
 def _fill_tree(graph: Any, folder: Path) -> None:
     for directory, dirnames, filenames in os.walk(folder):
-        current_path = Path(directory)
-        if not _is_safe_folder_entry(current_path, folder):
+        current_entry = Path(directory)
+        current = _is_safe_folder_entry(current_entry, folder)
+        if current is None:
             dirnames.clear()
             continue
         dirnames[:] = sorted(
             name
             for name in dirnames
-            if name not in _SKIP and _is_safe_folder_entry(current_path / name, folder)
+            if name not in _SKIP
+            and _is_safe_folder_entry(current_entry / name, folder) is not None
         )
-        current = current_path.resolve()
         graph.add_node(_directory_node(current))
         if current != folder:
-            _contains(graph, _directory_id(current.parent), _directory_id(current))
+            _contains(
+                graph,
+                _resolved_directory_id(current.parent),
+                _resolved_directory_id(current),
+            )
         for filename in sorted(filenames):
-            path = current / filename
-            if not _is_safe_folder_entry(path, folder):
+            path = _is_safe_folder_entry(current / filename, folder)
+            if path is None:
                 continue
             file_node = _file_node(path)
             graph.add_node(file_node)
-            _contains(graph, _directory_id(current), file_node.id)
+            _contains(graph, _resolved_directory_id(current), file_node.id)
 
 
-def _is_safe_folder_entry(path: Path, folder: Path) -> bool:
+def _is_safe_folder_entry(path: Path, folder: Path) -> Path | None:
     if path.is_symlink():
-        return False
+        return None
     try:
-        return path.resolve().is_relative_to(folder)
+        resolved = path.resolve()
     except (OSError, RuntimeError):
-        return False
+        return None
+    return resolved if resolved.is_relative_to(folder) else None
 
 
 def _directory_node(path: Path) -> HotNode:
-    resolved = str(path.resolve())
-    return HotNode(_directory_id(path), "directory", path.name, Provenance(resolved, None))
+    resolved = str(path)
+    return HotNode(
+        _resolved_directory_id(path),
+        "directory",
+        path.name,
+        Provenance(resolved, None),
+    )
 
 
 def _directory_id(path: Path) -> str:
     return node_id("directory", str(path.resolve()), path.name)
 
 
+def _resolved_directory_id(path: Path) -> str:
+    return node_id("directory", str(path), path.name)
+
+
 def _file_node(path: Path) -> HotNode:
-    resolved = str(path.resolve())
-    return HotNode(node_id("file", resolved, path.name), "file", path.name, Provenance(resolved, None))
+    resolved = str(path)
+    return HotNode(
+        node_id("file", resolved, path.name),
+        "file",
+        path.name,
+        Provenance(resolved, None),
+    )
 
 
 def _contains(graph: Any, source: str, target: str) -> None:
