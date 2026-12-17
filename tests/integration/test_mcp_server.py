@@ -132,6 +132,57 @@ def test_create_context_graph_skips_external_symlinks_on_create_and_refresh(monk
     )
 
 
+@pytest.mark.parametrize("on_exists", ["error", "refresh", "overwrite"])
+def test_create_context_graph_fails_without_mutation_on_nested_traversal_error(
+    monkeypatch, tmp_path, on_exists
+):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    repo = tmp_path / "repo"
+    blocked = repo / "nested" / "inaccessible"
+    blocked.mkdir(parents=True)
+    server = build_server()
+
+    registry = Path(graph_store.registry_path())
+    graph_directory = graph_store.managed_graph_directory("Repo", registry)
+    if on_exists != "error":
+        initial = _call_tool(server, "create_context_graph", {"name": "Repo", "folder": str(repo)})
+        graph_path = Path(initial["path"])
+        graph_before = graph_path.read_bytes()
+        registry_before = registry.read_bytes()
+    else:
+        graph_path = graph_directory / "graph.json"
+        graph_before = None
+        registry_before = None
+
+    import episodic.ingest.folder as folder_module
+
+    original_scandir = folder_module.os.scandir
+
+    def fail_nested_scandir(path):
+        if Path(path) == blocked:
+            raise PermissionError(13, "permission denied", str(blocked))
+        return original_scandir(path)
+
+    monkeypatch.setattr(folder_module.os, "scandir", fail_nested_scandir)
+    with pytest.raises(ToolError) as error:
+        asyncio.run(
+            server.call_tool(
+                "create_context_graph",
+                {"name": "Repo", "folder": str(repo), "on_exists": on_exists},
+            )
+        )
+
+    assert "VALIDATION_ERROR:" in str(error.value)
+    assert str(blocked) in str(error.value)
+    assert "permission denied" in str(error.value)
+    if on_exists == "error":
+        assert not registry.exists()
+        assert not graph_path.exists()
+    else:
+        assert graph_path.read_bytes() == graph_before
+        assert registry.read_bytes() == registry_before
+
+
 def test_ingest_node_replaces_markdown_stub_and_preserves_its_relationships(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     repo = tmp_path / "repo"

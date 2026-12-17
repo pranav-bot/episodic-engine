@@ -159,7 +159,12 @@ def _refresh_folder_graph(existing: Any, fresh: Any, folder: Path) -> None:
 
 
 def _fill_tree(graph: Any, folder: Path) -> None:
-    for directory, dirnames, filenames in os.walk(folder):
+    def fail_on_walk_error(error: OSError) -> None:
+        path = error.filename
+        location = f" {path}" if path is not None else ""
+        raise OSError(f"cannot traverse directory{location}: {error}") from error
+
+    for directory, dirnames, filenames in os.walk(folder, onerror=fail_on_walk_error):
         current_entry = Path(directory)
         current = _is_safe_folder_entry(current_entry, folder)
         if current is None:
@@ -192,8 +197,8 @@ def _is_safe_folder_entry(path: Path, folder: Path) -> Path | None:
         return None
     try:
         resolved = path.resolve()
-    except (OSError, RuntimeError):
-        return None
+    except (OSError, RuntimeError) as exc:
+        raise OSError(f"cannot resolve folder entry {path}: {exc}") from exc
     return resolved if resolved.is_relative_to(folder) else None
 
 
