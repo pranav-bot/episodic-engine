@@ -3,6 +3,10 @@
 Auto-updated on pushes to `master`.
 
 <!-- entries -->
+- 2026-12-17 `f98cb96` Merge pull request #20 from pranav-bot/integration/skip-cold-payloads
+- 2026-12-17 `90d6750` docs: record cold-payload benchmark
+- 2026-12-17 `bafaf53` test: assert read-only graph results with payloads
+- 2026-12-17 `d3716eb` perf: skip cold payload decoding for graph reads
 - 2026-12-16 `f4e390d` Merge pull request #10 from pranav-bot/integration/initialize-only-context-graph
 - 2026-12-16 `8d31d81` docs: align graph pipeline with file skeletons
 - 2026-12-16 `8f005cd` fix: preserve enriched graph ancestry on refresh
