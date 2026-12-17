@@ -160,16 +160,35 @@ def _refresh_folder_graph(existing: Any, fresh: Any, folder: Path) -> None:
 
 def _fill_tree(graph: Any, folder: Path) -> None:
     for directory, dirnames, filenames in os.walk(folder):
-        dirnames[:] = sorted(name for name in dirnames if name not in _SKIP)
-        current = Path(directory).resolve()
+        current_path = Path(directory)
+        if not _is_safe_folder_entry(current_path, folder):
+            dirnames.clear()
+            continue
+        dirnames[:] = sorted(
+            name
+            for name in dirnames
+            if name not in _SKIP and _is_safe_folder_entry(current_path / name, folder)
+        )
+        current = current_path.resolve()
         graph.add_node(_directory_node(current))
         if current != folder:
             _contains(graph, _directory_id(current.parent), _directory_id(current))
         for filename in sorted(filenames):
             path = current / filename
+            if not _is_safe_folder_entry(path, folder):
+                continue
             file_node = _file_node(path)
             graph.add_node(file_node)
             _contains(graph, _directory_id(current), file_node.id)
+
+
+def _is_safe_folder_entry(path: Path, folder: Path) -> bool:
+    if path.is_symlink():
+        return False
+    try:
+        return path.resolve().is_relative_to(folder)
+    except (OSError, RuntimeError):
+        return False
 
 
 def _directory_node(path: Path) -> HotNode:
