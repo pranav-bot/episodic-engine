@@ -396,6 +396,11 @@ def test_refresh_does_not_resurrect_replaced_markdown_file_stub(monkeypatch, tmp
     assert {node["id"] for node in root_children} == {note_doc["id"], guide_stub["id"]}
     assert {item["id"] for item in refreshed["top_level_nodes"]} == {note_doc["id"], guide_stub["id"]}
     assert refreshed["node_count"] == len(all_nodes)
+    assert [
+        n["id"]
+        for n in all_nodes
+        if n["source_path"] == str(note.resolve()) and n["type"] != "chunk"
+    ] == [note_doc["id"]]
     assert guide_stub["id"] in {
         node["id"]
         for node in _call_tool(

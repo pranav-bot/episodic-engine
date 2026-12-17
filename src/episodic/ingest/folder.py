@@ -159,7 +159,7 @@ def _refresh_folder_graph(existing: Any, fresh: Any, folder: Path) -> None:
         if node.type == "document"
         and (resolved := _resolved_source_path(node.provenance_ref.source_path)) is not None
     }
-    skipped_nodes = {
+    replaced_file_stubs = {
         nid
         for nid, node in fresh.nodes.items()
         if node.type == "file"
@@ -167,14 +167,14 @@ def _refresh_folder_graph(existing: Any, fresh: Any, folder: Path) -> None:
     }
 
     for node in fresh.nodes.values():
-        if node.id in skipped_nodes:
+        if node.id in replaced_file_stubs:
             continue
         if node.id not in existing.nodes:
             existing.add_node(node)
         elif existing.nodes[node.id] != node:
             existing.nodes[node.id] = node
     for edge in fresh.edges.values():
-        if edge.source in skipped_nodes or edge.target in skipped_nodes:
+        if edge.source in replaced_file_stubs or edge.target in replaced_file_stubs:
             continue
         if edge.id not in existing.edges:
             existing.add_edge(edge)
