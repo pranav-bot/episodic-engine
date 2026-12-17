@@ -540,7 +540,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--workspace",
         default=None,
-        help="Restrict HTTP folder and file ingestion to this existing directory",
+        help="Existing root for HTTP folder/file access; required on non-loopback HTTP binds",
     )
     parser.add_argument(
         "--tool-profile",
@@ -555,12 +555,16 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = parse_args(argv)
     if args.token is not None and not args.token.strip():
         raise ValueError("bearer token cannot be empty")
-    if args.transport != "stdio" and args.allow_remote and args.workspace is None:
-        raise ValueError("--workspace is required when --allow-remote is used with HTTP transports")
     if args.transport != "stdio" and not _is_loopback_host(args.host) and not args.allow_remote and not args.token:
         raise ValueError(
             f"refusing to bind non-loopback host {args.host!r} without --allow-remote or --token"
         )
+    if (
+        args.transport != "stdio"
+        and (args.allow_remote or not _is_loopback_host(args.host))
+        and args.workspace is None
+    ):
+        raise ValueError("--workspace is required for remote HTTP access")
     server_kwargs: dict[str, Any] = {}
     if args.token is not None:
         server_kwargs["token"] = args.token

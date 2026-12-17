@@ -119,7 +119,7 @@ uv run episodic-mcp --transport sse --host 127.0.0.1 --port 8000 --workspace /pa
 uv run episodic-mcp --tool-profile creation
 ```
 
-> Over HTTP transports, `create_graph` directory writes are confined to `~/.episodic/graphs/`. When `--workspace` is set, `create_context_graph`, `ingest_node`, and `ingest_file` reject paths resolving outside that directory. Loopback HTTP may omit `--workspace`; `--allow-remote` requires it.
+> Over HTTP transports, `create_graph` directory writes are confined to `~/.episodic/graphs/`. When `--workspace` is set, `create_context_graph`, `ingest_node`, and `ingest_file` reject paths resolving outside that directory. Loopback HTTP may omit `--workspace` unless `--allow-remote` is selected; every non-loopback bind requires it, including token-authenticated binds. Unauthenticated non-loopback binds also require `--allow-remote`.
 
 ### Exposed MCP Tools (11)
 

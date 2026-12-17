@@ -516,10 +516,8 @@ def test_build_server_requires_an_existing_workspace_directory(tmp_path):
         build_server(workspace=file_path)
 
 
-def test_streamable_http_confines_folder_and_file_ingestion_to_workspace(monkeypatch, tmp_path):
-    from starlette.testclient import TestClient
-
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+@pytest.fixture
+def workspace_ingestion_scenario(tmp_path):
     workspace = tmp_path / "workspace"
     repo = workspace / "repo"
     repo.mkdir(parents=True)
@@ -538,6 +536,50 @@ def test_streamable_http_confines_folder_and_file_ingestion_to_workspace(monkeyp
     (workspace / "escaped-folder").symlink_to(outside, target_is_directory=True)
     (workspace / "escaped-note.md").symlink_to(outside_note)
     (workspace / "escaped-source.py").symlink_to(outside_source)
+
+    allowed_calls = [
+        ("create_context_graph", {"name": "Workspace", "folder": str(repo)}),
+        ("ingest_node", {"name": "Workspace", "source": str(note)}),
+        (
+            "ingest_file",
+            {"name": "Workspace", "source": str(source), "markdown": "# Source\n\nInside.\n"},
+        ),
+    ]
+    rejected_calls = [
+        (
+            "create_context_graph",
+            {"name": "Traversal", "folder": str(workspace / ".." / "outside")},
+        ),
+        ("create_context_graph", {"name": "SymlinkFolder", "folder": str(workspace / "escaped-folder")}),
+        ("ingest_node", {"name": "Workspace", "source": str(workspace / ".." / "outside" / "note.md")}),
+        ("ingest_node", {"name": "Workspace", "source": str(workspace / "escaped-note.md")}),
+        (
+            "ingest_file",
+            {
+                "name": "Workspace",
+                "source": str(workspace / ".." / "outside" / "source.py"),
+                "markdown": "# Source\n\nOutside.\n",
+            },
+        ),
+        (
+            "ingest_file",
+            {
+                "name": "Workspace",
+                "source": str(workspace / "escaped-source.py"),
+                "markdown": "# Source\n\nOutside.\n",
+            },
+        ),
+    ]
+    return workspace, workspace_alias, allowed_calls, rejected_calls
+
+
+def test_streamable_http_confines_folder_and_file_ingestion_to_workspace(
+    monkeypatch, tmp_path, workspace_ingestion_scenario
+):
+    from starlette.testclient import TestClient
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    _, workspace_alias, allowed_calls, rejected_calls = workspace_ingestion_scenario
 
     server = build_server(workspace=workspace_alias)
     with TestClient(server.streamable_http_app(), base_url="http://127.0.0.1:8000") as client:
@@ -578,50 +620,9 @@ def test_streamable_http_confines_folder_and_file_ingestion_to_workspace(monkeyp
             assert response.status_code == 200
             return _parse_sse_or_json(response)["result"]
 
-        created = call_tool(
-            2,
-            "create_context_graph",
-            {"name": "Workspace", "folder": str(repo)},
-        )
-        assert not created["isError"]
-        ingested_note = call_tool(
-            3,
-            "ingest_node",
-            {"name": "Workspace", "source": str(note)},
-        )
-        assert not ingested_note["isError"]
-        ingested_file = call_tool(
-            4,
-            "ingest_file",
-            {"name": "Workspace", "source": str(source), "markdown": "# Source\n\nInside.\n"},
-        )
-        assert not ingested_file["isError"]
-
-        rejected_calls = [
-            (
-                "create_context_graph",
-                {"name": "Traversal", "folder": str(workspace / ".." / "outside")},
-            ),
-            ("create_context_graph", {"name": "SymlinkFolder", "folder": str(workspace / "escaped-folder")}),
-            ("ingest_node", {"name": "Workspace", "source": str(workspace / ".." / "outside" / "note.md")}),
-            ("ingest_node", {"name": "Workspace", "source": str(workspace / "escaped-note.md")}),
-            (
-                "ingest_file",
-                {
-                    "name": "Workspace",
-                    "source": str(workspace / ".." / "outside" / "source.py"),
-                    "markdown": "# Source\n\nOutside.\n",
-                },
-            ),
-            (
-                "ingest_file",
-                {
-                    "name": "Workspace",
-                    "source": str(workspace / "escaped-source.py"),
-                    "markdown": "# Source\n\nOutside.\n",
-                },
-            ),
-        ]
+        for identifier, (tool_name, arguments) in enumerate(allowed_calls, start=2):
+            result = call_tool(identifier, tool_name, arguments)
+            assert not result.get("isError", False)
         for identifier, (tool_name, arguments) in enumerate(rejected_calls, start=5):
             result = call_tool(identifier, tool_name, arguments)
             assert result["isError"] is True
@@ -725,6 +726,10 @@ def test_http_transport_rejects_non_loopback_without_allow_remote_or_token(monke
         main(["--transport", "streamable-http", "--host", "0.0.0.0", "--allow-remote"])
     with pytest.raises(ValueError, match="--workspace"):
         main(["--transport", "sse", "--host", "0.0.0.0", "--allow-remote"])
+    with pytest.raises(ValueError, match="--workspace"):
+        main(["--transport", "streamable-http", "--host", "0.0.0.0", "--token", "secret-token"])
+    with pytest.raises(ValueError, match="--workspace"):
+        main(["--transport", "sse", "--host", "0.0.0.0", "--token", "secret-token"])
 
     main(["--transport", "streamable-http", "--host", "localhost"])
     main(["--transport", "streamable-http", "--host", "::1"])
@@ -737,7 +742,16 @@ def test_http_transport_rejects_non_loopback_without_allow_remote_or_token(monke
         "--workspace",
         str(workspace),
     ])
-    main(["--transport", "sse", "--host", "0.0.0.0", "--token", "secret-token"])
+    main([
+        "--transport",
+        "sse",
+        "--host",
+        "0.0.0.0",
+        "--token",
+        "secret-token",
+        "--workspace",
+        str(workspace),
+    ])
 
     assert calls == [
         {"transport": "streamable-http", "host": "localhost", "port": 8000},
@@ -749,7 +763,7 @@ def test_http_transport_rejects_non_loopback_without_allow_remote_or_token(monke
         {},
         {},
         {"workspace": "workspace"},
-        {"token": "secret-token"},
+        {"token": "secret-token", "workspace": "workspace"},
     ]
 
 
@@ -1105,60 +1119,16 @@ def test_sse_authenticated_stream_enforces_create_graph_directory_restriction(mo
     assert (tmp_path / "home" / ".episodic" / "graphs" / "sse-managed" / "graph.json").is_file()
 
 
-def test_sse_confines_folder_and_file_ingestion_to_workspace(monkeypatch, tmp_path):
+def test_sse_confines_folder_and_file_ingestion_to_workspace(
+    monkeypatch, tmp_path, workspace_ingestion_scenario
+):
     import anyio
 
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    workspace = tmp_path / "workspace"
-    repo = workspace / "repo"
-    repo.mkdir(parents=True)
-    note = repo / "note.md"
-    note.write_text("# Notes\n\nInside workspace.\n", encoding="utf-8")
-    source = repo / "source.py"
-    source.write_text("inside workspace\n", encoding="utf-8")
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    outside_note = outside / "note.md"
-    outside_note.write_text("# Outside\n\nPrivate.\n", encoding="utf-8")
-    outside_source = outside / "source.py"
-    outside_source.write_text("outside workspace\n", encoding="utf-8")
-    (workspace / "escaped-folder").symlink_to(outside, target_is_directory=True)
-    (workspace / "escaped-note.md").symlink_to(outside_note)
-    (workspace / "escaped-source.py").symlink_to(outside_source)
-
+    workspace, _, allowed_calls, rejected_calls = workspace_ingestion_scenario
     server = build_server(workspace=workspace)
     app = server.sse_app()
-    calls = [
-        ("create_context_graph", {"name": "Workspace", "folder": str(repo)}),
-        ("ingest_node", {"name": "Workspace", "source": str(note)}),
-        (
-            "ingest_file",
-            {"name": "Workspace", "source": str(source), "markdown": "# Source\n\nInside.\n"},
-        ),
-        (
-            "create_context_graph",
-            {"name": "Traversal", "folder": str(workspace / ".." / "outside")},
-        ),
-        ("create_context_graph", {"name": "SymlinkFolder", "folder": str(workspace / "escaped-folder")}),
-        ("ingest_node", {"name": "Workspace", "source": str(workspace / ".." / "outside" / "note.md")}),
-        ("ingest_node", {"name": "Workspace", "source": str(workspace / "escaped-note.md")}),
-        (
-            "ingest_file",
-            {
-                "name": "Workspace",
-                "source": str(workspace / ".." / "outside" / "source.py"),
-                "markdown": "# Source\n\nOutside.\n",
-            },
-        ),
-        (
-            "ingest_file",
-            {
-                "name": "Workspace",
-                "source": str(workspace / "escaped-source.py"),
-                "markdown": "# Source\n\nOutside.\n",
-            },
-        ),
-    ]
+    calls = [*allowed_calls, *rejected_calls]
 
     async def exercise() -> list[dict]:
         to_client_send, to_client_recv = anyio.create_memory_object_stream(100)
