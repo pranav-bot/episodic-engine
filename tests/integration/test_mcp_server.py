@@ -500,6 +500,7 @@ def test_parse_args_and_http_transport_dispatch(monkeypatch):
 
     http = parse_args(["--transport", "streamable-http", "--host", "0.0.0.0", "--port", "9100"])
     assert (http.transport, http.host, http.port) == ("streamable-http", "0.0.0.0", 9100)
+    assert parse_args(["--workspace", "/workspace"]).workspace == "/workspace"
 
     calls = []
 
@@ -509,10 +510,12 @@ def test_parse_args_and_http_transport_dispatch(monkeypatch):
 
     monkeypatch.setattr("episodic.mcp_server.build_server", lambda: FakeServer())
     main([])
+    main(["--allow-remote"])
     main(["--transport", "streamable-http", "--host", "127.0.0.1", "--port", "8123"])
     main(["--transport", "sse", "--port", "8124"])
 
     assert calls == [
+        {"transport": "stdio"},
         {"transport": "stdio"},
         {"transport": "streamable-http", "host": "127.0.0.1", "port": 8123},
         {"transport": "sse", "host": "127.0.0.1", "port": 8124},
@@ -522,6 +525,132 @@ def test_parse_args_and_http_transport_dispatch(monkeypatch):
 def test_streamable_http_app_mounts_mcp_route():
     routes = {route.path for route in build_server().streamable_http_app().routes}
     assert "/mcp" in routes
+
+
+def test_build_server_requires_an_existing_workspace_directory(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    file_path = tmp_path / "file.txt"
+    file_path.write_text("not a directory", encoding="utf-8")
+
+    assert build_server(workspace=workspace) is not None
+    with pytest.raises(ValueError, match="workspace directory does not exist"):
+        build_server(workspace=tmp_path / "missing")
+    with pytest.raises(ValueError, match="workspace must be an existing directory"):
+        build_server(workspace=file_path)
+
+
+@pytest.fixture
+def workspace_ingestion_scenario(tmp_path):
+    workspace = tmp_path / "workspace"
+    repo = workspace / "repo"
+    repo.mkdir(parents=True)
+    workspace_alias = tmp_path / "workspace-alias"
+    workspace_alias.symlink_to(workspace, target_is_directory=True)
+    note = repo / "note.md"
+    note.write_text("# Notes\n\nInside workspace.\n", encoding="utf-8")
+    source = repo / "source.py"
+    source.write_text("inside workspace\n", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside_note = outside / "note.md"
+    outside_note.write_text("# Outside\n\nPrivate.\n", encoding="utf-8")
+    outside_source = outside / "source.py"
+    outside_source.write_text("outside workspace\n", encoding="utf-8")
+    (workspace / "escaped-folder").symlink_to(outside, target_is_directory=True)
+    (workspace / "escaped-note.md").symlink_to(outside_note)
+    (workspace / "escaped-source.py").symlink_to(outside_source)
+
+    allowed_calls = [
+        ("create_context_graph", {"name": "Workspace", "folder": str(repo)}),
+        ("ingest_node", {"name": "Workspace", "source": str(note)}),
+        (
+            "ingest_file",
+            {"name": "Workspace", "source": str(source), "markdown": "# Source\n\nInside.\n"},
+        ),
+    ]
+    rejected_calls = [
+        (
+            "create_context_graph",
+            {"name": "Traversal", "folder": str(workspace / ".." / "outside")},
+        ),
+        ("create_context_graph", {"name": "SymlinkFolder", "folder": str(workspace / "escaped-folder")}),
+        ("ingest_node", {"name": "Workspace", "source": str(workspace / ".." / "outside" / "note.md")}),
+        ("ingest_node", {"name": "Workspace", "source": str(workspace / "escaped-note.md")}),
+        (
+            "ingest_file",
+            {
+                "name": "Workspace",
+                "source": str(workspace / ".." / "outside" / "source.py"),
+                "markdown": "# Source\n\nOutside.\n",
+            },
+        ),
+        (
+            "ingest_file",
+            {
+                "name": "Workspace",
+                "source": str(workspace / "escaped-source.py"),
+                "markdown": "# Source\n\nOutside.\n",
+            },
+        ),
+    ]
+    return workspace, workspace_alias, allowed_calls, rejected_calls
+
+
+def test_streamable_http_confines_folder_and_file_ingestion_to_workspace(
+    monkeypatch, tmp_path, workspace_ingestion_scenario
+):
+    from starlette.testclient import TestClient
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    _, workspace_alias, allowed_calls, rejected_calls = workspace_ingestion_scenario
+
+    server = build_server(workspace=workspace_alias)
+    with TestClient(server.streamable_http_app(), base_url="http://127.0.0.1:8000") as client:
+        headers = {"Accept": "application/json, text/event-stream"}
+        initialized = client.post(
+            "/mcp",
+            headers=headers,
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": {"name": "workspace-test", "version": "1.0"},
+                },
+            },
+        )
+        assert initialized.status_code == 200
+        headers["mcp-session-id"] = initialized.headers["mcp-session-id"]
+        client.post(
+            "/mcp",
+            headers=headers,
+            json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+        )
+
+        def call_tool(identifier: int, name: str, arguments: dict) -> dict:
+            response = client.post(
+                "/mcp",
+                headers=headers,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": identifier,
+                    "method": "tools/call",
+                    "params": {"name": name, "arguments": arguments},
+                },
+            )
+            assert response.status_code == 200
+            return _parse_sse_or_json(response)["result"]
+
+        for identifier, (tool_name, arguments) in enumerate(allowed_calls, start=2):
+            result = call_tool(identifier, tool_name, arguments)
+            assert not result.get("isError", False)
+        for identifier, (tool_name, arguments) in enumerate(rejected_calls, start=5):
+            result = call_tool(identifier, tool_name, arguments)
+            assert result["isError"] is True
+            assert "PATH_ESCAPE:" in result["content"][0]["text"]
 
 
 def test_concurrent_writes_to_same_graph_preserve_all_updates(monkeypatch, tmp_path):
@@ -599,12 +728,17 @@ def test_create_graph_tool_rejects_duplicate_name_cleanly(monkeypatch, tmp_path)
 
 def test_http_transport_rejects_non_loopback_without_allow_remote_or_token(monkeypatch):
     calls = []
+    build_calls = []
+    workspace = Path("workspace")
 
     class FakeServer:
         def run(self, **kwargs):
             calls.append(kwargs)
 
-    monkeypatch.setattr("episodic.mcp_server.build_server", lambda *a, **kw: FakeServer())
+    monkeypatch.setattr(
+        "episodic.mcp_server.build_server",
+        lambda *a, **kw: build_calls.append(kw) or FakeServer(),
+    )
 
     with pytest.raises(ValueError, match="non-loopback"):
         main(["--transport", "streamable-http", "--host", "0.0.0.0"])
@@ -612,17 +746,48 @@ def test_http_transport_rejects_non_loopback_without_allow_remote_or_token(monke
         main(["--transport", "sse", "--host", "192.168.1.20"])
     with pytest.raises(ValueError, match="bearer token"):
         main(["--transport", "streamable-http", "--host", "0.0.0.0", "--token", "   "])
+    with pytest.raises(ValueError, match="--workspace"):
+        main(["--transport", "streamable-http", "--host", "0.0.0.0", "--allow-remote"])
+    with pytest.raises(ValueError, match="--workspace"):
+        main(["--transport", "sse", "--host", "0.0.0.0", "--allow-remote"])
+    with pytest.raises(ValueError, match="--workspace"):
+        main(["--transport", "streamable-http", "--host", "0.0.0.0", "--token", "secret-token"])
+    with pytest.raises(ValueError, match="--workspace"):
+        main(["--transport", "sse", "--host", "0.0.0.0", "--token", "secret-token"])
 
     main(["--transport", "streamable-http", "--host", "localhost"])
     main(["--transport", "streamable-http", "--host", "::1"])
-    main(["--transport", "streamable-http", "--host", "0.0.0.0", "--allow-remote"])
-    main(["--transport", "sse", "--host", "0.0.0.0", "--token", "secret-token"])
+    main([
+        "--transport",
+        "streamable-http",
+        "--host",
+        "0.0.0.0",
+        "--allow-remote",
+        "--workspace",
+        str(workspace),
+    ])
+    main([
+        "--transport",
+        "sse",
+        "--host",
+        "0.0.0.0",
+        "--token",
+        "secret-token",
+        "--workspace",
+        str(workspace),
+    ])
 
     assert calls == [
         {"transport": "streamable-http", "host": "localhost", "port": 8000},
         {"transport": "streamable-http", "host": "::1", "port": 8000},
         {"transport": "streamable-http", "host": "0.0.0.0", "port": 8000},
         {"transport": "sse", "host": "0.0.0.0", "port": 8000},
+    ]
+    assert build_calls == [
+        {},
+        {},
+        {"workspace": "workspace"},
+        {"token": "secret-token", "workspace": "workspace"},
     ]
 
 
@@ -976,6 +1141,145 @@ def test_sse_authenticated_stream_enforces_create_graph_directory_restriction(mo
     assert not (tmp_path / "outside" / "graph.json").exists()
     assert not allowed["result"].get("isError", False)
     assert (tmp_path / "home" / ".episodic" / "graphs" / "sse-managed" / "graph.json").is_file()
+
+
+def test_sse_confines_folder_and_file_ingestion_to_workspace(
+    monkeypatch, tmp_path, workspace_ingestion_scenario
+):
+    import anyio
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    workspace, _, allowed_calls, rejected_calls = workspace_ingestion_scenario
+    server = build_server(workspace=workspace)
+    app = server.sse_app()
+    calls = [*allowed_calls, *rejected_calls]
+
+    async def exercise() -> list[dict]:
+        to_client_send, to_client_recv = anyio.create_memory_object_stream(100)
+        from_client_send, from_client_recv = anyio.create_memory_object_stream(100)
+
+        async def sse_send(message):
+            await to_client_send.send(message)
+
+        async def sse_recv():
+            return await from_client_recv.receive()
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": "/sse",
+            "raw_path": b"/sse",
+            "query_string": b"",
+            "headers": [(b"host", b"127.0.0.1:8000")],
+            "client": ("127.0.0.1", 12345),
+            "server": ("127.0.0.1", 8000),
+        }
+
+        async def post_message(path_and_query: str, body: dict) -> None:
+            path, _, query = path_and_query.partition("?")
+            payload = json.dumps(body).encode("utf-8")
+            sent = False
+
+            async def receive():
+                nonlocal sent
+                if not sent:
+                    sent = True
+                    return {"type": "http.request", "body": payload, "more_body": False}
+                return {"type": "http.disconnect"}
+
+            responses = []
+
+            async def send(message):
+                responses.append(message)
+
+            await app(
+                {
+                    "type": "http",
+                    "asgi": {"version": "3.0"},
+                    "http_version": "1.1",
+                    "method": "POST",
+                    "scheme": "http",
+                    "path": path,
+                    "raw_path": path.encode(),
+                    "query_string": query.encode(),
+                    "headers": [
+                        (b"host", b"127.0.0.1:8000"),
+                        (b"content-type", b"application/json"),
+                        (b"content-length", str(len(payload)).encode()),
+                    ],
+                    "client": ("127.0.0.1", 12345),
+                    "server": ("127.0.0.1", 8000),
+                },
+                receive,
+                send,
+            )
+            assert next(item["status"] for item in responses if item["type"] == "http.response.start") == 202
+
+        results: dict[int, dict] = {}
+        async with anyio.create_task_group() as task_group:
+            task_group.start_soon(app, scope, sse_recv, sse_send)
+            endpoint = None
+            while True:
+                message = await to_client_recv.receive()
+                if message["type"] == "http.response.start":
+                    assert message["status"] == 200
+                elif message["type"] == "http.response.body":
+                    text = message.get("body", b"").decode("utf-8")
+                    for line in text.splitlines():
+                        if not line.startswith("data: "):
+                            continue
+                        data = line[len("data: "):]
+                        if endpoint is None:
+                            endpoint = data
+                            await post_message(
+                                endpoint,
+                                {
+                                    "jsonrpc": "2.0",
+                                    "id": 1,
+                                    "method": "initialize",
+                                    "params": {
+                                        "protocolVersion": "2025-03-26",
+                                        "capabilities": {},
+                                        "clientInfo": {"name": "workspace-test", "version": "1.0"},
+                                    },
+                                },
+                            )
+                            continue
+
+                        response = json.loads(data)
+                        if response["id"] == 1:
+                            await post_message(
+                                endpoint,
+                                {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                            )
+                            call_index = 0
+                        else:
+                            results[response["id"]] = response["result"]
+                            call_index = len(results)
+
+                        if call_index < len(calls):
+                            tool_name, arguments = calls[call_index]
+                            await post_message(
+                                endpoint,
+                                {
+                                    "jsonrpc": "2.0",
+                                    "id": call_index + 2,
+                                    "method": "tools/call",
+                                    "params": {"name": tool_name, "arguments": arguments},
+                                },
+                            )
+                        else:
+                            await from_client_send.send({"type": "http.disconnect"})
+                            task_group.cancel_scope.cancel()
+                            return [results[index] for index in range(2, len(calls) + 2)]
+
+    results = anyio.run(exercise)
+    assert all(not result.get("isError", False) for result in results[:3])
+    assert all(result["isError"] is True for result in results[3:])
+    assert all("PATH_ESCAPE:" in result["content"][0]["text"] for result in results[3:])
 
 
 def _free_port() -> int:
