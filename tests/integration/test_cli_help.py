@@ -65,6 +65,72 @@ def test_delete_graph_can_be_cancelled(monkeypatch, tmp_path):
     assert graph_dir.exists()
 
 
+def test_delete_node_confirmation_and_no_cascade_flag(monkeypatch, tmp_path):
+    from episodic.model.document import load_graph
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    graph_dir = tmp_path / "project" / "knowledge"
+    source = tmp_path / "note.md"
+    source.write_text("# First\n\nBody.\n\n# Second\n\nMore.\n", encoding="utf-8")
+    runner = CliRunner()
+    runner.invoke(app, ["create-graph", "--name", "Knowledge", "--directory", str(graph_dir)])
+    runner.invoke(app, ["ingest-node", "--source", str(source), "--name", "Knowledge"])
+    graph_name, graph = load_graph(graph_dir / "graph.json")
+    document = next(node for node in graph.nodes.values() if node.type == "document")
+    chunks = [node for node in graph.nodes.values() if node.type == "chunk"]
+
+    cancelled = runner.invoke(
+        app,
+        ["delete-node", "--name", "Knowledge", "--node", document.id],
+        input="n\n",
+    )
+    assert cancelled.exit_code != 0
+    assert document.id in load_graph(graph_dir / "graph.json")[1].nodes
+
+    deleted = runner.invoke(
+        app,
+        ["delete-node", "--name", "Knowledge", "--node", document.id, "--no-cascade", "--yes"],
+    )
+
+    assert deleted.exit_code == 0
+    assert "nodes=1" in deleted.stdout
+    remaining = load_graph(graph_dir / "graph.json")[1]
+    assert document.id not in remaining.nodes
+    assert all(chunk.id in remaining.nodes for chunk in chunks)
+    assert source.is_file()
+
+
+def test_clean_graphs_dry_run_confirmation_and_yes(monkeypatch, tmp_path):
+    from episodic.graph import create_graph, managed_graph_directory, register_graph
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    registry = tmp_path / "home" / ".episodic" / "graphs.json"
+    external = create_graph(tmp_path / "project" / "graph", "External")
+    register_graph(external, registry)
+    stale = managed_graph_directory("stale", registry) / "graph.json"
+    register_graph(stale, registry)
+    orphan = managed_graph_directory("orphan", registry)
+    orphan.mkdir(parents=True)
+
+    preview = CliRunner().invoke(app, ["clean-graphs", "--dry-run"])
+    assert preview.exit_code == 0
+    assert "would remove: registry_entries=1 directories=1" in preview.stdout
+    assert stale.parent.exists() is False
+    assert orphan.is_dir()
+
+    cancelled = CliRunner().invoke(app, ["clean-graphs"], input="n\n")
+    assert cancelled.exit_code != 0
+    assert orphan.is_dir()
+    assert stale.resolve().as_posix() in registry.read_text(encoding="utf-8")
+
+    cleaned = CliRunner().invoke(app, ["clean-graphs", "--yes"])
+    assert cleaned.exit_code == 0
+    assert "removed: registry_entries=1 directories=1" in cleaned.stdout
+    assert not orphan.exists()
+    assert external.is_file()
+    assert json.loads(registry.read_text(encoding="utf-8")) == [str(external.resolve())]
+
+
 def test_create_graph_registers_graph_outside_default_directory(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     graph_dir = tmp_path / "project" / "knowledge"

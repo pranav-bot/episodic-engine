@@ -6,8 +6,8 @@
 
 ## Quick Verification & Entry Points
 
-- **Run full test suite:** `uv run pytest -q` (currently 77 tests across `tests/unit/` and `tests/integration/`).
-- **CLI entry point:** `uv run episodic --help` (`create-graph`, `graphs`, `delete-graph`, `ingest-node`, `link`, `neighbors`, `merge-graphs`).
+- **Run full test suite:** `uv run --extra dev pytest -q` (currently 103 tests across `tests/unit/` and `tests/integration/`).
+- **CLI entry point:** `uv run episodic --help` (`create-graph`, `graphs`, `delete-graph`, `delete-node`, `clean-graphs`, `ingest-node`, `link`, `neighbors`, `merge-graphs`).
 - **MCP server entry point:** `uv run episodic-mcp` (`--transport stdio|streamable-http|sse`, `--host`, `--port`, `--allow-remote`, `--token`, `--tool-profile creation|all`).
 
 ---
@@ -18,10 +18,10 @@
 |---|---|---|
 | **Hot Graph Contract** | `src/episodic/model/` | Frozen dataclasses (`HotNode`, `Edge`, `Provenance`, `MergeConflict`), locked `EDGE_TYPES` (`contains`, `imports`, `calls`, `references`, `describes`), SHA-256 `v1` fingerprints (`node_id`, `edge_id`), and `graph.json` serialization (`load_graph`, `save_graph`). |
 | **In-Memory Adjacency Engine** | `demo-graph/test-graph/adjacency.py` | `MemoryGraph` with bucketed `outgoing`/`incoming` maps (`neighbors` never scans all edges or reads `payloads`) and non-destructive `merge` (keeps destination label/type on conflict and records `MergeConflict` + `extra_provenance`). |
-| **Registry & Locking** | `src/episodic/graph.py` | Central `~/.episodic/graphs.json` registry, `managed_graph_directory`, atomic writes (`write_text_atomic` via `NamedTemporaryFile` + `os.replace`), and reentrant in-process + cross-process locking (`path_lock` via `RLock` + `fcntl.flock`). |
+| **Registry & Locking** | `src/episodic/graph.py` | Central `~/.episodic/graphs.json` registry, `managed_graph_directory`, safe `clean_graphs`/`delete_graph`/`delete_node`, atomic writes (`write_text_atomic` via `NamedTemporaryFile` + `os.replace`), and reentrant in-process + cross-process locking (`path_lock` via `RLock` + `fcntl.flock`). |
 | **Ingestion** | `src/episodic/ingest/` | `markdown_node.py` (`ingest_markdown_node`, `ingest_file_context` writing `<graph_dir>/context/*.md` and pruning stale chunks on re-ingest) and `folder.py` (`create_context_graph` initializing a directory/file skeleton with `contains` edges, without parsing file contents). |
 | **CLI** | `src/episodic/cli/main.py` | Typer CLI commands operating on registered graphs under `path_lock`. |
-| **MCP Server** | `src/episodic/mcp_server.py` | Exposes 11 tools (`create_context_graph`, `list_graphs`, `create_graph`, `ingest_node`, `ingest_file`, `list_nodes`, `link`, `neighbors`, `get_payload`, `merge_graphs`, `delete_graph`), `ToolError` wrapping, `StrictInt` bounds on `list_nodes`, and HTTP host/token/directory guards. |
+| **MCP Server** | `src/episodic/mcp_server.py` | Exposes 13 tools (`create_context_graph`, `list_graphs`, `create_graph`, `ingest_node`, `ingest_file`, `list_nodes`, `link`, `neighbors`, `get_payload`, `merge_graphs`, `delete_graph`, `delete_node`, `clean_graphs`); destructive tools are limited to the `all` profile. Also provides `ToolError` wrapping, `StrictInt` bounds on `list_nodes`, and HTTP host/token/directory guards. |
 
 ---
 

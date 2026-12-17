@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
+import episodic.graph as graph_store
 from episodic.mcp_server import build_server, create_context_graph_tool, main, parse_args
 
 
@@ -372,6 +373,8 @@ def test_server_exposes_all_episodic_tools_over_mcp(monkeypatch, tmp_path):
         "get_payload",
         "merge_graphs",
         "delete_graph",
+        "delete_node",
+        "clean_graphs",
     }
     assert "ingest_file" in (server.instructions or "")
 
@@ -419,6 +422,84 @@ def test_server_exposes_all_episodic_tools_over_mcp(monkeypatch, tmp_path):
     deleted = _call_tool(server, "delete_graph", {"name": "Docs"})
     assert deleted == {"deleted": "Docs"}
     assert [item["name"] for item in _call_tool(server, "list_graphs", {})["graphs"]] == ["Code"]
+
+
+def test_mcp_delete_node_and_clean_graphs_remove_owned_artifacts(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    server = build_server()
+    created = _call_tool(server, "create_graph", {"name": "Managed"})
+    graph_path = Path(created["path"])
+    source = tmp_path / "repository" / "module.ts"
+    source.parent.mkdir()
+    source.write_text("export const value = 1;\n", encoding="utf-8")
+    ingested = _call_tool(
+        server,
+        "ingest_file",
+        {"name": "Managed", "source": str(source), "markdown": "# Context\n\nBody.\n"},
+    )
+
+    deleted = _call_tool(server, "delete_node", {"name": "Managed", "node": ingested["document_id"]})
+
+    assert deleted["deleted"] == ingested["document_id"]
+    assert set(deleted["removed_nodes"]) == {ingested["document_id"], *ingested["chunk_ids"]}
+    assert deleted["removed_edges"] == len(ingested["chunk_ids"]) + 1
+    assert deleted["removed_context_files"] == [ingested["context_path"]]
+    assert not Path(ingested["context_path"]).exists()
+    assert source.is_file()
+    assert ingested["document_id"] not in {
+        node["id"] for node in _call_tool(server, "list_nodes", {"name": "Managed"})["nodes"]
+    }
+
+    registry = Path(graph_store.registry_path())
+    stale = graph_store.managed_graph_directory("stale", registry) / "graph.json"
+    stale.parent.mkdir(parents=True)
+    stale.write_text("{}\n", encoding="utf-8")
+    graph_store.register_graph(stale, registry)
+    stale.unlink()
+    orphan = graph_store.managed_graph_directory("orphan", registry)
+    orphan.mkdir()
+    (orphan / "context").mkdir()
+    before = registry.read_text(encoding="utf-8")
+
+    preview = _call_tool(server, "clean_graphs", {"dry_run": True})
+
+    assert preview == {
+        "dry_run": True,
+        "removed_registry_entries": [str(stale.resolve())],
+        "removed_directories": sorted([str(stale.parent.resolve()), str(orphan.resolve())]),
+    }
+    assert registry.read_text(encoding="utf-8") == before
+    cleaned = _call_tool(server, "clean_graphs", {})
+    assert cleaned == {**preview, "dry_run": False}
+    assert not orphan.exists()
+    assert [str(stale.resolve())] not in json.loads(registry.read_text(encoding="utf-8"))
+    assert graph_path.is_file()
+    extra_source = tmp_path / "repository" / "extra.ts"
+    extra_source.write_text("export const extra = true;\n", encoding="utf-8")
+    retained = _call_tool(
+        server,
+        "ingest_file",
+        {"name": "Managed", "source": str(extra_source), "markdown": "# Retained\n\nBody.\n"},
+    )
+    assert Path(retained["context_path"]).is_file()
+    _call_tool(server, "delete_graph", {"name": "Managed"})
+    assert not graph_path.parent.exists()
+    assert extra_source.is_file()
+
+
+def test_mcp_delete_node_reports_not_found_without_changing_graph(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    server = build_server()
+    created = _call_tool(server, "create_graph", {"name": "Existing"})
+    graph_path = Path(created["path"])
+    original = graph_path.read_text(encoding="utf-8")
+
+    with pytest.raises(ToolError, match="NOT_FOUND"):
+        asyncio.run(server.call_tool("delete_node", {"name": "Missing", "node": "absent"}))
+    with pytest.raises(ToolError, match="NOT_FOUND"):
+        asyncio.run(server.call_tool("delete_node", {"name": "Existing", "node": "absent"}))
+
+    assert graph_path.read_text(encoding="utf-8") == original
 
 
 def test_harness_ingests_arbitrary_file_with_context_md_and_links(monkeypatch, tmp_path):
@@ -1391,6 +1472,13 @@ def test_mcp_schemas_advertise_typed_enums_and_structured_outputs():
     server = build_server()
     tools = {tool.name: tool for tool in asyncio.run(server.list_tools())}
 
+    assert list(tools["delete_node"].input_schema["properties"]) == ["name", "node", "cascade"]
+    assert "deleted" in tools["delete_node"].output_schema["properties"]
+    assert "removed_registry_entries" in tools["clean_graphs"].output_schema["properties"]
+    assert tools["delete_node"].annotations.destructive_hint is True
+    assert tools["clean_graphs"].annotations.destructive_hint is True
+    assert tools["delete_node"].input_schema["properties"]["cascade"]["description"]
+    assert tools["clean_graphs"].input_schema["properties"]["dry_run"]["description"]
     assert list(tools["create_context_graph"].input_schema["properties"]) == ["name", "folder", "on_exists"]
     assert list(tools["ingest_node"].input_schema["properties"]) == ["name", "source", "edge_type"]
     assert list(tools["ingest_file"].input_schema["properties"]) == ["name", "source", "markdown", "links"]
@@ -1592,6 +1680,7 @@ def test_creation_tool_profile_exposes_only_creation_and_inspection_tools(monkey
         "neighbors",
         "link",
     }
+    assert not {"delete_node", "clean_graphs", "delete_graph"} & names
 
     parsed = parse_args(["--tool-profile", "creation"])
     assert parsed.tool_profile == "creation"

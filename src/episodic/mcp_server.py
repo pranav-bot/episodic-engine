@@ -150,6 +150,19 @@ class DeleteGraphResult(TypedDict):
     deleted: str
 
 
+class CleanGraphsResult(TypedDict):
+    dry_run: bool
+    removed_registry_entries: list[str]
+    removed_directories: list[str]
+
+
+class DeleteNodeResult(TypedDict):
+    deleted: str
+    removed_nodes: list[str]
+    removed_edges: int
+    removed_context_files: list[str]
+
+
 class _PathEscapeError(ValueError):
     pass
 
@@ -360,6 +373,22 @@ def delete_graph_tool(name: str) -> DeleteGraphResult:
     return {"deleted": name}
 
 
+def clean_graphs_tool(
+    dry_run: bool = Field(False, description="Preview cleanup candidates without changing files."),
+) -> CleanGraphsResult:
+    """Prune stale graph registrations and unregistered managed graph folders."""
+    return graph_store.clean_graphs(dry_run=dry_run)  # type: ignore[return-value]
+
+
+def delete_node_tool(
+    name: str = Field(..., description="Registered graph name."),
+    node: str = Field(..., description="ID of the node to delete."),
+    cascade: bool = Field(True, description="Also remove unreferenced child chunk nodes."),
+) -> DeleteNodeResult:
+    """Delete a node, its edges and payload, and eligible owned context files."""
+    return graph_store.delete_node(name, node, cascade=cascade)  # type: ignore[return-value]
+
+
 def _error_code(exc: Exception) -> str:
     if isinstance(exc, (graph_store.GraphNotFoundError, FileNotFoundError, KeyError)):
         return "NOT_FOUND"
@@ -396,6 +425,7 @@ def _mcp_tool(fn: Callable[..., Any]) -> Callable[..., Any]:
                 neighbors_tool,
                 get_payload_tool,
                 ingest_file_tool,
+                delete_node_tool,
             ):
                 hint = " Try list_nodes to find valid node IDs."
             elif (
@@ -521,6 +551,8 @@ def build_server(
         server.tool(name="get_payload", annotations=read_only)(_mcp_tool(get_payload_tool))
         server.tool(name="merge_graphs")(_mcp_tool(merge_graphs_tool))
         server.tool(name="delete_graph", annotations=destructive)(_mcp_tool(delete_graph_tool))
+        server.tool(name="delete_node", annotations=destructive)(_mcp_tool(delete_node_tool))
+        server.tool(name="clean_graphs", annotations=destructive)(_mcp_tool(clean_graphs_tool))
     return server
 
 

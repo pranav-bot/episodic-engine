@@ -9,8 +9,10 @@ import typer
 
 from episodic.graph import (
     GRAPH_STRUCTURE,
+    clean_graphs,
     create_graph,
     delete_graph,
+    delete_node,
     ensure_graph_name_available,
     list_registered_graphs,
     path_lock,
@@ -119,6 +121,59 @@ def delete_graph_cmd(
         raise typer.Exit(code=1) from exc
 
     typer.echo(f"deleted: {name}")
+
+
+@app.command("clean-graphs")
+def clean_graphs_cmd(
+    dry_run: bool = typer.Option(False, "--dry-run", help="Preview cleanup candidates without mutation"),
+    yes: bool = typer.Option(False, "--yes", help="Skip confirmation"),
+) -> None:
+    """Prune missing graph registrations and unregistered managed graph folders."""
+    if not dry_run and not yes:
+        typer.confirm("Clean stale registry entries and unregistered managed graph folders?", abort=True)
+    try:
+        result = clean_graphs(dry_run=dry_run)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        typer.secho(str(exc), fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    action = "would remove" if dry_run else "removed"
+    typer.echo(
+        f"{action}: registry_entries={len(result['removed_registry_entries'])} "
+        f"directories={len(result['removed_directories'])}"
+    )
+    for path in result["removed_registry_entries"]:
+        typer.echo(f"registry: {path}")
+    for path in result["removed_directories"]:
+        typer.echo(f"directory: {path}")
+    if dry_run:
+        typer.echo("dry run: no changes made")
+
+
+@app.command("delete-node")
+def delete_node_cmd(
+    name: str = typer.Option(..., "--name", help="Registered graph name"),
+    node: str = typer.Option(..., "--node", help="ID of the node to delete"),
+    cascade: bool = typer.Option(
+        True,
+        "--cascade/--no-cascade",
+        help="Also remove unreferenced child chunk nodes",
+    ),
+    yes: bool = typer.Option(False, "--yes", help="Skip confirmation"),
+) -> None:
+    """Delete a node and its edges, payload, and eligible owned context files."""
+    if not yes:
+        typer.confirm(f"Delete node {node} from graph {name}?", abort=True)
+    try:
+        result = delete_node(name, node, cascade=cascade)
+    except (FileNotFoundError, KeyError, OSError, ValueError, json.JSONDecodeError) as exc:
+        typer.secho(str(exc), fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    typer.echo(
+        f"deleted: {result['deleted']} nodes={len(result['removed_nodes'])} "
+        f"edges={result['removed_edges']} context_files={len(result['removed_context_files'])}"
+    )
 
 
 @app.command("ingest-node")
