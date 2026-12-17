@@ -3,6 +3,8 @@
 Auto-updated on pushes to `master`.
 
 <!-- entries -->
+- 2026-12-17 `38d90d2` Merge pull request #41 from pranav-bot/integration/issue-31-directory-id-helper
+- 2026-12-17 `fd8870f` refactor: deduplicate folder directory ID helper
 - 2026-12-17 `f9f1375` Merge pull request #40 from pranav-bot/integration/issue-11-no-resurrect-md-stub
 - 2026-12-17 `f867741` refactor: rename replaced_file_stubs and assert non-chunk node uniqueness
 - 2026-12-17 `8565977` fix: skip markdown file stubs owned by document nodes on refresh
