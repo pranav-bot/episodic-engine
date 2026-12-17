@@ -3,6 +3,9 @@
 Auto-updated on pushes to `master`.
 
 <!-- entries -->
+- 2026-12-17 `d3ddd59` Merge pull request #42 from pranav-bot/integration/issue-26-entrypoint-cold-context
+- 2026-12-17 `f3136b2` fix: centralize MCP entrypoint guidance
+- 2026-12-17 `cc7fc8d` fix: ignore fenced Markdown headings and improve MCP context guidance
 - 2026-12-17 `38d90d2` Merge pull request #41 from pranav-bot/integration/issue-31-directory-id-helper
 - 2026-12-17 `fd8870f` refactor: deduplicate folder directory ID helper
 - 2026-12-17 `f9f1375` Merge pull request #40 from pranav-bot/integration/issue-11-no-resurrect-md-stub
