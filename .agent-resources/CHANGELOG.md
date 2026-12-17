@@ -3,6 +3,9 @@
 Auto-updated on pushes to `master`.
 
 <!-- entries -->
+- 2026-12-17 `a6b5c11` Merge pull request #35 from pranav-bot/integration/issue-18-http-workspace
+- 2026-12-17 `2405956` fix: require workspace for all remote HTTP binds
+- 2026-12-17 `fb5b0fb` feat: restrict HTTP ingestion to configured workspace
 - 2026-12-17 `79611b2` Merge pull request #27 from pranav-bot/integration/issue-14-reject-separators
 - 2026-12-17 `b44d214` fix: reject path separators in managed graph names
 - 2026-12-17 `7c81d5e` Merge pull request #28 from pranav-bot/integration/issue-13-skip-external-symlinks
