@@ -177,8 +177,6 @@ episodic-engine/
     └── plans-and-prds/              # Implementation plans, PRDs, and preserved teamwork artifacts
 ```
 
-> **Note:** `src/episodic/models/`, `src/episodic/drivers/`, `temp-graph/graph.json`, and `scripts/setup.sh` are legacy artifacts from an earlier prototype layout (`init` / `save` / `"links"` schema). Active development uses `src/episodic/model/` and the `episodic` / `episodic-mcp` entry points above.
-
 ---
 
 ## Roadmap & Next Steps
