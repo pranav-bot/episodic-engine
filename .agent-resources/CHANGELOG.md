@@ -3,6 +3,11 @@
 Auto-updated on pushes to `master`.
 
 <!-- entries -->
+- 2026-12-17 `c9a3760` Merge pull request #21 from pranav-bot/integration/issue-17-graph-cleanup
+- 2026-12-17 `d00ba2c` refactor: remove redundant incident edge wrapper
+- 2026-12-17 `4105b3a` refactor: share deterministic incident edge traversal
+- 2026-12-17 `7c4a63b` fix: preserve listing behavior for registry directories
+- 2026-12-17 `350dbf0` refactor: consolidate graph cleanup
 - 2026-12-17 `f98cb96` Merge pull request #20 from pranav-bot/integration/skip-cold-payloads
 - 2026-12-17 `90d6750` docs: record cold-payload benchmark
 - 2026-12-17 `bafaf53` test: assert read-only graph results with payloads
