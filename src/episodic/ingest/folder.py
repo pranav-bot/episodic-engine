@@ -137,7 +137,7 @@ def _refresh_folder_graph(existing: Any, fresh: Any, folder: Path) -> None:
         node_path = Path(existing.nodes[nid].provenance_ref.source_path)
         parent = node_path.parent
         while parent.is_relative_to(folder):
-            ancestor_id = _directory_id(parent)
+            ancestor_id = _resolved_directory_id(parent.resolve())
             if ancestor_id in stale_nodes:
                 protected.add(ancestor_id)
             if parent == folder:
@@ -210,10 +210,6 @@ def _directory_node(path: Path) -> HotNode:
         path.name,
         Provenance(resolved, None),
     )
-
-
-def _directory_id(path: Path) -> str:
-    return node_id("directory", str(path.resolve()), path.name)
 
 
 def _resolved_directory_id(path: Path) -> str:
