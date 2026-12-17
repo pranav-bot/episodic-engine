@@ -1496,6 +1496,21 @@ def test_mcp_tool_errors_include_compact_recovery_hints(monkeypatch, tmp_path):
         for hint in ("list_graphs", "create_graph", "create_context_graph")
     )
 
+    invalid_edge_type_file = repo / "unknown-edge.md"
+    invalid_edge_type_file.write_text(
+        "# Relationship {depends_on}\nUnrecognized relation.\n",
+        encoding="utf-8",
+    )
+    invalid_edge_type = tool_error(
+        "ingest_node",
+        {"name": "App", "source": str(invalid_edge_type_file)},
+    )
+    assert ": VALIDATION_ERROR: unknown edge type: depends_on" in invalid_edge_type
+    assert all(
+        edge_type in invalid_edge_type
+        for edge_type in ("contains", "imports", "calls", "references", "describes")
+    )
+
     invalid_mode = tool_error(
         "create_context_graph",
         {"name": "Other", "folder": str(repo), "on_exists": "invalid"},
