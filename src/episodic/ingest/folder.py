@@ -115,10 +115,6 @@ def _is_skeleton_edge(graph: Any, edge: Edge, folder: Path) -> bool:
     return Path(target.provenance_ref.source_path).parent == Path(source.provenance_ref.source_path)
 
 
-def _incident_edges(graph: Any, nid: str) -> list[Edge]:
-    return list(graph._incident_edges(nid))
-
-
 def _refresh_folder_graph(existing: Any, fresh: Any, folder: Path) -> None:
     folder_nodes = {
         nid for nid, node in existing.nodes.items() if _is_folder_node(node, folder)
@@ -132,7 +128,7 @@ def _refresh_folder_graph(existing: Any, fresh: Any, folder: Path) -> None:
         for nid in stale_nodes
         if any(
             not _is_skeleton_edge(existing, edge, folder)
-            for edge in _incident_edges(existing, nid)
+            for edge in existing._incident_edges(nid)
         )
     }
 
