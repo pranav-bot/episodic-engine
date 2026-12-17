@@ -258,6 +258,8 @@ def list_registered_graphs(
     """Read registered graphs and return names, node counts, and update times."""
     registry = path or registry_path()
     with path_lock(registry):
+        if not registry.is_file():
+            return []
         data = _read_registry_entries(registry)
 
         graphs: list[tuple[str, Path, int | None, str | None]] = []

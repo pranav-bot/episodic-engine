@@ -40,6 +40,13 @@ def test_registered_graphs_are_read_from_central_registry(tmp_path):
     assert listed[0][3]
 
 
+def test_list_registered_graphs_returns_empty_when_registry_is_directory(tmp_path):
+    registry = tmp_path / "registry"
+    registry.mkdir()
+
+    assert list_registered_graphs(registry) == []
+
+
 def test_delete_graph_removes_folder_and_registry_entry(tmp_path):
     graph = create_graph(tmp_path / "knowledge", "Knowledge")
     registry = tmp_path / "home" / ".episodic" / "graphs.json"
