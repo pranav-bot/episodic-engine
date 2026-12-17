@@ -3,6 +3,8 @@
 Auto-updated on pushes to `master`.
 
 <!-- entries -->
+- 2026-12-17 `79611b2` Merge pull request #27 from pranav-bot/integration/issue-14-reject-separators
+- 2026-12-17 `b44d214` fix: reject path separators in managed graph names
 - 2026-12-17 `7c81d5e` Merge pull request #28 from pranav-bot/integration/issue-13-skip-external-symlinks
 - 2026-12-17 `101a71e` fix: reuse validated paths for folder graph nodes
 - 2026-12-17 `7d9aeeb` fix: skip external symlinks during folder graph creation
