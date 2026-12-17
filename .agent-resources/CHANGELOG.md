@@ -3,6 +3,8 @@
 Auto-updated on pushes to `master`.
 
 <!-- entries -->
+- 2026-12-17 `aa4562a` Merge pull request #38 from pranav-bot/integration/issue-36-graph-cleanup
+- 2026-12-17 `2754d31` feat: add safe graph and node cleanup
 - 2026-12-17 `6f01751` Merge pull request #37 from pranav-bot/integration/issue-25-error-recovery-hints
 - 2026-12-17 `c7c8507` test: stabilize path escape error assertion
 - 2026-12-17 `e5cda4b` fix: hint on unknown MCP edge types
