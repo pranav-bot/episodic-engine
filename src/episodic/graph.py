@@ -403,6 +403,8 @@ def list_registered_graphs(
                 continue
             try:
                 content = json.loads(graph.read_text(encoding="utf-8"))
+                if not isinstance(content, dict):
+                    raise ValueError
                 name = content.get("name", graph.parent.name)
                 nodes = content["nodes"]
                 if not isinstance(name, str) or not name.strip():
