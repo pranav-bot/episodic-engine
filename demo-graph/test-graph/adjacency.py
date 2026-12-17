@@ -56,6 +56,22 @@ class MemoryGraph:
                 self.incoming[edge.target].pop(edge.type, None)
         return edge
 
+    def remove_node(self, node_id: str) -> None:
+        """Remove a node, its incident edges, adjacency entries, and payload."""
+        incident_edge_ids = {
+            edge_id
+            for table in (self.incoming, self.outgoing)
+            for edge_ids in table.get(node_id, {}).values()
+            for edge_id in edge_ids.values()
+        }
+        for edge_id in incident_edge_ids:
+            self.remove_edge(edge_id)
+
+        self.nodes.pop(node_id, None)
+        self.incoming.pop(node_id, None)
+        self.outgoing.pop(node_id, None)
+        self.payloads.pop(node_id, None)
+
     def neighbors(
         self,
         node_id: str,
