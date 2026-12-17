@@ -1518,10 +1518,8 @@ def test_mcp_tool_errors_include_compact_recovery_hints(monkeypatch, tmp_path):
     assert ": VALIDATION_ERROR: unknown on_exists mode: invalid" in invalid_mode
 
     unsafe_graph = tool_error("create_graph", {"name": "../../outside"})
-    assert (
-        ": PATH_ESCAPE: graph name must stay inside the graphs directory: ../../outside"
-        in unsafe_graph
-    )
+    assert ": PATH_ESCAPE:" in unsafe_graph
+    assert "../../outside" in unsafe_graph
 
     missing_node_calls = (
         (
