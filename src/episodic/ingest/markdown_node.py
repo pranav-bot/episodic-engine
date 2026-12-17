@@ -67,12 +67,24 @@ def add_markdown_file(
     graph.put_payload(document.id, text.encode("utf-8"))
 
     current_chunks: set[str] = set()
+    resolved_sections = [
+        (*_link_type(heading, edge_type), body) for heading, body in sections
+    ]
+    reserved_locators = {title for title, _kind, _body in resolved_sections}
+    used_locators: set[str] = set()
     heading_occurrences: dict[str, int] = {}
-    for heading, body in sections:
-        title, kind = _link_type(heading, edge_type)
+    for title, kind, body in resolved_sections:
         occurrence = heading_occurrences.get(title, 0) + 1
         heading_occurrences[title] = occurrence
-        locator = title if occurrence == 1 else f"{title}#{occurrence}"
+        if occurrence == 1:
+            locator = title
+        else:
+            suffix = occurrence
+            locator = f"{title}#{suffix}"
+            while locator in reserved_locators or locator in used_locators:
+                suffix += 1
+                locator = f"{title}#{suffix}"
+        used_locators.add(locator)
         chunk = HotNode(
             node_id("chunk", source_path, locator),
             "chunk",

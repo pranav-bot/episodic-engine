@@ -340,6 +340,52 @@ def test_ingest_file_keeps_duplicate_heading_bodies_separate(monkeypatch, tmp_pa
     ) == ["First.", "Second.", "Second."]
 
 
+def test_ingest_file_avoids_collision_with_literal_heading_suffix(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    source = tmp_path / "source.py"
+    source.write_text("pass\n", encoding="utf-8")
+    server = build_server()
+    _call_tool(server, "create_graph", {"name": "Repo"})
+
+    context = _call_tool(
+        server,
+        "ingest_file",
+        {
+            "name": "Repo",
+            "source": str(source),
+            "markdown": (
+                "# Context\n\n"
+                "## Examples\n\nFirst occurrence.\n\n"
+                "## Examples#2\n\nLiteral suffix heading.\n\n"
+                "## Examples\n\nSecond occurrence.\n"
+            ),
+        },
+    )
+    chunks = _call_tool(
+        server,
+        "neighbors",
+        {"name": "Repo", "node": context["document_id"], "edge_type": "contains"},
+    )["neighbors"]
+    examples = [chunk for chunk in chunks if chunk["label"] in {"Examples", "Examples#2"}]
+
+    expected_ids = {
+        node_id("chunk", context["context_path"], "Examples"),
+        node_id("chunk", context["context_path"], "Examples#2"),
+        node_id("chunk", context["context_path"], "Examples#3"),
+    }
+    assert {chunk["id"] for chunk in examples} == expected_ids
+    assert {
+        chunk["id"]: _call_tool(server, "get_payload", {"name": "Repo", "node": chunk["id"]})[
+            "payload"
+        ]["text"]
+        for chunk in examples
+    } == {
+        node_id("chunk", context["context_path"], "Examples"): "First occurrence.",
+        node_id("chunk", context["context_path"], "Examples#2"): "Literal suffix heading.",
+        node_id("chunk", context["context_path"], "Examples#3"): "Second occurrence.",
+    }
+
+
 def test_refresh_preserves_enrichment_and_manual_links_while_syncing_skeleton(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     repo = tmp_path / "repo"
