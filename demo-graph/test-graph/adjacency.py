@@ -66,7 +66,7 @@ class MemoryGraph:
         return tuple(self.edges[edge_id] for edge_id in sorted(edge_ids))
 
     def remove_node(self, node_id: str) -> None:
-        """Remove a node, its incident edges, adjacency entries, and payload."""
+        """Remove a node, its incident edges, adjacency entries, payload, and extra provenance."""
         for edge in self._incident_edges(node_id):
             self.remove_edge(edge.id)
 
