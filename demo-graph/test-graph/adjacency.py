@@ -74,6 +74,7 @@ class MemoryGraph:
         self.incoming.pop(node_id, None)
         self.outgoing.pop(node_id, None)
         self.payloads.pop(node_id, None)
+        self.extra_provenance.pop(node_id, None)
 
     def neighbors(
         self,

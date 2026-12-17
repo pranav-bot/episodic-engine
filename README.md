@@ -56,7 +56,9 @@ Inspect all commands with `uv run episodic --help`.
 | `episodic link --name N --source A --target B --type T` | Add a typed edge (`contains`, `imports`, `calls`, `references`, `describes`) |
 | `episodic neighbors --name N --node ID [--edge-type T] [--direction out\|in]` | Print one-hop neighbor IDs and labels without reading payloads |
 | `episodic merge-graphs --into A --from B` | Merge graph `B` into `A` non-destructively and report any conflicts |
-| `episodic delete-graph --name N` | Confirm and unregister a graph (removes its folder only if `graph.json` was the sole file) |
+| `episodic delete-node --name N --node ID [--no-cascade] [--yes]` | Confirm and delete a node, its edges/payload, and optionally unreferenced child chunks |
+| `episodic clean-graphs [--dry-run] [--yes]` | Preview or confirm pruning stale registry entries and unregistered folders under `~/.episodic/graphs/` |
+| `episodic delete-graph --name N` | Confirm and unregister a graph (managed folders also remove their owned `context/` directory) |
 
 ### Example CLI Workflow
 
@@ -121,7 +123,9 @@ uv run episodic-mcp --tool-profile creation
 
 > Over HTTP transports, `create_graph` directory writes are confined to `~/.episodic/graphs/`. When `--workspace` is set, `create_context_graph`, `ingest_node`, and `ingest_file` reject paths resolving outside that directory. Loopback HTTP may omit `--workspace` unless `--allow-remote` is selected; every non-loopback bind requires it, including token-authenticated binds. Unauthenticated non-loopback binds also require `--allow-remote`.
 
-### Exposed MCP Tools (11)
+The `--tool-profile creation` profile excludes destructive tools. Destructive CLI commands prompt for confirmation; use `--yes` for automation (except `delete-graph`, which retains its existing prompt).
+
+### Exposed MCP Tools (13)
 
 | Tool | Read-Only / Destructive | Description |
 |---|---|---|
@@ -136,6 +140,8 @@ uv run episodic-mcp --tool-profile creation
 | `get_payload(name, node)` | Read-only | Return node provenance and stored cold payload (UTF-8 text, base64, or `null` if stored on disk) |
 | `merge_graphs(into, source)` | Write | Merge `source` into `into`, preserving conflicts |
 | `delete_graph(name)` | Destructive | Delete and unregister a named graph |
+| `delete_node(name, node, cascade=True)` | Destructive | Delete a node and its edges/payload; cascade to unreferenced child chunks and remove owned context Markdown |
+| `clean_graphs(dry_run=False)` | Destructive | Prune stale registry entries and unregistered direct-child folders under the managed graph root |
 
 ### How Arbitrary-File Ingestion Works
 
