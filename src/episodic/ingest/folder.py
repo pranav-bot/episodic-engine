@@ -115,15 +115,6 @@ def _is_skeleton_edge(graph: Any, edge: Edge, folder: Path) -> bool:
     return Path(target.provenance_ref.source_path).parent == Path(source.provenance_ref.source_path)
 
 
-def _incident_edges(graph: Any, nid: str) -> list[Edge]:
-    return [
-        graph.edges[eid]
-        for table in (graph.incoming, graph.outgoing)
-        for by_type in table.get(nid, {}).values()
-        for eid in by_type.values()
-    ]
-
-
 def _refresh_folder_graph(existing: Any, fresh: Any, folder: Path) -> None:
     folder_nodes = {
         nid for nid, node in existing.nodes.items() if _is_folder_node(node, folder)
@@ -137,7 +128,7 @@ def _refresh_folder_graph(existing: Any, fresh: Any, folder: Path) -> None:
         for nid in stale_nodes
         if any(
             not _is_skeleton_edge(existing, edge, folder)
-            for edge in _incident_edges(existing, nid)
+            for edge in existing._incident_edges(nid)
         )
     }
 
@@ -154,14 +145,8 @@ def _refresh_folder_graph(existing: Any, fresh: Any, folder: Path) -> None:
             parent = parent.parent
 
     removable = stale_nodes - protected
-    for edge in list(existing.edges.values()):
-        if edge.source in removable or edge.target in removable:
-            existing.remove_edge(edge.id)
     for nid in removable:
-        existing.nodes.pop(nid, None)
-        existing.incoming.pop(nid, None)
-        existing.outgoing.pop(nid, None)
-        existing.payloads.pop(nid, None)
+        existing.remove_node(nid)
 
     for node in fresh.nodes.values():
         if node.id not in existing.nodes:

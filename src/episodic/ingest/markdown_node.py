@@ -34,7 +34,6 @@ def add_markdown_file(
     markdown_path: Path,
     *,
     edge_type: str = "contains",
-    clear_outgoing: bool = False,
 ) -> str:
     """Add one Markdown file to an in-memory graph, pruning obsolete chunks on re-ingest."""
     if edge_type not in EDGE_TYPES:
@@ -56,10 +55,7 @@ def add_markdown_file(
         else []
     )
     if document.id in graph.nodes:
-        if clear_outgoing:
-            _remove_outgoing_edges(graph, document.id)
-        else:
-            _remove_outgoing_edges(graph, document.id, targets=set(prior_chunks))
+        _remove_outgoing_edges(graph, document.id, targets=set(prior_chunks))
 
     existing = graph.nodes.get(document.id)
     if existing is None:
@@ -186,10 +182,7 @@ def _prune_orphan_chunks(graph: Any, prior_chunks: list[str], current_chunks: se
     for chunk_id in prior_chunks:
         if chunk_id in current_chunks or _has_edges(graph, chunk_id):
             continue
-        graph.nodes.pop(chunk_id, None)
-        graph.incoming.pop(chunk_id, None)
-        graph.outgoing.pop(chunk_id, None)
-        graph.payloads.pop(chunk_id, None)
+        graph.remove_node(chunk_id)
 
 
 def _remove_outgoing_edges(graph: Any, source_id: str, *, targets: set[str] | None = None) -> None:
@@ -226,17 +219,12 @@ def _attach_to_folder(graph: Any, markdown_path: Path, document_id: str) -> None
         ]
         enriched = any(node.type in {"document", "chunk"} for node in related_nodes)
         if not enriched and stub_id != document_id:
-            for edge in list(graph.edges.values()):
-                if edge.source != stub_id and edge.target != stub_id:
-                    continue
+            for edge in graph._incident_edges(stub_id):
                 graph.remove_edge(edge.id)
                 source = document_id if edge.source == stub_id else edge.source
                 target = document_id if edge.target == stub_id else edge.target
                 graph.add_edge(Edge(edge_id(source, target, edge.type), edge.type, source, target))
-            graph.nodes.pop(stub_id, None)
-            graph.incoming.pop(stub_id, None)
-            graph.outgoing.pop(stub_id, None)
-            graph.payloads.pop(stub_id, None)
+            graph.remove_node(stub_id)
 
     graph.add_edge(Edge(edge_id(parent_id, document_id, "contains"), "contains", parent_id, document_id))
 
