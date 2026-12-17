@@ -3,6 +3,8 @@
 Auto-updated on pushes to `master`.
 
 <!-- entries -->
+- 2026-12-17 `00fbf3c` Merge pull request #45 from pranav-bot/integration/issue-30-clear-extra-provenance
+- 2026-12-17 `0019990` test: verify MemoryGraph.remove_node clears extra_provenance
 - 2026-12-17 `d4acf6e` Merge pull request #44 from pranav-bot/integration/issue-34-non-object-json
 - 2026-12-17 `0c395ba` fix: keep graph listing resilient to non-object JSON
 - 2026-12-17 `6db22a7` Merge pull request #43 from pranav-bot/integration/issue-12-duplicate-headings
