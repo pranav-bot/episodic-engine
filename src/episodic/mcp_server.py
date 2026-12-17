@@ -33,6 +33,21 @@ _HTTP_TRANSPORT: contextvars.ContextVar[bool] = contextvars.ContextVar("_HTTP_TR
 _HTTP_WORKSPACE: contextvars.ContextVar[Path | None] = contextvars.ContextVar("_HTTP_WORKSPACE", default=None)
 _MAX_LIST_NODES_LIMIT = 2000
 
+_ENTRYPOINT_GUIDANCE = (
+    "detailed, self-contained, heading-structured entrypoint context covering purpose, "
+    "concepts/entities/APIs, structure/relationships, constraints/decisions, edge cases/caveats, "
+    "and source references."
+)
+_ANY_DOMAIN_ENTRYPOINT_GUIDANCE = (
+    "For any domain (code, documents, notes, specs, assets, research), author "
+    + _ENTRYPOINT_GUIDANCE
+)
+_TYPED_LINKS_GUIDANCE = "Use verified typed links as appropriate."
+_HOT_COLD_GUIDANCE = (
+    "list_nodes and neighbors return summaries only (hot-only); use get_payload to load "
+    "document or section text."
+)
+
 EdgeType = Literal["contains", "imports", "calls", "references", "describes"]
 Direction = Literal["out", "in"]
 ToolProfile = Literal["creation", "all"]
@@ -185,12 +200,6 @@ def create_context_graph_tool(
     folder: str,
     on_exists: OnExistsInput = "error",
 ) -> CreateContextGraphResult:
-    """Initialize or refresh a folder's directory and file skeleton.
-
-    This does not parse source code or read file bytes into cold payloads. Use
-    list_nodes and neighbors to explore the skeleton, then ingest_file,
-    ingest_node, and link to add verified context. Returns a compact summary.
-    """
     return create_context_graph(_http_workspace_path(folder), name, on_exists=on_exists)  # type: ignore[return-value]
 
 
@@ -209,7 +218,6 @@ def list_graphs_tool() -> ListGraphsResult:
 
 
 def create_graph_tool(name: str, directory: str | None = None) -> CreateGraphResult:
-    """Create an empty graph.json and register it under name."""
     clean = name.strip()
     if not clean:
         raise ValueError("graph name cannot be empty")
@@ -245,19 +253,24 @@ def ingest_node_tool(
 
 def ingest_file_tool(
     name: str,
-    source: str,
-    markdown: str,
+    source: Annotated[
+        str,
+        Field(description="Path to the code or non-code source artifact being documented and cited."),
+    ],
+    markdown: Annotated[
+        str,
+        Field(
+            description=(
+                _ANY_DOMAIN_ENTRYPOINT_GUIDANCE
+                + " "
+                + _TYPED_LINKS_GUIDANCE
+                + " "
+                + _HOT_COLD_GUIDANCE
+            )
+        ),
+    ],
     links: list[LinkSpec] | None = None,
 ) -> IngestFileResult:
-    """Ingest any file using harness-authored Markdown context.
-
-    Read the source file first, write concise structured Markdown (headings become
-    chunks and may end with {describes|references|calls|imports}), optionally call
-    list_nodes to find related node ids, and pass links as
-    [{"target": "<node_id>", "type": "<edge_type>", "source": "<optional_node_id>"}].
-    Saves the .md context file under <graph_dir>/context/ and links it to the existing
-    source file node when present, preserving its directory containment edge.
-    """
     source_path = _http_workspace_path(source)
     graph_path = graph_store.resolve_registered_graph(name)
     raw_links = [dict(item) for item in links] if links is not None else None
@@ -440,26 +453,51 @@ def _mcp_tool(fn: Callable[..., Any]) -> Callable[..., Any]:
     return wrapper
 
 
+_CREATE_CONTEXT_GRAPH_DESCRIPTION = (
+    "Initialize or refresh a folder's directory and file skeleton. This does not parse source "
+    "code or read file bytes into cold payloads. Use list_nodes and neighbors to explore the hot "
+    "inventory, then ingest_file, ingest_node, and link to add "
+    + _ENTRYPOINT_GUIDANCE
+    + " "
+    + _TYPED_LINKS_GUIDANCE
+    + " Full context stays cold for get_payload. Returns a compact summary."
+)
+_CREATE_GRAPH_DESCRIPTION = (
+    "Create an empty graph for any domain. Add entrypoint-grade context with ingest_file: "
+    + _ENTRYPOINT_GUIDANCE
+    + " Use verified typed links between known nodes. "
+    + _HOT_COLD_GUIDANCE
+)
+_INGEST_FILE_DESCRIPTION = (
+    "Ingest any source artifact. Read the source first, then write "
+    + _ENTRYPOINT_GUIDANCE
+    + " Under descriptive headings, optionally tag headings with {describes}, {references}, "
+    "{calls}, or {imports}; headings become chunks. Find related IDs with list_nodes and pass "
+    "verified typed links as "
+    '[{"target": "<node_id>", "type": "<edge_type>", "source": "<optional_node_id>"}]. '
+    "Saves the Markdown under <graph_dir>/context/ and links it to the source node. "
+    + _HOT_COLD_GUIDANCE
+)
+create_context_graph_tool.__doc__ = _CREATE_CONTEXT_GRAPH_DESCRIPTION
+create_graph_tool.__doc__ = _CREATE_GRAPH_DESCRIPTION
+ingest_file_tool.__doc__ = _INGEST_FILE_DESCRIPTION
+
 _INSTRUCTIONS = (
-    "Episodic graph-creation workflow:\n"
-    "- For a folder, call create_context_graph(name, folder, on_exists=...) to initialize only "
-    "directory and file inventory nodes with contains edges. It skips standard ignored directories "
-    "and does not parse source code, read file bytes into payloads, or chunk Markdown. "
-    "(on_exists='error' rejects duplicates, 'refresh' syncs the skeleton while preserving enriched "
-    "documents, chunks, and manual links, 'overwrite' rebuilds from scratch).\n"
-    "- Explore the initialized structure with list_nodes and neighbors. Use link for verified "
-    "typed relationships between existing nodes.\n"
-    "- For an empty graph, call create_graph(name).\n"
-    "- To ingest an existing .md file on disk, call ingest_node(name, source, edge_type=...). "
-    "When the folder graph contains its parent directory, the document is attached there and its "
-    "unenriched file inventory node is replaced.\n"
-    "- To ingest any other file (.ts, .pdf, images, configs, etc.): "
-    "1) Read the target file yourself; "
-    "2) Call list_nodes to find related nodes already in the graph; "
-    "3) Write concise structured Markdown (# Title and ## Sections, optionally tagged with "
-    "{describes}, {references}, {calls}, or {imports}); "
-    "4) Call ingest_file(name, source, markdown, links) to store the .md context file under "
-    "<graph_dir>/context/ and link it to the source file and related nodes."
+    "Episodic keeps hot graph structure separate from cold payloads: "
+    + _HOT_COLD_GUIDANCE
+    + " "
+    + _ANY_DOMAIN_ENTRYPOINT_GUIDANCE
+    + " "
+    + _TYPED_LINKS_GUIDANCE
+    + "\n"
+    "- For folders, create_context_graph initializes only the directory/file inventory; explore it "
+    "with list_nodes and neighbors, then enrich artifacts with ingest_file or ingest_node. "
+    "It does not read file bytes or parse source. on_exists accepts error, refresh, or overwrite.\n"
+    "- For an empty graph, create_graph(name), then use the same ingest_file and link workflow.\n"
+    "- ingest_node stores an existing .md file and turns real headings into chunks. "
+    "ingest_file stores supplied Markdown under <graph_dir>/context/ and links it to its source. "
+    "Use descriptive headings (optionally tagged {describes}, {references}, {calls}, {imports}); "
+    "find related node IDs with list_nodes and pass verified typed links."
 )
 
 

@@ -1639,6 +1639,192 @@ def test_mcp_schemas_advertise_typed_enums_and_structured_outputs():
     assert "ingest_node" in (server.instructions or "")
 
 
+@pytest.mark.parametrize("ingest_tool", ["ingest_file", "ingest_node"])
+def test_mcp_ingestion_ignores_headings_inside_fenced_blocks(
+    monkeypatch, tmp_path, ingest_tool
+):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    source = tmp_path / ("artifact.md" if ingest_tool == "ingest_node" else "artifact.ts")
+    markdown = (
+        "# Entry point {describes}\n\n"
+        "Purpose and overview.\n\n"
+        "````python\n"
+        "# backtick comment\n"
+        "## fake backtick heading\n"
+        "```\n"
+        "### still inside: shorter fence does not close\n"
+        "~~~~yaml\n"
+        "# a different fence does not close it\n"
+        "````\n"
+        "## Real section {references}\n\n"
+        "Detailed context.\n\n"
+        "~~~yaml\n"
+        "# tilde comment\n"
+        "## fake tilde heading\n"
+        "```\n"
+        "#### still inside: different fence does not close\n"
+        "~~~~~\n"
+        "### Final section\n\n"
+        "Edge cases and caveats.\n"
+    )
+    source.write_text(markdown, encoding="utf-8")
+    server = build_server()
+    _call_tool(server, "create_graph", {"name": "Artifacts"})
+
+    if ingest_tool == "ingest_node":
+        ingested = _call_tool(server, ingest_tool, {"name": "Artifacts", "source": str(source)})
+        document_id = ingested["id"]
+        chunk_ids = {
+            node["id"]
+            for node in _call_tool(
+                server, "neighbors", {"name": "Artifacts", "node": document_id}
+            )["neighbors"]
+        }
+    else:
+        ingested = _call_tool(
+            server,
+            ingest_tool,
+            {"name": "Artifacts", "source": str(source), "markdown": markdown},
+        )
+        document_id = ingested["document_id"]
+        chunk_ids = set(ingested["chunk_ids"])
+
+    chunks = _call_tool(server, "neighbors", {"name": "Artifacts", "node": document_id})[
+        "neighbors"
+    ]
+    assert {node["id"] for node in chunks if node["type"] == "chunk"} == chunk_ids
+    assert {node["label"] for node in chunks if node["type"] == "chunk"} == {
+        "Entry point",
+        "Real section",
+        "Final section",
+    }
+
+    entry_id = next(node["id"] for node in chunks if node["label"] == "Entry point")
+    entry_payload = _call_tool(
+        server, "get_payload", {"name": "Artifacts", "node": entry_id}
+    )["payload"]["text"]
+    assert entry_payload == (
+        "Purpose and overview.\n\n"
+        "````python\n"
+        "# backtick comment\n"
+        "## fake backtick heading\n"
+        "```\n"
+        "### still inside: shorter fence does not close\n"
+        "~~~~yaml\n"
+        "# a different fence does not close it\n"
+        "````"
+    )
+    real_section_id = next(node["id"] for node in chunks if node["label"] == "Real section")
+    real_section_payload = _call_tool(
+        server, "get_payload", {"name": "Artifacts", "node": real_section_id}
+    )["payload"]["text"]
+    assert real_section_payload == (
+        "Detailed context.\n\n"
+        "~~~yaml\n"
+        "# tilde comment\n"
+        "## fake tilde heading\n"
+        "```\n"
+        "#### still inside: different fence does not close\n"
+        "~~~~~"
+    )
+    document_payload = _call_tool(
+        server, "get_payload", {"name": "Artifacts", "node": document_id}
+    )["payload"]["text"]
+    assert document_payload == markdown
+    document_provenance = _call_tool(
+        server, "get_payload", {"name": "Artifacts", "node": document_id}
+    )["provenance"]["source_path"]
+    assert document_provenance == (
+        ingested["context_path"] if ingest_tool == "ingest_file" else str(source.resolve())
+    )
+    if ingest_tool == "ingest_file":
+        file_provenance = _call_tool(
+            server, "get_payload", {"name": "Artifacts", "node": ingested["file_id"]}
+        )["provenance"]["source_path"]
+        assert file_provenance == str(source.resolve())
+    assert [
+        node["label"]
+        for node in _call_tool(
+            server,
+            "neighbors",
+            {"name": "Artifacts", "node": document_id, "edge_type": "describes"},
+        )["neighbors"]
+        if node["type"] == "chunk"
+    ] == ["Entry point"]
+    assert [
+        node["label"]
+        for node in _call_tool(
+            server,
+            "neighbors",
+            {"name": "Artifacts", "node": document_id, "edge_type": "references"},
+        )["neighbors"]
+    ] == ["Real section"]
+
+    listed = _call_tool(server, "list_nodes", {"name": "Artifacts"})
+    assert {node["label"] for node in listed["nodes"] if node["type"] == "chunk"} == {
+        "Entry point",
+        "Real section",
+        "Final section",
+    }
+    hot_results = json.dumps(
+        [listed, _call_tool(server, "neighbors", {"name": "Artifacts", "node": document_id})]
+    )
+    assert "backtick comment" not in hot_results
+    assert "tilde comment" not in hot_results
+    assert all("payload" not in node for node in listed["nodes"])
+    assert all(
+        set(node) == {"id", "type", "label"}
+        for node in chunks
+        if node["type"] == "chunk"
+    )
+
+
+def test_mcp_ingestion_guidance_is_compact_and_entrypoint_grade():
+    server = build_server()
+    tools = {tool.name: tool for tool in asyncio.run(server.list_tools())}
+    instructions = server.instructions or ""
+    ingestion_description = tools["ingest_file"].description or ""
+    markdown_description = (
+        tools["ingest_file"].input_schema["properties"]["markdown"]["description"]
+    )
+    source_description = tools["ingest_file"].input_schema["properties"]["source"]["description"]
+    guidance = " ".join(
+        (
+            instructions,
+            tools["create_graph"].description or "",
+            tools["create_context_graph"].description or "",
+            ingestion_description,
+            markdown_description,
+            source_description,
+        )
+    ).lower()
+
+    assert len(instructions) <= 1800
+    for phrase in (
+        "any domain",
+        "detailed",
+        "self-contained",
+        "heading",
+        "purpose",
+        "concepts",
+        "entities",
+        "apis",
+        "structure",
+        "constraints",
+        "decisions",
+        "edge cases",
+        "caveats",
+        "source references",
+        "typed",
+        "list_nodes",
+        "neighbors",
+        "get_payload",
+    ):
+        assert phrase in guidance
+    assert "code-only" not in guidance
+    assert "entrypoint" in tools["create_graph"].description.lower()
+
+
 def test_mcp_tool_errors_use_machine_readable_codes(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     repo = tmp_path / "repo"

@@ -12,6 +12,8 @@ from episodic.model.identity import edge_id, node_id
 from episodic.model.types import EDGE_TYPES, Edge, HotNode, Provenance
 
 _HEADING = re.compile(r"(?m)^(#{1,6})[ \t]+(.+?)\s*$")
+_FENCE_OPEN = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
+_FENCE_CLOSE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})[ \t]*$")
 _KIND = re.compile(r"^(?P<title>.+?)\s*\{(?P<kind>[a-z_]+)\}\s*$")
 
 
@@ -262,10 +264,36 @@ def _link_type(heading: str, default: str) -> tuple[str, str]:
 
 
 def _sections(text: str) -> list[tuple[str, str]]:
-    matches = list(_HEADING.finditer(text))
+    matches: list[tuple[int, int, str]] = []
+    offset = 0
+    fence_char: str | None = None
+    fence_length = 0
+    for line in text.splitlines(keepends=True):
+        content = line.rstrip("\r\n")
+        if fence_char is not None:
+            closing = _FENCE_CLOSE.match(content)
+            if (
+                closing is not None
+                and closing.group("fence")[0] == fence_char
+                and len(closing.group("fence")) >= fence_length
+            ):
+                fence_char = None
+                fence_length = 0
+        else:
+            opening = _FENCE_OPEN.match(content)
+            if opening is not None and not (
+                opening.group("fence")[0] == "`" and "`" in opening.group("info")
+            ):
+                fence_char = opening.group("fence")[0]
+                fence_length = len(opening.group("fence"))
+            else:
+                heading = _HEADING.match(text, offset)
+                if heading is not None:
+                    matches.append((offset, heading.end(), heading.group(2).strip()))
+        offset += len(line)
+
     sections: list[tuple[str, str]] = []
-    for index, match in enumerate(matches):
-        start = match.end()
-        end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
-        sections.append((match.group(2).strip(), text[start:end].strip("\n")))
+    for index, (_heading_start, start, heading) in enumerate(matches):
+        end = matches[index + 1][0] if index + 1 < len(matches) else len(text)
+        sections.append((heading, text[start:end].strip("\n")))
     return sections
