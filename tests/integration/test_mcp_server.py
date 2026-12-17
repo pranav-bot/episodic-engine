@@ -1057,6 +1057,35 @@ def test_create_graph_tool_rejects_duplicate_name_cleanly(monkeypatch, tmp_path)
     assert [(item["name"], item["path"]) for item in listed] == [("Shared", created["path"])]
 
 
+def test_list_graphs_continues_after_non_object_graph_json(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    server = build_server()
+    healthy = _call_tool(server, "create_graph", {"name": "Healthy"})
+    invalid_graph = tmp_path / "damaged" / "graph.json"
+    invalid_graph.parent.mkdir()
+    invalid_graph.write_text('["not", "an object"]\n', encoding="utf-8")
+    graph_store.register_graph(invalid_graph)
+    invalid_content = invalid_graph.read_text(encoding="utf-8")
+    registry = graph_store.registry_path()
+    registry_content = registry.read_text(encoding="utf-8")
+
+    listed = _call_tool(server, "list_graphs", {})["graphs"]
+    by_name = {graph["name"]: graph for graph in listed}
+
+    assert set(by_name) == {"Healthy", "damaged"}
+    assert by_name["Healthy"]["path"] == healthy["path"]
+    assert by_name["Healthy"]["node_count"] == 0
+    assert by_name["Healthy"]["updated"]
+    assert by_name["damaged"] == {
+        "name": "damaged",
+        "path": str(invalid_graph.resolve()),
+        "node_count": None,
+        "updated": None,
+    }
+    assert invalid_graph.read_text(encoding="utf-8") == invalid_content
+    assert registry.read_text(encoding="utf-8") == registry_content
+
+
 def test_http_transport_rejects_non_loopback_without_allow_remote_or_token(monkeypatch):
     calls = []
     build_calls = []
