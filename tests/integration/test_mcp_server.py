@@ -1495,6 +1495,90 @@ def test_mcp_tool_errors_use_machine_readable_codes(monkeypatch, tmp_path):
     assert refreshed["node_count"] == 2
 
 
+def test_mcp_tool_errors_include_compact_recovery_hints(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "app.py").write_text("def hello():\n    return 1\n", encoding="utf-8")
+    server = build_server()
+
+    def tool_error(name, arguments):
+        with pytest.raises(ToolError) as error:
+            asyncio.run(server.call_tool(name, arguments))
+        return str(error.value)
+
+    _call_tool(server, "create_context_graph", {"name": "App", "folder": str(repo)})
+
+    duplicate = tool_error("create_context_graph", {"name": "App", "folder": str(repo)})
+    assert ": ALREADY_EXISTS: graph already exists: App" in duplicate
+    assert 'on_exists="refresh"' in duplicate and '"overwrite"' in duplicate
+
+    unknown_graph = tool_error("list_nodes", {"name": "Missing"})
+    assert ": NOT_FOUND: graph is not registered: Missing" in unknown_graph
+    assert all(
+        hint in unknown_graph
+        for hint in ("list_graphs", "create_graph", "create_context_graph")
+    )
+
+    invalid_edge_type_file = repo / "unknown-edge.md"
+    invalid_edge_type_file.write_text(
+        "# Relationship {depends_on}\nUnrecognized relation.\n",
+        encoding="utf-8",
+    )
+    invalid_edge_type = tool_error(
+        "ingest_node",
+        {"name": "App", "source": str(invalid_edge_type_file)},
+    )
+    assert ": VALIDATION_ERROR: unknown edge type: depends_on" in invalid_edge_type
+    assert all(
+        edge_type in invalid_edge_type
+        for edge_type in ("contains", "imports", "calls", "references", "describes")
+    )
+
+    invalid_mode = tool_error(
+        "create_context_graph",
+        {"name": "Other", "folder": str(repo), "on_exists": "invalid"},
+    )
+    assert ": VALIDATION_ERROR: unknown on_exists mode: invalid" in invalid_mode
+
+    unsafe_graph = tool_error("create_graph", {"name": "../../outside"})
+    assert ": PATH_ESCAPE:" in unsafe_graph
+    assert "../../outside" in unsafe_graph
+
+    missing_node_calls = (
+        (
+            "link",
+            {
+                "name": "App",
+                "source": "missing-source",
+                "target": "missing-target",
+                "edge_type": "references",
+            },
+            "missing-source",
+        ),
+        ("neighbors", {"name": "App", "node": "missing-node"}, "missing-node"),
+        ("get_payload", {"name": "App", "node": "missing-node"}, "missing-node"),
+        (
+            "ingest_file",
+            {
+                "name": "App",
+                "source": str(repo / "app.py"),
+                "markdown": "# Context\nUseful context.",
+                "links": [{"target": "missing-target", "type": "references"}],
+            },
+            "missing-target",
+        ),
+    )
+    for tool_name, arguments, missing_id in missing_node_calls:
+        message = tool_error(tool_name, arguments)
+        assert f": NOT_FOUND: '{missing_id}'" in message
+        assert "list_nodes" in message
+        assert len(message) <= 220
+
+    assert len(duplicate) <= 220
+    assert len(unknown_graph) <= 220
+
+
 def test_creation_tool_profile_exposes_only_creation_and_inspection_tools(monkeypatch):
     creation = build_server(tool_profile="creation")
     names = {tool.name for tool in asyncio.run(creation.list_tools())}

@@ -388,7 +388,24 @@ def _mcp_tool(fn: Callable[..., Any]) -> Callable[..., Any]:
             ValueError,
             json.JSONDecodeError,
         ) as exc:
-            raise ToolError(f"{_error_code(exc)}: {exc}") from exc
+            hint = ""
+            if isinstance(exc, graph_store.GraphNotFoundError):
+                hint = " Try list_graphs, create_graph, or create_context_graph."
+            elif isinstance(exc, KeyError) and fn in (
+                link_tool,
+                neighbors_tool,
+                get_payload_tool,
+                ingest_file_tool,
+            ):
+                hint = " Try list_nodes to find valid node IDs."
+            elif (
+                fn is create_context_graph_tool
+                and _error_code(exc) == "ALREADY_EXISTS"
+            ):
+                hint = ' Use on_exists="refresh" to keep enrichments or "overwrite" to rebuild.'
+            elif str(exc).startswith("unknown edge type:"):
+                hint = f" Use one of: {', '.join(sorted(EDGE_TYPES))}."
+            raise ToolError(f"{_error_code(exc)}: {exc}{hint}") from exc
 
     return wrapper
 
