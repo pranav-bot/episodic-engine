@@ -606,6 +606,56 @@ def test_refresh_does_not_resurrect_replaced_markdown_file_stub(monkeypatch, tmp
     }
 
 
+def test_refresh_clears_extra_provenance_for_removed_conflicted_folder_node(monkeypatch, tmp_path):
+    from episodic.model.document import load_graph, save_graph
+    from episodic.model.types import HotNode, Provenance
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    kept = repo / "kept.py"
+    kept.write_text("pass\n", encoding="utf-8")
+    stale = repo / "stale.py"
+    stale.write_text("pass\n", encoding="utf-8")
+
+    server = build_server()
+    repo_summary = _call_tool(server, "create_context_graph", {"name": "Repo", "folder": str(repo)})
+    repo_graph_path = Path(repo_summary["path"])
+    files = _call_tool(server, "list_nodes", {"name": "Repo", "node_type": "file"})["nodes"]
+    by_label = {node["label"]: node["id"] for node in files}
+    kept_id = by_label["kept.py"]
+    stale_id = by_label["stale.py"]
+
+    other = _call_tool(server, "create_graph", {"name": "Other"})
+    other_graph_path = Path(other["path"])
+    other_name, other_graph = load_graph(other_graph_path)
+    other_graph.add_node(HotNode(kept_id, "file", "kept-alias.py", Provenance("docs/kept.md", None)))
+    other_graph.add_node(HotNode(stale_id, "file", "stale-alias.py", Provenance("docs/stale.md", None)))
+    save_graph(other_graph_path, other_name, other_graph)
+
+    merged = _call_tool(server, "merge_graphs", {"into": "Repo", "source": "Other"})
+    assert {item["node_id"] for item in merged["conflicts"]} == {kept_id, stale_id}
+    merged_doc = json.loads(repo_graph_path.read_text(encoding="utf-8"))
+    assert set(merged_doc["extra_provenance"]) == {kept_id, stale_id}
+
+    stale.unlink()
+    _call_tool(
+        server,
+        "create_context_graph",
+        {"name": "Repo", "folder": str(repo), "on_exists": "refresh"},
+    )
+
+    refreshed_nodes = _call_tool(server, "list_nodes", {"name": "Repo"})["nodes"]
+    assert stale_id not in {node["id"] for node in refreshed_nodes}
+    assert kept_id in {node["id"] for node in refreshed_nodes}
+
+    refreshed_doc = json.loads(repo_graph_path.read_text(encoding="utf-8"))
+    assert stale_id not in refreshed_doc["extra_provenance"]
+    assert refreshed_doc["extra_provenance"][kept_id] == [
+        {"source_path": "docs/kept.md", "locator": None}
+    ]
+
+
 def test_server_exposes_all_episodic_tools_over_mcp(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     server = build_server()

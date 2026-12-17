@@ -124,6 +124,24 @@ def test_removing_a_node_clears_incident_edges_indexes_and_payload():
     assert graph.outgoing[outgoing.id] == {}
 
 
+def test_removing_a_node_clears_extra_provenance():
+    into = memory_graph()
+    source = memory_graph()
+    removed = into.add_node(hot_node("removed", "removed"))
+    kept = into.add_node(hot_node("kept", "kept"))
+    source.add_node(HotNode(removed.id, "symbol", "other", Provenance("docs/removed.md", None)))
+    source.add_node(HotNode(kept.id, "symbol", "other-kept", Provenance("docs/kept.md", None)))
+    into.merge(source)
+    assert removed.id in into.extra_provenance
+    assert kept.id in into.extra_provenance
+
+    into.remove_node(removed.id)
+
+    assert removed.id not in into.nodes
+    assert removed.id not in into.extra_provenance
+    assert [ref.source_path for ref in into.extra_provenance[kept.id]] == ["docs/kept.md"]
+
+
 def test_same_pair_can_have_two_edge_types():
     graph = memory_graph()
     left = hot_node("left", "left")
