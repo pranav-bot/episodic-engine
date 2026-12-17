@@ -219,15 +219,8 @@ def _attach_to_folder(graph: Any, markdown_path: Path, document_id: str) -> None
         ]
         enriched = any(node.type in {"document", "chunk"} for node in related_nodes)
         if not enriched and stub_id != document_id:
-            incident_edge_ids = {
-                edge_id_value
-                for table in (graph.incoming, graph.outgoing)
-                for edge_ids in table.get(stub_id, {}).values()
-                for edge_id_value in edge_ids.values()
-            }
-            for incident_edge_id in incident_edge_ids:
-                edge = graph.edges[incident_edge_id]
-                graph.remove_edge(incident_edge_id)
+            for edge in graph._incident_edges(stub_id):
+                graph.remove_edge(edge.id)
                 source = document_id if edge.source == stub_id else edge.source
                 target = document_id if edge.target == stub_id else edge.target
                 graph.add_edge(Edge(edge_id(source, target, edge.type), edge.type, source, target))

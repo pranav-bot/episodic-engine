@@ -73,6 +73,30 @@ def test_removing_an_edge_updates_both_neighbor_indexes():
     assert graph.remove_edge(edge.id) is None
 
 
+def test_incident_edges_are_deduplicated_and_ordered_without_scanning_edges():
+    graph = memory_graph()
+    before = graph.add_node(hot_node("before", "before"))
+    center = graph.add_node(hot_node("center", "center"))
+    after = graph.add_node(hot_node("after", "after"))
+    outgoing = graph.add_edge(
+        Edge(edge_id(center.id, after.id, "references"), "references", center.id, after.id)
+    )
+    self_loop = graph.add_edge(Edge(edge_id(center.id, center.id, "calls"), "calls", center.id, center.id))
+    incoming = graph.add_edge(
+        Edge(edge_id(before.id, center.id, "imports"), "imports", before.id, center.id)
+    )
+
+    class NoScan(dict):
+        def __iter__(self):
+            raise AssertionError("scanned all edges")
+
+    graph.edges = NoScan(graph.edges)
+
+    assert tuple(graph._incident_edges(center.id)) == tuple(
+        sorted((outgoing, self_loop, incoming), key=lambda edge: edge.id)
+    )
+
+
 def test_removing_a_node_clears_incident_edges_indexes_and_payload():
     graph = memory_graph()
     incoming = graph.add_node(hot_node("incoming", "incoming"))

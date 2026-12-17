@@ -116,12 +116,7 @@ def _is_skeleton_edge(graph: Any, edge: Edge, folder: Path) -> bool:
 
 
 def _incident_edges(graph: Any, nid: str) -> list[Edge]:
-    return [
-        graph.edges[eid]
-        for table in (graph.incoming, graph.outgoing)
-        for by_type in table.get(nid, {}).values()
-        for eid in by_type.values()
-    ]
+    return list(graph._incident_edges(nid))
 
 
 def _refresh_folder_graph(existing: Any, fresh: Any, folder: Path) -> None:
