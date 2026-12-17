@@ -356,6 +356,78 @@ def test_refresh_keeps_ancestor_chain_for_retained_markdown_document(monkeypatch
     assert any(node["id"] == ingested["id"] and node["type"] == "document" for node in documents)
 
 
+def test_refresh_does_not_resurrect_replaced_markdown_file_stub(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    note = repo / "note.md"
+    note.write_text("# Notes\n\nBody.\n", encoding="utf-8")
+    guide = repo / "guide.md"
+    guide.write_text("# Guide\n\nInitial.\n", encoding="utf-8")
+    server = build_server()
+
+    summary = _call_tool(server, "create_context_graph", {"name": "Repo", "folder": str(repo)})
+    guide_stub = next(
+        node
+        for node in _call_tool(server, "list_nodes", {"name": "Repo", "node_type": "file"})["nodes"]
+        if node["label"] == "guide.md"
+    )
+    note_doc = _call_tool(server, "ingest_node", {"name": "Repo", "source": str(note)})
+    guide_context = _call_tool(
+        server,
+        "ingest_file",
+        {"name": "Repo", "source": str(guide), "markdown": "# Guide context\n\nDetails.\n"},
+    )
+
+    refreshed = _call_tool(
+        server,
+        "create_context_graph",
+        {"name": "Repo", "folder": str(repo), "on_exists": "refresh"},
+    )
+    all_nodes = _call_tool(server, "list_nodes", {"name": "Repo"})["nodes"]
+    files = _call_tool(server, "list_nodes", {"name": "Repo", "node_type": "file"})["nodes"]
+    root_children = _call_tool(
+        server,
+        "neighbors",
+        {"name": "Repo", "node": summary["root_id"], "edge_type": "contains"},
+    )["neighbors"]
+
+    assert [node["id"] for node in files] == [guide_stub["id"]]
+    assert {node["id"] for node in root_children} == {note_doc["id"], guide_stub["id"]}
+    assert {item["id"] for item in refreshed["top_level_nodes"]} == {note_doc["id"], guide_stub["id"]}
+    assert refreshed["node_count"] == len(all_nodes)
+    assert guide_stub["id"] in {
+        node["id"]
+        for node in _call_tool(
+            server,
+            "neighbors",
+            {"name": "Repo", "node": guide_context["document_id"], "edge_type": "describes"},
+        )["neighbors"]
+    }
+
+    note.write_text("# Renamed Notes\n\nEdited on disk.\n", encoding="utf-8")
+    extra = repo / "extra.md"
+    extra.write_text("# Extra\n\nNew file.\n", encoding="utf-8")
+    _call_tool(
+        server,
+        "create_context_graph",
+        {"name": "Repo", "folder": str(repo), "on_exists": "refresh"},
+    )
+    files_after_edit = _call_tool(server, "list_nodes", {"name": "Repo", "node_type": "file"})["nodes"]
+    children_after_edit = _call_tool(
+        server,
+        "neighbors",
+        {"name": "Repo", "node": summary["root_id"], "edge_type": "contains"},
+    )["neighbors"]
+
+    assert {node["label"] for node in files_after_edit} == {"guide.md", "extra.md"}
+    assert {(node["type"], node["label"]) for node in children_after_edit} == {
+        ("document", "Notes"),
+        ("file", "guide.md"),
+        ("file", "extra.md"),
+    }
+
+
 def test_server_exposes_all_episodic_tools_over_mcp(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     server = build_server()
