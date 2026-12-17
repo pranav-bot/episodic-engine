@@ -106,20 +106,20 @@ uv run episodic merge-graphs --into "My project" --from "Other graph"
 **HTTP (`streamable-http` or `sse`):**
 
 ```bash
-# Streamable HTTP on http://127.0.0.1:8000/mcp
-uv run episodic-mcp --transport streamable-http --host 127.0.0.1 --port 8000
+# Streamable HTTP on http://127.0.0.1:8000/mcp, limited to a workspace
+uv run episodic-mcp --transport streamable-http --host 127.0.0.1 --port 8000 --workspace /path/to/repo
 
-# Require bearer token auth (required automatically when binding non-loopback hosts unless --allow-remote is passed)
-uv run episodic-mcp --transport streamable-http --host 0.0.0.0 --port 8000 --token "<secret>"
+# Remote access requires a workspace; bearer token auth is also recommended
+uv run episodic-mcp --transport streamable-http --host 0.0.0.0 --port 8000 --allow-remote --workspace /path/to/repo --token "<secret>"
 
 # Legacy SSE transport on /sse
-uv run episodic-mcp --transport sse --host 127.0.0.1 --port 8000
+uv run episodic-mcp --transport sse --host 127.0.0.1 --port 8000 --workspace /path/to/repo
 
 # Restrict a harness to graph-creation and inspection tools only
 uv run episodic-mcp --tool-profile creation
 ```
 
-> Over HTTP transports, `create_graph` directory writes are confined to `~/.episodic/graphs/` and non-loopback `--host` binds require `--token` or `--allow-remote`.
+> Over HTTP transports, `create_graph` directory writes are confined to `~/.episodic/graphs/`. When `--workspace` is set, `create_context_graph`, `ingest_node`, and `ingest_file` reject paths resolving outside that directory. Loopback HTTP may omit `--workspace`; `--allow-remote` requires it.
 
 ### Exposed MCP Tools (11)
 

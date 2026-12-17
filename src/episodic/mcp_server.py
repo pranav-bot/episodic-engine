@@ -30,6 +30,7 @@ from episodic.model.identity import edge_id
 from episodic.model.types import EDGE_TYPES, Edge
 
 _HTTP_TRANSPORT: contextvars.ContextVar[bool] = contextvars.ContextVar("_HTTP_TRANSPORT", default=False)
+_HTTP_WORKSPACE: contextvars.ContextVar[Path | None] = contextvars.ContextVar("_HTTP_WORKSPACE", default=None)
 _MAX_LIST_NODES_LIMIT = 2000
 
 EdgeType = Literal["contains", "imports", "calls", "references", "describes"]
@@ -149,6 +150,23 @@ class DeleteGraphResult(TypedDict):
     deleted: str
 
 
+class _PathEscapeError(ValueError):
+    pass
+
+
+def _http_workspace_path(path: str) -> Path:
+    source = Path(path)
+    if not _HTTP_TRANSPORT.get():
+        return source
+    workspace = _HTTP_WORKSPACE.get()
+    if workspace is None:
+        return source
+    resolved = source.resolve()
+    if not resolved.is_relative_to(workspace):
+        raise _PathEscapeError(f"path is outside the configured workspace: {path}")
+    return resolved
+
+
 def create_context_graph_tool(
     name: str,
     folder: str,
@@ -160,7 +178,7 @@ def create_context_graph_tool(
     list_nodes and neighbors to explore the skeleton, then ingest_file,
     ingest_node, and link to add verified context. Returns a compact summary.
     """
-    return create_context_graph(Path(folder), name, on_exists=on_exists)  # type: ignore[return-value]
+    return create_context_graph(_http_workspace_path(folder), name, on_exists=on_exists)  # type: ignore[return-value]
 
 
 def list_graphs_tool() -> ListGraphsResult:
@@ -207,8 +225,9 @@ def ingest_node_tool(
     edge_type: EdgeType = "contains",
 ) -> IngestNodeResult:
     """Ingest Markdown as a document and heading chunks under its known parent directory."""
+    source_path = _http_workspace_path(source)
     graph_path = graph_store.resolve_registered_graph(name)
-    return ingest_markdown_node(Path(source), graph_path, edge_type=edge_type)  # type: ignore[return-value]
+    return ingest_markdown_node(source_path, graph_path, edge_type=edge_type)  # type: ignore[return-value]
 
 
 def ingest_file_tool(
@@ -226,9 +245,10 @@ def ingest_file_tool(
     Saves the .md context file under <graph_dir>/context/ and links it to the existing
     source file node when present, preserving its directory containment edge.
     """
+    source_path = _http_workspace_path(source)
     graph_path = graph_store.resolve_registered_graph(name)
     raw_links = [dict(item) for item in links] if links is not None else None
-    return ingest_file_context(Path(source), graph_path, markdown, links=raw_links)  # type: ignore[return-value]
+    return ingest_file_context(source_path, graph_path, markdown, links=raw_links)  # type: ignore[return-value]
 
 
 def list_nodes_tool(
@@ -343,6 +363,8 @@ def delete_graph_tool(name: str) -> DeleteGraphResult:
 def _error_code(exc: Exception) -> str:
     if isinstance(exc, (graph_store.GraphNotFoundError, FileNotFoundError, KeyError)):
         return "NOT_FOUND"
+    if isinstance(exc, _PathEscapeError):
+        return "PATH_ESCAPE"
     message = str(exc)
     if isinstance(exc, FileExistsError) or "already registered" in message or "already exists" in message:
         return "ALREADY_EXISTS"
@@ -405,32 +427,53 @@ class _StaticTokenVerifier:
 
 
 class _HttpTransportMiddleware:
-    def __init__(self, app: Any) -> None:
+    def __init__(self, app: Any, workspace: Path | None) -> None:
         self.app = app
+        self.workspace = workspace
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
-        reset_token = _HTTP_TRANSPORT.set(True)
+        transport_token = _HTTP_TRANSPORT.set(True)
+        workspace_token = _HTTP_WORKSPACE.set(self.workspace)
         try:
             await self.app(scope, receive, send)
         finally:
-            _HTTP_TRANSPORT.reset(reset_token)
+            _HTTP_WORKSPACE.reset(workspace_token)
+            _HTTP_TRANSPORT.reset(transport_token)
 
 
 class _EpisodicMCPServer(MCPServer):
+    def __init__(self, *args: Any, workspace: Path | None, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.workspace = workspace
+
     def streamable_http_app(self, **kwargs: Any) -> Any:
         app = super().streamable_http_app(**kwargs)
-        app.add_middleware(_HttpTransportMiddleware)
+        app.add_middleware(_HttpTransportMiddleware, workspace=self.workspace)
         return app
 
     def sse_app(self, **kwargs: Any) -> Any:
         app = super().sse_app(**kwargs)
-        app.add_middleware(_HttpTransportMiddleware)
+        app.add_middleware(_HttpTransportMiddleware, workspace=self.workspace)
         return app
 
 
-def build_server(token: str | None = None, tool_profile: ToolProfile = "all") -> MCPServer:
+def build_server(
+    token: str | None = None,
+    tool_profile: ToolProfile = "all",
+    workspace: str | Path | None = None,
+) -> MCPServer:
     if tool_profile not in ("creation", "all"):
         raise ValueError(f"unknown tool profile: {tool_profile}")
+    resolved_workspace: Path | None = None
+    if workspace is not None:
+        if not str(workspace).strip():
+            raise ValueError("workspace directory cannot be empty")
+        try:
+            resolved_workspace = Path(workspace).expanduser().resolve(strict=True)
+        except OSError as exc:
+            raise ValueError(f"workspace directory does not exist: {workspace}") from exc
+        if not resolved_workspace.is_dir():
+            raise ValueError(f"workspace must be an existing directory: {workspace}")
     kwargs: dict[str, Any] = {"instructions": _INSTRUCTIONS}
     if token is not None:
         clean_token = token.strip()
@@ -441,7 +484,7 @@ def build_server(token: str | None = None, tool_profile: ToolProfile = "all") ->
             issuer_url=AnyHttpUrl("http://127.0.0.1"),
             resource_server_url=None,
         )
-    server = _EpisodicMCPServer("episodic", **kwargs)
+    server = _EpisodicMCPServer("episodic", workspace=resolved_workspace, **kwargs)
 
     @server.custom_route("/health", methods=["GET"])
     async def health_check(_request: Request) -> JSONResponse:
@@ -487,12 +530,17 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--allow-remote",
         action="store_true",
-        help="Allow binding HTTP transport to a non-loopback host without a bearer token",
+        help="Allow non-loopback HTTP binding without a bearer token (requires --workspace)",
     )
     parser.add_argument(
         "--token",
         default=None,
         help="Require bearer token authentication for HTTP transports",
+    )
+    parser.add_argument(
+        "--workspace",
+        default=None,
+        help="Restrict HTTP folder and file ingestion to this existing directory",
     )
     parser.add_argument(
         "--tool-profile",
@@ -507,6 +555,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = parse_args(argv)
     if args.token is not None and not args.token.strip():
         raise ValueError("bearer token cannot be empty")
+    if args.transport != "stdio" and args.allow_remote and args.workspace is None:
+        raise ValueError("--workspace is required when --allow-remote is used with HTTP transports")
     if args.transport != "stdio" and not _is_loopback_host(args.host) and not args.allow_remote and not args.token:
         raise ValueError(
             f"refusing to bind non-loopback host {args.host!r} without --allow-remote or --token"
@@ -514,6 +564,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     server_kwargs: dict[str, Any] = {}
     if args.token is not None:
         server_kwargs["token"] = args.token
+    if args.workspace is not None:
+        server_kwargs["workspace"] = args.workspace
     if args.tool_profile != "all":
         server_kwargs["tool_profile"] = args.tool_profile
     server = build_server(**server_kwargs)
