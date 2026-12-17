@@ -32,7 +32,7 @@ def empty_graph_text(name: str) -> str:
     return json.dumps(_document(name, memory_graph_class()()), indent=2) + "\n"
 
 
-def load_graph(path: Path) -> tuple[str, Any]:
+def load_graph(path: Path, load_payloads: bool = True) -> tuple[str, Any]:
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict) or not isinstance(data.get("nodes"), list):
         raise ValueError(f"invalid graph.json: {path}")
@@ -48,8 +48,9 @@ def load_graph(path: Path) -> tuple[str, Any]:
                     Provenance(str(provenance["source_path"]), provenance.get("locator")),
                 )
             )
-        for node_id, payload in (data.get("payloads") or {}).items():
-            graph.put_payload(str(node_id), _decode_payload(payload))
+        if load_payloads:
+            for node_id, payload in (data.get("payloads") or {}).items():
+                graph.put_payload(str(node_id), _decode_payload(payload))
         for raw in data.get("edges") or []:
             kind = str(raw["type"])
             if kind not in EDGE_TYPES:

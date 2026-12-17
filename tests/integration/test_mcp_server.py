@@ -680,7 +680,21 @@ def test_get_payload_handles_missing_and_binary_payloads(monkeypatch, tmp_path):
     graph.put_payload(file_node["id"], raw_binary)
     save_graph(graph_path, gname, graph)
 
+    import episodic.mcp_server as mcp_server
+
+    original_load_graph = mcp_server.load_graph
+    load_options = []
+
+    def observed_load_graph(path, **kwargs):
+        load_options.append(kwargs)
+        return original_load_graph(path, **kwargs)
+
+    monkeypatch.setattr(mcp_server, "load_graph", observed_load_graph)
+    _call_tool(server, "list_nodes", {"name": "Payloads"})
+    _call_tool(server, "neighbors", {"name": "Payloads", "node": file_node["id"]})
     binary_payload = _call_tool(server, "get_payload", {"name": "Payloads", "node": file_node["id"]})
+
+    assert load_options == [{"load_payloads": False}, {"load_payloads": False}, {}]
     assert binary_payload["payload"] == {"base64": base64.b64encode(raw_binary).decode("ascii")}
     assert base64.b64decode(binary_payload["payload"]["base64"]) == raw_binary
 
