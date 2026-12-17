@@ -90,13 +90,18 @@ def _find_registered_graph(name: str, registry: Path) -> Path | None:
         return None
 
 
-def _in_folder(source_path: str, folder: Path) -> bool:
+def _resolved_source_path(source_path: str) -> Path | None:
     if not source_path:
-        return False
+        return None
     try:
-        return Path(source_path).resolve().is_relative_to(folder)
-    except OSError:
-        return False
+        return Path(source_path).resolve()
+    except (OSError, RuntimeError):
+        return None
+
+
+def _in_folder(source_path: str, folder: Path) -> bool:
+    resolved = _resolved_source_path(source_path)
+    return resolved is not None and resolved.is_relative_to(folder)
 
 
 def _is_folder_node(node: HotNode, folder: Path) -> bool:
@@ -148,12 +153,29 @@ def _refresh_folder_graph(existing: Any, fresh: Any, folder: Path) -> None:
     for nid in removable:
         existing.remove_node(nid)
 
+    document_paths = {
+        resolved
+        for node in existing.nodes.values()
+        if node.type == "document"
+        and (resolved := _resolved_source_path(node.provenance_ref.source_path)) is not None
+    }
+    replaced_file_stubs = {
+        nid
+        for nid, node in fresh.nodes.items()
+        if node.type == "file"
+        and _resolved_source_path(node.provenance_ref.source_path) in document_paths
+    }
+
     for node in fresh.nodes.values():
+        if node.id in replaced_file_stubs:
+            continue
         if node.id not in existing.nodes:
             existing.add_node(node)
         elif existing.nodes[node.id] != node:
             existing.nodes[node.id] = node
     for edge in fresh.edges.values():
+        if edge.source in replaced_file_stubs or edge.target in replaced_file_stubs:
+            continue
         if edge.id not in existing.edges:
             existing.add_edge(edge)
 
