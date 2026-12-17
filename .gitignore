@@ -8,5 +8,3 @@ build/
 .pytest_cache/
 .coverage
 htmlcov/
-
-/temp-graph/

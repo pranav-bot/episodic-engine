@@ -29,7 +29,6 @@
 
 - **Single adjacency implementation:** Always load `MemoryGraph` via `episodic.model.document.memory_graph_class()` (uses `importlib` because `demo-graph/test-graph/` is hyphenated). Extend `demo-graph/test-graph/adjacency.py` instead of creating a second graph implementation.
 - **Locked edge types:** Only `contains`, `imports`, `calls`, `references`, and `describes` are valid in `Edge`. Update [SPEC-graph-model.md](./.agent-resources/general-planning/SPEC-graph-model.md) before adding a new edge type.
-- **Legacy placeholders to leave alone:** `src/episodic/models/` and `src/episodic/drivers/` are empty legacy packages; `temp-graph/graph.json` uses the superseded `"links"` schema; `scripts/setup.sh` references retired `episodic init` / `episodic save` commands. Put new model code in `src/episodic/model/`.
 - **Concurrency & HTTP boundaries:** Wrap any new read-modify-write operation on `graph.json` or `graphs.json` in `path_lock(...)` and persist with `write_text_atomic`. When `_HTTP_TRANSPORT` is active, confine `create_graph` writes inside `~/.episodic/graphs/`.
 - **POSIX locking:** `path_lock` relies on `fcntl.flock` (macOS/Linux). Keep lock files in `tempfile.gettempdir()` (`_lock_file_for`) so `delete_graph` sees clean graph directories.
 
