@@ -3,6 +3,10 @@
 Auto-updated on pushes to `master`.
 
 <!-- entries -->
+- 2026-12-17 `6f01751` Merge pull request #37 from pranav-bot/integration/issue-25-error-recovery-hints
+- 2026-12-17 `c7c8507` test: stabilize path escape error assertion
+- 2026-12-17 `e5cda4b` fix: hint on unknown MCP edge types
+- 2026-12-17 `40ebd05` feat: add MCP recovery hints
 - 2026-12-17 `a6b5c11` Merge pull request #35 from pranav-bot/integration/issue-18-http-workspace
 - 2026-12-17 `2405956` fix: require workspace for all remote HTTP binds
 - 2026-12-17 `fb5b0fb` feat: restrict HTTP ingestion to configured workspace
