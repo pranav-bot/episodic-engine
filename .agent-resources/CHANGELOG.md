@@ -3,6 +3,9 @@
 Auto-updated on pushes to `master`.
 
 <!-- entries -->
+- 2026-12-17 `6db22a7` Merge pull request #43 from pranav-bot/integration/issue-12-duplicate-headings
+- 2026-12-17 `cd215ea` fix: avoid duplicate heading locator collisions
+- 2026-12-17 `f9fa245` fix: preserve duplicate Markdown heading chunks
 - 2026-12-17 `d3ddd59` Merge pull request #42 from pranav-bot/integration/issue-26-entrypoint-cold-context
 - 2026-12-17 `f3136b2` fix: centralize MCP entrypoint guidance
 - 2026-12-17 `cc7fc8d` fix: ignore fenced Markdown headings and improve MCP context guidance
