@@ -181,7 +181,7 @@ def neighbors_cmd(
 ) -> None:
     """Print the nodes one step from a node. File bytes are not read."""
     try:
-        _graph_name, graph = load_graph(resolve_registered_graph(name))
+        _graph_name, graph = load_graph(resolve_registered_graph(name), load_payloads=False)
         neighbor_ids = graph.neighbors(node, edge_type=edge_type, direction=direction)
     except (FileNotFoundError, KeyError, OSError, ValueError, json.JSONDecodeError) as exc:
         typer.secho(str(exc), fg=typer.colors.RED, err=True)

@@ -667,7 +667,7 @@ def test_get_payload_handles_missing_and_binary_payloads(monkeypatch, tmp_path):
     (repo / "mod.py").write_text("def compute():\n    return 42\n", encoding="utf-8")
 
     server = build_server()
-    _call_tool(server, "create_context_graph", {"name": "Payloads", "folder": str(repo)})
+    summary = _call_tool(server, "create_context_graph", {"name": "Payloads", "folder": str(repo)})
 
     file_node = _call_tool(server, "list_nodes", {"name": "Payloads", "node_type": "file"})["nodes"][0]
     file_payload = _call_tool(server, "get_payload", {"name": "Payloads", "node": file_node["id"]})
@@ -677,10 +677,41 @@ def test_get_payload_handles_missing_and_binary_payloads(monkeypatch, tmp_path):
     raw_binary = b"\x89PNG\r\n\x1a\n\x00\xff\xfe\xfd"
     graph_path = graph_store.resolve_registered_graph("Payloads")
     gname, graph = load_graph(graph_path)
+    graph.put_payload(summary["root_id"], b"root text payload")
     graph.put_payload(file_node["id"], raw_binary)
     save_graph(graph_path, gname, graph)
+    linked = _call_tool(
+        server,
+        "link",
+        {
+            "name": "Payloads",
+            "source": summary["root_id"],
+            "target": file_node["id"],
+            "edge_type": "references",
+        },
+    )
+    assert linked["type"] == "references"
 
+    import episodic.mcp_server as mcp_server
+
+    original_load_graph = mcp_server.load_graph
+    load_options = []
+
+    def observed_load_graph(path, **kwargs):
+        load_options.append(kwargs)
+        return original_load_graph(path, **kwargs)
+
+    monkeypatch.setattr(mcp_server, "load_graph", observed_load_graph)
+    listed = _call_tool(server, "list_nodes", {"name": "Payloads"})
+    assert listed["count"] == 2
+    assert {node["id"] for node in listed["nodes"]} == {summary["root_id"], file_node["id"]}
+    neighbors = _call_tool(server, "neighbors", {"name": "Payloads", "node": summary["root_id"]})
+    assert neighbors["neighbors"] == [
+        {"id": file_node["id"], "type": file_node["type"], "label": file_node["label"]}
+    ]
     binary_payload = _call_tool(server, "get_payload", {"name": "Payloads", "node": file_node["id"]})
+
+    assert load_options == [{"load_payloads": False}, {"load_payloads": False}, {}]
     assert binary_payload["payload"] == {"base64": base64.b64encode(raw_binary).decode("ascii")}
     assert base64.b64decode(binary_payload["payload"]["base64"]) == raw_binary
 

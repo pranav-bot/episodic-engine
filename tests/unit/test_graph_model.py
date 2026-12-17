@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from episodic.model import EDGE_TYPES, Edge, HotNode, Provenance, edge_id, node_id
+from episodic.model.document import load_graph, save_graph
 
 
 def memory_graph():
@@ -222,3 +223,22 @@ def test_unknown_direction_raises():
 
     with pytest.raises(ValueError):
         graph.neighbors(caller.id, direction="both")
+
+
+def test_load_graph_can_skip_payloads_without_losing_graph_structure(tmp_path):
+    graph = memory_graph()
+    caller = graph.add_node(hot_node("login", "login"))
+    callee = graph.add_node(hot_node("check", "check"))
+    graph.add_edge(Edge(edge_id(caller.id, callee.id, "calls"), "calls", caller.id, callee.id))
+    graph.put_payload(caller.id, b"source bytes")
+    path = tmp_path / "graph.json"
+    save_graph(path, "Code", graph)
+
+    name, without_payloads = load_graph(path, load_payloads=False)
+    _, with_payloads = load_graph(path)
+
+    assert name == "Code"
+    assert without_payloads.nodes == graph.nodes
+    assert without_payloads.edges == graph.edges
+    assert without_payloads.payloads == {}
+    assert with_payloads.payloads == {caller.id: b"source bytes"}

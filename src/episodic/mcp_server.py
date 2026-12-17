@@ -240,7 +240,7 @@ def list_nodes_tool(
     """List nodes in a registered graph, optionally filtered by type or label substring."""
     if isinstance(limit, bool) or limit < 1 or limit > _MAX_LIST_NODES_LIMIT:
         raise ValueError(f"limit must be between 1 and {_MAX_LIST_NODES_LIMIT}")
-    _graph_name, graph = load_graph(graph_store.resolve_registered_graph(name))
+    _graph_name, graph = load_graph(graph_store.resolve_registered_graph(name), load_payloads=False)
     needle = query.casefold() if query else None
     matches: list[NodeRecord] = []
     for hot in graph.nodes.values():
@@ -281,7 +281,7 @@ def neighbors_tool(
     direction: Direction = "out",
 ) -> NeighborsResult:
     """Return nodes one step from node without loading cold payloads."""
-    _graph_name, graph = load_graph(graph_store.resolve_registered_graph(name))
+    _graph_name, graph = load_graph(graph_store.resolve_registered_graph(name), load_payloads=False)
     neighbor_ids = graph.neighbors(node, edge_type=edge_type, direction=direction)
     items: list[NodeSummary] = [
         {"id": nid, "type": graph.nodes[nid].type, "label": graph.nodes[nid].label}

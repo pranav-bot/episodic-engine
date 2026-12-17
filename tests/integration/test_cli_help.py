@@ -126,11 +126,22 @@ def test_link_neighbors_and_merge(monkeypatch, tmp_path):
         ["link", "--name", "Code", "--source", login["id"], "--target", check["id"], "--type", "calls"],
     ).exit_code == 0
 
+    import episodic.cli.main as cli_main
+
+    original_load_graph = cli_main.load_graph
+    load_options = []
+
+    def observed_load_graph(path, **kwargs):
+        load_options.append(kwargs)
+        return original_load_graph(path, **kwargs)
+
+    monkeypatch.setattr(cli_main, "load_graph", observed_load_graph)
     neighbors = runner.invoke(
         app,
         ["neighbors", "--name", "Code", "--node", login["id"], "--edge-type", "calls"],
     )
     assert neighbors.exit_code == 0
+    assert load_options == [{"load_payloads": False}]
     assert f"{check['id']}\tCheck" in neighbors.stdout
 
     assert runner.invoke(app, ["ingest-node", "--source", str(other), "--name", "Docs"]).exit_code == 0
