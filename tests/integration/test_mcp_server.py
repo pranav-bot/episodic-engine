@@ -2158,10 +2158,20 @@ def _discover_mcp_tools(server=None):
     return {tool.name: tool for tool in asyncio.run(server.list_tools())}
 
 
+def _iter_schema_properties(tool):
+    schema = tool.input_schema or {}
+    for prop_name, prop_schema in schema.get("properties", {}).items():
+        yield prop_name, prop_schema
+    for def_name, definition in schema.get("$defs", {}).items():
+        for prop_name, prop_schema in definition.get("properties", {}).items():
+            yield f"{def_name}.{prop_name}", prop_schema
+
+
 def test_mcp_tool_descriptions_are_compact_and_within_budget():
     tools = _discover_mcp_tools()
 
     descriptions = {}
+    surfaces = []
     for name, tool in tools.items():
         description = (tool.description or "").strip()
         assert description, f"{name} must expose a non-empty description"
@@ -2170,34 +2180,35 @@ def test_mcp_tool_descriptions_are_compact_and_within_budget():
         assert "code-only" not in lowered
         assert '{"target"' not in description
         assert "[{" not in description
-        schema = tool.input_schema or {}
-        properties = list(schema.get("properties", {}).values())
-        for definition in schema.get("$defs", {}).values():
-            properties.extend(definition.get("properties", {}).values())
-        for prop_schema in properties:
+        surfaces.append((name, lowered))
+        for prop_name, prop_schema in _iter_schema_properties(tool):
             parameter_description = (prop_schema.get("description") or "").strip()
             assert parameter_description, f"{name} has a parameter without a description"
             assert parameter_description not in description, (
                 f"{name} repeats a parameter description in its tool description"
             )
+            surfaces.append((f"{name}.{prop_name}", parameter_description.lower()))
         descriptions[name] = description
 
-    assert sum(len(description) for description in descriptions.values()) <= 3000
+    assert sum(len(description) for description in descriptions.values()) <= 1800
+
+    # Tool and parameter descriptions should not repeat 40+ character boilerplate across tools/list.
+    for idx, (first_name, first_text) in enumerate(surfaces):
+        for second_name, second_text in surfaces[idx + 1 :]:
+            for start in range(max(0, len(first_text) - 39)):
+                snippet = first_text[start : start + 40]
+                assert snippet not in second_text, (
+                    f"{first_name} and {second_name} repeat boilerplate: {snippet!r}"
+                )
 
 
 def test_mcp_every_input_schema_property_has_a_description():
     tools = _discover_mcp_tools()
     for tool_name, tool in tools.items():
-        schema = tool.input_schema or {}
-        for prop_name, prop_schema in schema.get("properties", {}).items():
+        for prop_name, prop_schema in _iter_schema_properties(tool):
             description = (prop_schema.get("description") or "").strip()
             assert description, f"{tool_name}.{prop_name} must have a description"
             assert len(description) <= 700
-        for def_name, definition in schema.get("$defs", {}).items():
-            for prop_name, prop_schema in definition.get("properties", {}).items():
-                description = (prop_schema.get("description") or "").strip()
-                assert description, f"{tool_name}.{def_name}.{prop_name} must have a description"
-                assert len(description) <= 700
 
     link_properties = tools["ingest_file"].input_schema["$defs"]["LinkSpec"]["properties"]
     assert set(link_properties) == {"target", "type", "source"}
@@ -2253,7 +2264,7 @@ def test_mcp_parameter_descriptions_disambiguate_source_and_key_parameters():
         "self-contained",
         "heading-structured",
         "entrypoint",
-        "future sessions",
+        "usable as an entrypoint for future sessions",
         "{describes}",
         "{references}",
         "{calls}",
@@ -2269,16 +2280,26 @@ def test_mcp_tool_descriptions_keep_key_behavioral_cues():
         return (tools[tool_name].description or "").lower()
 
     context_graph = desc("create_context_graph")
-    for phrase in ("skeleton", "read file", "compact summary"):
+    for phrase in ("any domain", "skeleton", "read file", "compact summary"):
         assert phrase in context_graph
+    create_graph = desc("create_graph")
+    for phrase in ("any domain", "entrypoint", "ingest_file", "ingest_node", "link"):
+        assert phrase in create_graph
     ingest_file = desc("ingest_file")
     for phrase in (
+        "entrypoint",
         "source artifact",
         "read the source first",
         "<graph_dir>/context/",
         "source node",
     ):
         assert phrase in ingest_file
+    list_nodes = desc("list_nodes")
+    assert "hot-only" in list_nodes
+    assert "no cold payloads" in list_nodes
+    neighbors = desc("neighbors")
+    assert "get_payload" in neighbors
+    assert "hot summaries" in neighbors
     assert "destructive" in desc("delete_graph")
     merge = desc("merge_graphs")
     assert "non-destructive" in merge
@@ -2470,6 +2491,27 @@ def test_mcp_ingestion_guidance_is_compact_and_entrypoint_grade():
         assert phrase in guidance
     assert "code-only" not in guidance
     assert "entrypoint" in tools["create_graph"].description.lower()
+
+    all_tools_text = [(tool.description or "").lower() for tool in tools.values()]
+    all_tools_text.extend(
+        (prop_schema.get("description") or "").lower()
+        for tool in tools.values()
+        for _, prop_schema in _iter_schema_properties(tool)
+    )
+    joined_tools_text = "\n".join(all_tools_text)
+
+    for unique_clause in (
+        "detailed, self-contained, heading-structured",
+        "covering purpose, concepts/entities/apis",
+        "structure/relationships, constraints/decisions",
+        "edge cases/caveats, and source references",
+        "usable as an entrypoint for future sessions",
+        "for any domain (code, documents, notes, specs, assets, research)",
+        "created context document node id",
+    ):
+        assert joined_tools_text.count(unique_clause) == 1, (
+            f"{unique_clause!r} should appear once across tools/list"
+        )
 
 
 def test_mcp_tool_errors_use_machine_readable_codes(monkeypatch, tmp_path):
