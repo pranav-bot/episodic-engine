@@ -10,4 +10,4 @@ build/
 htmlcov/
 
 /temp-graph/
-/graphify-out/
+graphify-out/
