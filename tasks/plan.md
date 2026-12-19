@@ -6,7 +6,7 @@ This file exists so the default plan path matches the task list in [todo.md](./t
 
 ## Overview
 
-Ship the hot graph contract and one in-memory adjacency graph at `demo-graph/test-graph/adjacency.py`. Types live in `src/episodic/model/`. No corpus ingest, no search, no Neo4j, no Pydantic.
+Ship the hot graph contract and one in-memory adjacency graph at `src/episodic/model/adjacency.py`. Types live in `src/episodic/model/`. No corpus ingest, no search, no Neo4j, no Pydantic.
 
 ## Architecture Decisions
 
@@ -14,7 +14,7 @@ Ship the hot graph contract and one in-memory adjacency graph at `demo-graph/tes
 - SHA-256 fingerprint `v1` + type + source path + symbol or span
 - Adjacency maps keyed by node id and edge type
 - Payloads and merge conflicts in side maps, not on the hot node
-- Load the hyphenated demo path with `importlib`
+- Import `MemoryGraph` with `from episodic.model import MemoryGraph`
 
 ## Task List
 
@@ -43,7 +43,7 @@ Ship the hot graph contract and one in-memory adjacency graph at `demo-graph/tes
 
 | Risk | Impact | Mitigation |
 |---|---|---|
-| Second adjacency implementation | Contract drift | Only `demo-graph/test-graph/adjacency.py` |
+| Second adjacency implementation | Contract drift | Only `src/episodic/model/adjacency.py` |
 | Full edge scan inside `neighbors` | Traversal rule broken | Test map iteration raises |
 | Merge overwrites destination label | Conflict rule broken | Assert label and recorded conflict |
 

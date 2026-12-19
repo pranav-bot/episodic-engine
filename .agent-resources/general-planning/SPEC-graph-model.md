@@ -22,7 +22,7 @@ Define the graph Episodic stores so a caller can move from a node to its typed n
 - Typed edges. The set is `contains`, `imports`, `calls`, `references`, `describes`. That set is enough for this phase. A new type is a later spec change, not a runtime extension.
 - A hot record (id, type, label, neighbor index keys) separate from cold payload (file text, PDF bytes, image bytes, long summaries).
 - Provenance pointer on every node: source path plus a locator (line span, page, or byte span) when the extractor provides one.
-- The shipped in-memory graph at `demo-graph/test-graph/`, used by the demo and by tests. Adjacency is a map from node id to outgoing and incoming edges. Neo4j is not required to satisfy this spec.
+- The shipped in-memory graph at `src/episodic/model/adjacency.py` (`episodic.model.MemoryGraph`), used by callers and by tests. Adjacency is a map from node id to outgoing and incoming edges. Neo4j is not required to satisfy this spec.
 - Named-graph union rules used by `merge-graphs` (see Merge rule below). This is a union of two graphs, not cross-corpus entity resolution.
 
 **Out of scope**
@@ -44,7 +44,7 @@ Define the graph Episodic stores so a caller can move from a node to its typed n
 - Python 3.11+
 - Pydantic v2 for the contract models when implemented (not a current runtime dependency; adding it is an “ask first”)
 - pytest for contract tests
-- Shipped in-memory adjacency graph at `demo-graph/test-graph/`. No NetworkX requirement. Neo4j is out of this spec; see [05-storage-and-database-decision.md](./05-storage-and-database-decision.md) for the later indexed backend.
+- Shipped in-memory adjacency graph at `src/episodic/model/adjacency.py` (`from episodic.model import MemoryGraph`). No NetworkX requirement. Neo4j is out of this spec; see [05-storage-and-database-decision.md](./05-storage-and-database-decision.md) for the later indexed backend.
 
 ## Commands
 
@@ -63,14 +63,13 @@ There is no project linter configured. Do not add one inside this module without
 When implemented, keep the contract in one place:
 
 ```text
-demo-graph/test-graph/adjacency.py → shipped in-memory adjacency graph (demo and tests)
-demo-graph/test-graph/README.md    → how to load the demo graph
-src/episodic/model/                → node, edge, and merge types (new)
-tests/unit/test_graph_model.py     → loads demo-graph/test-graph/adjacency.py
+src/episodic/model/adjacency.py    → shipped in-memory adjacency graph (MemoryGraph)
+src/episodic/model/                → node, edge, and merge types
+tests/unit/test_graph_model.py     → imports MemoryGraph from episodic.model
 .agent-resources/SPEC-graph-model.md
 ```
 
-`demo-graph/test-graph/` is the graph that ships. Tests do not keep a second adjacency implementation under `tests/`. Load `adjacency.py` by file path (`importlib`), because the directory name contains hyphens and is not a Python package.
+`src/episodic/model/adjacency.py` is the graph that ships. Tests do not keep a second adjacency implementation. Callers import it with `from episodic.model import MemoryGraph`.
 
 Existing prototype stays where it is until a later migration: `src/episodic/graph.py`, `src/episodic/ingest/markdown_node.py`.
 
@@ -138,7 +137,7 @@ This is the boundary `corpus-ingestion` writes and `graph-search` reads. Tempora
 
 - Framework: pytest. Tests live in `tests/unit/test_graph_model.py`.
 - No coverage percentage gate in this repo. This module’s tests must cover the contract behaviors below, not a line quota.
-- Level: unit tests against `demo-graph/test-graph/adjacency.py`. No Neo4j, no filesystem corpus, no graphify.
+- Level: unit tests against `episodic.model.MemoryGraph`. No Neo4j, no filesystem corpus, no graphify.
 
 Required cases:
 
@@ -152,7 +151,7 @@ Required cases:
 
 ## Boundaries
 
-- **Always:** keep hot records free of source bodies; answer `neighbors` from the adjacency map in `demo-graph/test-graph/`; reject edge types outside the locked set; point ingestion and search at this spec instead of inventing a third JSON shape.
+- **Always:** keep hot records free of source bodies; answer `neighbors` from the adjacency map in `src/episodic/model/adjacency.py`; reject edge types outside the locked set; point ingestion and search at this spec instead of inventing a third JSON shape.
 - **Ask first:** adding Pydantic or Neo4j to `pyproject.toml`; adding an edge type; changing fingerprint inputs; deleting or rewriting `src/episodic/graph.py`.
 - **Never:** store PDF or image bytes on the hot node; scan all edges inside `neighbors`; commit secrets; weaken a failing contract test to make ingestion pass.
 
@@ -163,10 +162,10 @@ Required cases:
 - [ ] The same fingerprint produces the same node id across two inserts in one process.
 - [ ] A one-node neighbor query’s implementation does not iterate every edge (tested with a counter or by using an adjacency map only).
 - [ ] Provenance is present on every node created by the test builder.
-- [ ] `demo-graph/test-graph/adjacency.py` is the in-memory implementation imported by tests. There is no second copy under `tests/` or `src/episodic/model/`.
+- [ ] `src/episodic/model/adjacency.py` is the in-memory implementation imported by tests (`from episodic.model import MemoryGraph`). There is no second copy.
 - [ ] Writing an edge whose type is not one of the five locked types raises `ValueError`.
 - [ ] Merge of a conflicting label keeps the destination label and records a conflict.
 
 ## Open Questions
 
-None for this module. Edge types, fingerprint inputs, the shipped path `demo-graph/test-graph/`, and “Neo4j is not required here” are decided.
+None for this module. Edge types, fingerprint inputs, the shipped path `src/episodic/model/adjacency.py`, and “Neo4j is not required here” are decided.

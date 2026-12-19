@@ -17,7 +17,7 @@
 | Area | Path | Responsibility |
 |---|---|---|
 | **Hot Graph Contract** | `src/episodic/model/` | Frozen dataclasses (`HotNode`, `Edge`, `Provenance`, `MergeConflict`), locked `EDGE_TYPES` (`contains`, `imports`, `calls`, `references`, `describes`), SHA-256 `v1` fingerprints (`node_id`, `edge_id`), and `graph.json` serialization (`load_graph`, `save_graph`). |
-| **In-Memory Adjacency Engine** | `demo-graph/test-graph/adjacency.py` | `MemoryGraph` with bucketed `outgoing`/`incoming` maps (`neighbors` never scans all edges or reads `payloads`) and non-destructive `merge` (keeps destination label/type on conflict and records `MergeConflict` + `extra_provenance`). |
+| **In-Memory Adjacency Engine** | `src/episodic/model/adjacency.py` | `MemoryGraph` with bucketed `outgoing`/`incoming` maps (`neighbors` never scans all edges or reads `payloads`) and non-destructive `merge` (keeps destination label/type on conflict and records `MergeConflict` + `extra_provenance`). |
 | **Registry & Locking** | `src/episodic/graph.py` | Central `~/.episodic/graphs.json` registry, `managed_graph_directory`, safe `clean_graphs`/`delete_graph`/`delete_node`, atomic writes (`write_text_atomic` via `NamedTemporaryFile` + `os.replace`), and reentrant in-process + cross-process locking (`path_lock` via `RLock` + `fcntl.flock`). |
 | **Ingestion** | `src/episodic/ingest/` | `markdown_node.py` (`ingest_markdown_node`, `ingest_file_context` writing `<graph_dir>/context/*.md` and pruning stale chunks on re-ingest) and `folder.py` (`create_context_graph` initializing a directory/file skeleton with `contains` edges, without parsing file contents). |
 | **CLI** | `src/episodic/cli/main.py` | Typer CLI commands operating on registered graphs under `path_lock`. |
@@ -27,7 +27,7 @@
 
 ## Non-Obvious Conventions & Gotchas
 
-- **Single adjacency implementation:** Always load `MemoryGraph` via `episodic.model.document.memory_graph_class()` (uses `importlib` because `demo-graph/test-graph/` is hyphenated). Extend `demo-graph/test-graph/adjacency.py` instead of creating a second graph implementation.
+- **Single adjacency implementation:** Import `MemoryGraph` with `from episodic.model import MemoryGraph`. Extend `src/episodic/model/adjacency.py` instead of creating a second graph implementation.
 - **Locked edge types:** Only `contains`, `imports`, `calls`, `references`, and `describes` are valid in `Edge`. Update [SPEC-graph-model.md](./.agent-resources/general-planning/SPEC-graph-model.md) before adding a new edge type.
 - **Model package:** Put new model code in `src/episodic/model/`.
 - **Concurrency & HTTP boundaries:** Wrap any new read-modify-write operation on `graph.json` or `graphs.json` in `path_lock(...)` and persist with `write_text_atomic`. When `_HTTP_TRANSPORT` is active, confine `create_graph` writes inside `~/.episodic/graphs/`.

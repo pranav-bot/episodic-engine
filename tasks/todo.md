@@ -41,24 +41,23 @@ PRD: [.agent-resources/plans-and-prds/prds/2026-10-27-graph-model.md](../.agent-
 - [ ] A second edge type between the same pair is a different edge id
 - [ ] Re-adding the same fingerprint returns the same node id and does not duplicate the node
 - [ ] `neighbors` on an unknown id raises `KeyError`
-- [ ] Tests load `demo-graph/test-graph/adjacency.py` by file path
+- [ ] Tests import `MemoryGraph` from `episodic.model`
 - [ ] During `neighbors`, iterating the adjacency map raises if attempted (lookup by key only)
 
 **Verification:**
 
 - [ ] Tests pass: `python -m pytest tests/unit/test_graph_model.py -q`
 - [ ] Build succeeds: `python -c "import episodic.model"`
-- [ ] Manual check: `demo-graph/test-graph/README.md` shows the `importlib` load snippet
+- [ ] Manual check: `from episodic.model import MemoryGraph` loads `src/episodic/model/adjacency.py`
 
 **Dependencies:** Task 1
 
 **Files likely touched:**
 
-- `demo-graph/test-graph/adjacency.py`
-- `demo-graph/test-graph/README.md`
+- `src/episodic/model/adjacency.py`
 - `tests/unit/test_graph_model.py`
 
-**Estimated scope:** Medium: 3 files
+**Estimated scope:** Medium: 2 files
 
 ## Checkpoint: After Tasks 1-2
 
@@ -87,7 +86,7 @@ PRD: [.agent-resources/plans-and-prds/prds/2026-10-27-graph-model.md](../.agent-
 
 **Files likely touched:**
 
-- `demo-graph/test-graph/adjacency.py`
+- `src/episodic/model/adjacency.py`
 - `tests/unit/test_graph_model.py`
 
 **Estimated scope:** Small: 2 files
@@ -114,7 +113,7 @@ PRD: [.agent-resources/plans-and-prds/prds/2026-10-27-graph-model.md](../.agent-
 
 **Files likely touched:**
 
-- `demo-graph/test-graph/adjacency.py`
+- `src/episodic/model/adjacency.py`
 - `src/episodic/model/types.py`
 - `tests/unit/test_graph_model.py`
 

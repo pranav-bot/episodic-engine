@@ -57,7 +57,7 @@ Ingest one folder of mixed context and write a `graph-model` graph: code as stru
 - Python 3.11+ (`ast` for Python; existing Markdown parser for notes)
 - Typer CLI (`episodic` script already declared in `pyproject.toml`)
 - pytest
-- The adjacency graph shipped at `demo-graph/test-graph/` ([SPEC-graph-model.md](./SPEC-graph-model.md))
+- The adjacency graph shipped at `src/episodic/model/adjacency.py` ([SPEC-graph-model.md](./SPEC-graph-model.md))
 - A model organizer interface with no live provider. Tests inject a fake organizer. Choosing the live model is a later spec. Graphify is not a dependency.
 
 ## Commands
@@ -86,14 +86,14 @@ src/episodic/ingest/organize.py      → method ids and selection by file type
 src/episodic/ingest/corpus.py        → walk the folder and dispatch organizers
 src/episodic/ingest/merge.py         → CLI-facing wrapper around graph-model merge
 src/episodic/cli/main.py             → keep ingest-node; add ingest-corpus and merge-graphs
-demo-graph/test-graph/               → graph the commands write through
+src/episodic/model/adjacency.py    → graph the commands write through
 tests/fixtures/benchmark-repo/       → tiny Python repo: code + one md + one pdf + one png
 tests/unit/test_corpus_ingest.py
 tests/integration/test_corpus_ingest.py
 .agent-resources/SPEC-corpus-ingestion.md
 ```
 
-Named graphs persist as files the `demo-graph/test-graph` loader can read. Tests must not import graphify or call a live model.
+Named graphs persist as files `episodic.model.document.load_graph` can read. Tests must not import graphify or call a live model.
 
 ## Code Style
 
@@ -124,7 +124,7 @@ No coverage quota. Required behaviors are the success criteria.
 
 ## Boundaries
 
-- **Always:** assign one organizer method per file; write `graph-model` records through `demo-graph/test-graph`; keep source bytes out of hot nodes; build Markdown ingest on `markdown_node.py`; leave `episodic ingest-node` in place; skip vendor and VCS directories; make a second ingest of unchanged inputs a no-op on ids; keep one graph per `--name`.
+- **Always:** assign one organizer method per file; write `graph-model` records through `episodic.model.MemoryGraph`; keep source bytes out of hot nodes; build Markdown ingest on `markdown_node.py`; leave `episodic ingest-node` in place; skip vendor and VCS directories; make a second ingest of unchanged inputs a no-op on ids; keep one graph per `--name`.
 - **Ask first:** adding a model SDK or PDF library to `pyproject.toml`; choosing the live `model-context` provider; new organizer methods; changing which file types require a model; removing `--skip-assets`; changing merge so a conflict overwrites the destination label.
 - **Never:** replace or remove `episodic ingest-node`; require a model for `.py` or `.md`; drop a PDF or image with no provenance node (unless `--skip-assets` or `--code-only`); call a live model from tests; duplicate node ids for the same fingerprint; commit API keys; treat the whole repository text as one node; delete the `--from` graph during merge.
 
@@ -132,7 +132,7 @@ No coverage quota. Required behaviors are the success criteria.
 
 On `tests/fixtures/benchmark-repo`:
 
-- [ ] `episodic ingest-corpus --source tests/fixtures/benchmark-repo --name bench` exits 0 with no model configured and writes a graph loadable by `demo-graph/test-graph`.
+- [ ] `episodic ingest-corpus --source tests/fixtures/benchmark-repo --name bench` exits 0 with no model configured and writes a graph loadable by `episodic.model.document.load_graph`.
 - [ ] The graph contains at least one `file` node and one `symbol` node connected by `contains`, produced by `python-ast`.
 - [ ] The Markdown file is produced by `markdown-node` using `markdown_node.py`, not a second parser.
 - [ ] With no model, the PDF and the PNG each have a provenance node tagged `model_required`. With the fake model, those files are produced by `model-context` and still point at the source path.
