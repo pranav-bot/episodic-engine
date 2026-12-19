@@ -3,6 +3,8 @@
 Auto-updated on pushes to `master`.
 
 <!-- entries -->
+- 2026-12-20 `bf581ee` Merge pull request #62 from pranav-bot/integration/issue-29-list-nodes-pagination
+- 2026-12-20 `796ab7b` feat(mcp): paginate list_nodes with offset, total, and truncated
 - 2026-12-20 `ebb9b98` Merge pull request #61 from pranav-bot/integration/issue-52-docs
 - 2026-12-20 `14f2efa` docs(model): point active docs at episodic.model
 - 2026-12-20 `eb0bcf3` Merge pull request #60 from pranav-bot/integration/issue-51-remove-graphify-cache
