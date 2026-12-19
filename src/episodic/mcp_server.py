@@ -47,7 +47,6 @@ _MARKDOWN_GUIDANCE = (
     "Usable as an entrypoint for future sessions. Headings become chunks; optionally tag "
     "headings {describes}, {references}, {calls}, or {imports}."
 )
-_CONTEXT_ENRICH_STEPS = "ingest_file, ingest_node, and link"
 
 EdgeType = Literal["contains", "imports", "calls", "references", "describes"]
 Direction = Literal["out", "in"]
@@ -549,7 +548,7 @@ def _mcp_tool(fn: Callable[..., Any]) -> Callable[..., Any]:
 _CREATE_CONTEXT_GRAPH_DESCRIPTION = (
     "Initialize a registered graph for any domain from a folder's directory/file skeleton; this "
     "does not parse or read file bytes. Returns a compact summary. Explore with list_nodes and "
-    f"neighbors, then enrich with {_CONTEXT_ENRICH_STEPS}."
+    "neighbors, then enrich with ingest_file, ingest_node, and link."
 )
 _CREATE_GRAPH_DESCRIPTION = (
     f"Create an empty registered graph for any domain. Author {_ENTRYPOINT_CUE} via ingest_file, "
