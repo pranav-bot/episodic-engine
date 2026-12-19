@@ -3,6 +3,11 @@
 Auto-updated on pushes to `master`.
 
 <!-- entries -->
+- 2026-12-20 `aa5b5e1` Merge pull request #65 from pranav-bot/integration/issue-54-deduplicate-mcp-prompts
+- 2026-12-20 `46c09a2` Merge remote-tracking branch 'origin/master' into integration/issue-54-deduplicate-mcp-prompts
+- 2026-12-20 `c265388` refactor(mcp): inline single-use _CONTEXT_ENRICH_STEPS
+- 2026-12-20 `b1f161e` fix(mcp): address prompt deduplication review findings (#54)
+- 2026-12-20 `5b9c0e7` refactor(mcp): compose prompts without duplicate boilerplate (#54)
 - 2026-12-20 `a47c672` Merge pull request #63 from pranav-bot/integration/issue-53-annotated-defaults
 - 2026-12-20 `55ab965` fix(mcp): use Annotated defaults for clean_graphs and delete_node
 - 2026-12-20 `bf581ee` Merge pull request #62 from pranav-bot/integration/issue-29-list-nodes-pagination
