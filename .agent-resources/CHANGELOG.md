@@ -3,6 +3,11 @@
 Auto-updated on pushes to `master`.
 
 <!-- entries -->
+- 2026-12-20 `610ebc4` Merge pull request #49 from pranav-bot/integration/issue-24-mcp-descriptions
+- 2026-12-20 `e73ef2c` merge: issue #24 review fixes
+- 2026-12-20 `505e027` refactor(mcp): deduplicate tool description guidance
+- 2026-12-20 `2155ade` merge: issue #24 MCP tool and parameter descriptions
+- 2026-12-20 `a926518` feat(mcp): add precise tool and parameter descriptions
 - 2026-12-20 `27b86a1` Merge pull request #47 from pranav-bot/integration/issue-23-compact-instructions
 - 2026-12-20 `9f8540a` fix(mcp): refine decision-tree server instructions and profile tests
 - 2026-12-19 `cc45538` feat(mcp): tighten server instructions and scope by tool profile
