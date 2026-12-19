@@ -149,8 +149,8 @@ The `--tool-profile creation` profile excludes destructive tools. Destructive CL
 1. Explore the hot inventory with `list_nodes` and `neighbors` to discover paths and existing node IDs without loading cold payloads.
 2. Read the target source file directly.
 3. Add semantic context using the appropriate ingestion tool:
-   * **Existing Markdown files (`.md`):** Call `ingest_node(name, source, edge_type="contains")` to parse the file into a `document` node and heading `chunk` nodes under its parent directory.
-   * **Code and other artifacts (`.py`, `.ts`, `.rs`, `.pdf`, images, configs, etc.):** Author concise structured Markdown (headings become chunks and can end with `{describes}`, `{references}`, `{calls}`, or `{imports}`), and call `ingest_file(name, source, markdown, links=None)` — Episodic stores the generated `.md` context file inside `<graph_dir>/context/` (keeping the source repository untouched) and links `document --describes--> file` plus any verified `links`.
+   * **Existing Markdown files (`.md`):** Call `ingest_node(name, source, edge_type="contains")` to parse the file into a `document` node and heading `chunk` nodes, attaching it under its known parent directory (when present in the graph).
+   * **Code and other artifacts (`.py`, `.ts`, `.rs`, `.pdf`, images, configs, etc.):** Author detailed, self-contained, heading-structured entrypoint Markdown covering purpose, concepts/entities/APIs, structure/relationships, constraints/decisions, edge cases/caveats, and source references (headings become chunks and can end with `{describes}`, `{references}`, `{calls}`, or `{imports}`), and call `ingest_file(name, source, markdown, links=None)` — Episodic stores the generated `.md` context file inside `<graph_dir>/context/` (keeping the source repository untouched) and links `document --describes--> file` plus any verified `links`.
 4. Add or refine typed relationships (`contains`, `imports`, `calls`, `references`, `describes`) between existing nodes with `link(name, source, target, edge_type)`.
 
 ---
