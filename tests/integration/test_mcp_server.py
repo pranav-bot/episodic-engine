@@ -1962,6 +1962,15 @@ def _discover_mcp_tools(server=None):
     return {tool.name: tool for tool in asyncio.run(server.list_tools())}
 
 
+def _iter_schema_properties(tool):
+    schema = tool.input_schema or {}
+    for prop_name, prop_schema in schema.get("properties", {}).items():
+        yield prop_name, prop_schema
+    for def_name, definition in schema.get("$defs", {}).items():
+        for prop_name, prop_schema in definition.get("properties", {}).items():
+            yield f"{def_name}.{prop_name}", prop_schema
+
+
 def test_mcp_tool_descriptions_are_compact_and_within_budget():
     tools = _discover_mcp_tools()
 
@@ -1969,16 +1978,12 @@ def test_mcp_tool_descriptions_are_compact_and_within_budget():
     for name, tool in tools.items():
         description = (tool.description or "").strip()
         assert description, f"{name} must expose a non-empty description"
-        assert len(description) <= 700, f"{name} description is {len(description)} chars"
+        assert len(description) <= 300, f"{name} description is {len(description)} chars"
         lowered = description.lower()
         assert "code-only" not in lowered
         assert '{"target"' not in description
         assert "[{" not in description
-        schema = tool.input_schema or {}
-        properties = list(schema.get("properties", {}).values())
-        for definition in schema.get("$defs", {}).values():
-            properties.extend(definition.get("properties", {}).values())
-        for prop_schema in properties:
+        for _prop_name, prop_schema in _iter_schema_properties(tool):
             parameter_description = (prop_schema.get("description") or "").strip()
             assert parameter_description, f"{name} has a parameter without a description"
             assert parameter_description not in description, (
@@ -1986,22 +1991,26 @@ def test_mcp_tool_descriptions_are_compact_and_within_budget():
             )
         descriptions[name] = description
 
-    assert sum(len(description) for description in descriptions.values()) <= 3000
+    assert sum(len(description) for description in descriptions.values()) <= 1600
+
+    # Tool descriptions should not repeat 40+ character boilerplate clauses across tools/list.
+    description_items = list(descriptions.items())
+    for idx, (first_name, first_desc) in enumerate(description_items):
+        for second_name, second_desc in description_items[idx + 1 :]:
+            for start in range(max(0, len(first_desc) - 39)):
+                snippet = first_desc[start : start + 40]
+                assert snippet not in second_desc, (
+                    f"{first_name} and {second_name} repeat boilerplate: {snippet!r}"
+                )
 
 
 def test_mcp_every_input_schema_property_has_a_description():
     tools = _discover_mcp_tools()
     for tool_name, tool in tools.items():
-        schema = tool.input_schema or {}
-        for prop_name, prop_schema in schema.get("properties", {}).items():
+        for prop_name, prop_schema in _iter_schema_properties(tool):
             description = (prop_schema.get("description") or "").strip()
             assert description, f"{tool_name}.{prop_name} must have a description"
             assert len(description) <= 700
-        for def_name, definition in schema.get("$defs", {}).items():
-            for prop_name, prop_schema in definition.get("properties", {}).items():
-                description = (prop_schema.get("description") or "").strip()
-                assert description, f"{tool_name}.{def_name}.{prop_name} must have a description"
-                assert len(description) <= 700
 
     link_properties = tools["ingest_file"].input_schema["$defs"]["LinkSpec"]["properties"]
     assert set(link_properties) == {"target", "type", "source"}
@@ -2275,6 +2284,32 @@ def test_mcp_ingestion_guidance_is_compact_and_entrypoint_grade():
     assert "code-only" not in guidance
     assert "entrypoint" in tools["create_graph"].description.lower()
 
+    all_tools_text = [(tool.description or "").lower() for tool in tools.values()]
+    all_tools_text.extend(
+        (prop_schema.get("description") or "").lower()
+        for tool in tools.values()
+        for _, prop_schema in _iter_schema_properties(tool)
+    )
+    joined_tools_text = "\n".join(all_tools_text)
+
+    for unique_clause in (
+        "detailed, self-contained, heading-structured",
+        "concepts/entities/apis",
+        "edge cases/caveats",
+        "for any domain (code, documents, notes, specs, assets, research)",
+    ):
+        assert joined_tools_text.count(unique_clause) == 1, (
+            f"{unique_clause!r} should appear once across tools/list"
+        )
+    for creation_tool in ("create_context_graph", "create_graph", "ingest_file", "ingest_node"):
+        tool_text = (tools[creation_tool].description or "").lower()
+        assert "get_payload" not in tool_text
+        assert "hot summaries only" not in tool_text
+        assert "detailed, self-contained" not in tool_text
+
+    ingest_file_schema_text = json.dumps(tools["ingest_file"].input_schema).lower()
+    assert ingest_file_schema_text.count("created context document node id") == 1
+
 
 def test_mcp_tool_errors_use_machine_readable_codes(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
@@ -2494,6 +2529,16 @@ def test_mcp_instructions_are_compact_and_scoped_by_tool_profile():
         assert tool_name in all_instructions
     for tool_name in unavailable_tools:
         assert tool_name not in creation_instructions
+
+    creation_tools_list = asyncio.run(creation_server.list_tools())
+    creation_surface = "\n".join(
+        f"{tool.description or ''}\n{json.dumps(tool.input_schema or {})}"
+        for tool in creation_tools_list
+    )
+    for tool_name in unavailable_tools:
+        assert tool_name not in creation_surface, (
+            f"creation profile tools/list leaked unavailable tool {tool_name!r}"
+        )
 
 
 def test_mcp_instructions_guide_domain_neutral_workflow_and_hot_cold_rules():

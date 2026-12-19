@@ -33,18 +33,21 @@ _HTTP_TRANSPORT: contextvars.ContextVar[bool] = contextvars.ContextVar("_HTTP_TR
 _HTTP_WORKSPACE: contextvars.ContextVar[Path | None] = contextvars.ContextVar("_HTTP_WORKSPACE", default=None)
 _MAX_LIST_NODES_LIMIT = 2000
 
+_REGISTERED_GRAPH = "registered graph"
+_REGISTERED_GRAPH_NAME_DESCRIPTION = f"{_REGISTERED_GRAPH.capitalize()} name."
+_CREATE_GRAPH_NAME_DESCRIPTION = f"{_REGISTERED_GRAPH.capitalize()} name to create."
+_ANY_DOMAIN = "any domain"
+_ANY_DOMAIN_SCOPE = f"{_ANY_DOMAIN} (code, documents, notes, specs, assets, research)"
+_EDGE_TYPE_OPTIONS = "contains, imports, calls, references, or describes"
+_VERIFIED_TYPED_LINKS = "verified typed links"
 _ENTRYPOINT_GUIDANCE = (
     "detailed, self-contained, heading-structured entrypoint context covering purpose, "
     "concepts/entities/APIs, structure/relationships, constraints/decisions, edge cases/caveats, "
     "and source references."
 )
-_ANY_DOMAIN_ENTRYPOINT_GUIDANCE = (
-    "For any domain (code, documents, notes, specs, assets, research), author "
-    + _ENTRYPOINT_GUIDANCE
-)
 _MARKDOWN_GUIDANCE = (
-    _ANY_DOMAIN_ENTRYPOINT_GUIDANCE
-    + " Usable as an entrypoint for future sessions. Headings become chunks; optionally tag "
+    f"For {_ANY_DOMAIN_SCOPE}, author {_ENTRYPOINT_GUIDANCE} "
+    "Usable for future sessions. Headings become chunks; optionally tag "
     "headings {describes}, {references}, {calls}, or {imports}."
 )
 
@@ -67,7 +70,7 @@ class LinkSpec(TypedDict):
     target: Annotated[str, Field(description="Target node ID.")]
     type: Annotated[
         EdgeType,
-        Field(description="Typed edge to add: contains, imports, calls, references, or describes."),
+        Field(description=f"Typed edge to add: {_EDGE_TYPE_OPTIONS}."),
     ]
     source: NotRequired[
         Annotated[
@@ -215,7 +218,7 @@ def _http_workspace_path(path: str) -> Path:
 
 
 def create_context_graph_tool(
-    name: Annotated[str, Field(description="Registered graph name to create.")],
+    name: Annotated[str, Field(description=_CREATE_GRAPH_NAME_DESCRIPTION)],
     folder: Annotated[
         str,
         Field(description="Path to the folder to initialize as a directory/file skeleton."),
@@ -240,7 +243,7 @@ def list_graphs_tool() -> ListGraphsResult:
 
 
 def create_graph_tool(
-    name: Annotated[str, Field(description="Registered graph name to create.")],
+    name: Annotated[str, Field(description=_CREATE_GRAPH_NAME_DESCRIPTION)],
     directory: Annotated[
         str | None,
         Field(
@@ -273,7 +276,7 @@ def create_graph_tool(
 
 
 def ingest_node_tool(
-    name: Annotated[str, Field(description="Registered graph name.")],
+    name: Annotated[str, Field(description=_REGISTERED_GRAPH_NAME_DESCRIPTION)],
     source: Annotated[str, Field(description="File path to the Markdown file to ingest.")],
     edge_type: Annotated[
         EdgeType,
@@ -291,7 +294,7 @@ def ingest_node_tool(
 
 
 def ingest_file_tool(
-    name: Annotated[str, Field(description="Registered graph name.")],
+    name: Annotated[str, Field(description=_REGISTERED_GRAPH_NAME_DESCRIPTION)],
     source: Annotated[
         str,
         Field(description="File path to the source artifact being documented and cited."),
@@ -304,8 +307,8 @@ def ingest_file_tool(
         list[LinkSpec] | None,
         Field(
             description=(
-                "Optional verified typed links from the created context document or explicit "
-                "node IDs; omit LinkSpec source to use the created context document node ID."
+                f"Optional {_VERIFIED_TYPED_LINKS} from the created context document or explicit "
+                "node IDs."
             )
         ),
     ] = None,
@@ -317,7 +320,7 @@ def ingest_file_tool(
 
 
 def list_nodes_tool(
-    name: Annotated[str, Field(description="Registered graph name.")],
+    name: Annotated[str, Field(description=_REGISTERED_GRAPH_NAME_DESCRIPTION)],
     node_type: Annotated[
         str | None,
         Field(description="Optional node type filter, e.g. directory, file, document, or chunk."),
@@ -363,12 +366,12 @@ def list_nodes_tool(
 
 
 def link_tool(
-    name: Annotated[str, Field(description="Registered graph name.")],
+    name: Annotated[str, Field(description=_REGISTERED_GRAPH_NAME_DESCRIPTION)],
     source: Annotated[str, Field(description="Source node ID (not a file path).")],
     target: Annotated[str, Field(description="Target node ID.")],
     edge_type: Annotated[
         EdgeType,
-        Field(description="Edge type to add: contains, imports, calls, references, or describes."),
+        Field(description=f"Edge type to add: {_EDGE_TYPE_OPTIONS}."),
     ],
 ) -> LinkResult:
     """Add one verified typed edge between two existing nodes in a registered graph."""
@@ -383,15 +386,11 @@ def link_tool(
 
 
 def neighbors_tool(
-    name: Annotated[str, Field(description="Registered graph name.")],
+    name: Annotated[str, Field(description=_REGISTERED_GRAPH_NAME_DESCRIPTION)],
     node: Annotated[str, Field(description="Node ID whose neighbors to return.")],
     edge_type: Annotated[
         EdgeType | None,
-        Field(
-            description=(
-                "Optional edge type filter: contains, imports, calls, references, or describes."
-            )
-        ),
+        Field(description=f"Optional edge type filter: {_EDGE_TYPE_OPTIONS}."),
     ] = None,
     direction: Annotated[
         Direction,
@@ -409,7 +408,7 @@ def neighbors_tool(
 
 
 def get_payload_tool(
-    name: Annotated[str, Field(description="Registered graph name.")],
+    name: Annotated[str, Field(description=_REGISTERED_GRAPH_NAME_DESCRIPTION)],
     node: Annotated[
         str,
         Field(description="Node ID whose provenance and stored cold payload to return."),
@@ -490,7 +489,7 @@ def clean_graphs_tool(
 
 
 def delete_node_tool(
-    name: str = Field(..., description="Registered graph name."),
+    name: str = Field(..., description=_REGISTERED_GRAPH_NAME_DESCRIPTION),
     node: str = Field(..., description="Node ID of the node to delete."),
     cascade: bool = Field(True, description="Also remove unreferenced child chunk nodes."),
 ) -> DeleteNodeResult:
@@ -550,19 +549,17 @@ def _mcp_tool(fn: Callable[..., Any]) -> Callable[..., Any]:
 
 
 _CREATE_CONTEXT_GRAPH_DESCRIPTION = (
-    "Initialize a registered graph from a folder's directory/file skeleton; this does not parse "
-    "or read file bytes. Returns a compact summary. Explore with list_nodes and neighbors, then "
-    "enrich with ingest_file, ingest_node, and link. " + _ANY_DOMAIN_ENTRYPOINT_GUIDANCE
+    f"Initialize a {_REGISTERED_GRAPH} from a folder's directory/file skeleton; this does not "
+    "parse or read file bytes. Returns a compact summary. Explore with list_nodes and "
+    "neighbors, then enrich with ingest_file, ingest_node, and link."
 )
 _CREATE_GRAPH_DESCRIPTION = (
-    "Create an empty registered graph for any domain. Add context with ingest_file: "
-    + _ENTRYPOINT_GUIDANCE
-    + " Ingest Markdown documents with ingest_node and add verified typed links with link. "
-    "list_nodes and neighbors return hot summaries only; use get_payload for stored text."
+    f"Create an empty {_REGISTERED_GRAPH} for {_ANY_DOMAIN}. Add entrypoint context with "
+    f"ingest_file, Markdown documents with ingest_node, and {_VERIFIED_TYPED_LINKS} with link."
 )
 _INGEST_FILE_DESCRIPTION = (
-    "Ingest any source artifact into a registered graph. Read the source first, then supply "
-    "Markdown to save under <graph_dir>/context/ and link to the source node."
+    f"Ingest any source artifact into a {_REGISTERED_GRAPH}. Read the source first, then "
+    "supply Markdown to save under <graph_dir>/context/ and link to the source node."
 )
 create_context_graph_tool.__doc__ = _CREATE_CONTEXT_GRAPH_DESCRIPTION
 create_graph_tool.__doc__ = _CREATE_GRAPH_DESCRIPTION
