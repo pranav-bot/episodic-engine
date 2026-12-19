@@ -2215,3 +2215,101 @@ def test_creation_tool_profile_exposes_only_creation_and_inspection_tools(monkey
     assert seen_kwargs == [{"tool_profile": "creation"}]
     assert calls == [{"transport": "stdio"}]
 
+
+def test_mcp_instructions_are_compact_and_scoped_by_tool_profile():
+    default_server = build_server()
+    all_server = build_server(tool_profile="all")
+    creation_server = build_server(tool_profile="creation")
+
+    all_instructions = all_server.instructions or ""
+    creation_instructions = creation_server.instructions or ""
+
+    assert default_server.instructions == all_instructions
+    assert 0 < len(all_instructions) <= 700
+    assert 0 < len(creation_instructions) < len(all_instructions)
+
+    all_tools = {tool.name for tool in asyncio.run(all_server.list_tools())}
+    creation_tools = {tool.name for tool in asyncio.run(creation_server.list_tools())}
+    unavailable_tools = all_tools - creation_tools
+    assert unavailable_tools == {
+        "get_payload",
+        "merge_graphs",
+        "delete_graph",
+        "delete_node",
+        "clean_graphs",
+    }
+    for tool_name in unavailable_tools:
+        assert tool_name not in creation_instructions
+
+
+def test_mcp_instructions_guide_domain_neutral_workflow_and_hot_cold_rules():
+    creation_instructions = build_server(tool_profile="creation").instructions or ""
+    all_instructions = build_server(tool_profile="all").instructions or ""
+
+    for instructions in (creation_instructions, all_instructions):
+        lower = instructions.lower()
+        assert "any domain" in lower
+        for domain_term in ("code", "docs", "notes", "specs"):
+            assert domain_term in lower
+        for code_only_term in ("code-only", "python", "typescript"):
+            assert code_only_term not in lower
+
+        for tool_name in (
+            "create_context_graph",
+            "create_graph",
+            "list_nodes",
+            "neighbors",
+            "ingest_node",
+            "ingest_file",
+            "link",
+        ):
+            assert tool_name in instructions
+
+        init_end = max(
+            instructions.index("create_context_graph"),
+            instructions.index("create_graph"),
+        )
+        explore_start = min(
+            instructions.index("list_nodes"),
+            instructions.index("neighbors"),
+        )
+        explore_end = max(
+            instructions.index("list_nodes"),
+            instructions.index("neighbors"),
+        )
+        enrich_start = min(
+            instructions.index("ingest_node"),
+            instructions.index("ingest_file"),
+            instructions.index("link"),
+        )
+        assert init_end < explore_start
+        assert explore_end < enrich_start
+
+        assert "skeleton" in lower
+        assert "empty" in lower
+        assert 'on_exists="refresh"' in instructions
+        assert '"overwrite"' in instructions
+        assert instructions.index('on_exists="refresh"') < instructions.index('"overwrite"')
+        assert "prefer" in lower
+
+        for entrypoint_term in (
+            "detailed",
+            "self-contained",
+            "heading",
+            "entrypoint",
+            "purpose",
+            "relationships",
+            "constraints",
+            "edge cases",
+            "{edge_type}",
+            "links",
+        ):
+            assert entrypoint_term in lower
+
+    all_lower = all_instructions.lower()
+    assert "hot-only" in all_lower
+    assert "cold" in all_lower
+    assert "get_payload" in all_instructions
+    assert all_lower.index("hot-only") < all_instructions.index("get_payload")
+    assert all_lower.rindex("list_nodes") < all_instructions.index("get_payload")
+    assert all_lower.rindex("neighbors") < all_instructions.index("get_payload")
