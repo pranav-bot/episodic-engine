@@ -3,6 +3,8 @@
 Auto-updated on pushes to `master`.
 
 <!-- entries -->
+- 2026-12-20 `bf2d714` Merge pull request #58 from pranav-bot/integration/issue-50-memory-graph
+- 2026-12-20 `01eda85` feat(model): ship MemoryGraph inside episodic.model
 - 2026-12-20 `f770d10` Merge pull request #57 from pranav-bot/integration/issue-55-delete-graph-yes
 - 2026-12-20 `7dd1ecd` merge: issue #55 delete-graph --yes flag and help text
 - 2026-12-20 `4a42ae4` feat(cli): add --yes flag to delete-graph and clarify cleanup help
