@@ -3,6 +3,9 @@
 Auto-updated on pushes to `master`.
 
 <!-- entries -->
+- 2026-12-20 `38a081f` Merge pull request #59 from pranav-bot/integration/issue-56-persist-graph-before-context
+- 2026-12-20 `fafcd41` merge: issue #56 persist graph.json before context files
+- 2026-12-20 `5cda04b` fix(ingest): save graph.json before writing context markdown
 - 2026-12-20 `bf2d714` Merge pull request #58 from pranav-bot/integration/issue-50-memory-graph
 - 2026-12-20 `01eda85` feat(model): ship MemoryGraph inside episodic.model
 - 2026-12-20 `f770d10` Merge pull request #57 from pranav-bot/integration/issue-55-delete-graph-yes
