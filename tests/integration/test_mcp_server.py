@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 import json
 from pathlib import Path
 
@@ -6,7 +7,14 @@ import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
 import episodic.graph as graph_store
-from episodic.mcp_server import build_server, create_context_graph_tool, main, parse_args
+from episodic.mcp_server import (
+    build_server,
+    clean_graphs_tool,
+    create_context_graph_tool,
+    delete_node_tool,
+    main,
+    parse_args,
+)
 from episodic.model.identity import node_id
 
 
@@ -902,6 +910,58 @@ def test_mcp_delete_node_and_clean_graphs_remove_owned_artifacts(monkeypatch, tm
     _call_tool(server, "delete_graph", {"name": "Managed"})
     assert not graph_path.parent.exists()
     assert extra_source.is_file()
+
+
+def test_clean_graphs_tool_omitted_dry_run_removes_stale_entry_and_orphan(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    registry = Path(graph_store.registry_path())
+    stale = graph_store.managed_graph_directory("stale", registry) / "graph.json"
+    stale.parent.mkdir(parents=True)
+    stale.write_text("{}\n", encoding="utf-8")
+    graph_store.register_graph(stale, registry)
+    stale.unlink()
+    orphan = graph_store.managed_graph_directory("orphan", registry)
+    orphan.mkdir()
+    (orphan / "context").mkdir()
+
+    cleaned = clean_graphs_tool()
+
+    assert cleaned["dry_run"] is False
+    assert cleaned["removed_registry_entries"] == [str(stale.resolve())]
+    assert cleaned["removed_directories"] == sorted(
+        [str(stale.parent.resolve()), str(orphan.resolve())]
+    )
+    assert not orphan.exists()
+    assert not stale.parent.exists()
+    assert str(stale.resolve()) not in json.loads(registry.read_text(encoding="utf-8"))
+
+
+def test_delete_node_tool_omitted_cascade_removes_document_and_chunks(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    server = build_server()
+    _call_tool(server, "create_graph", {"name": "Managed"})
+    source = tmp_path / "repository" / "module.ts"
+    source.parent.mkdir()
+    source.write_text("export const value = 1;\n", encoding="utf-8")
+    ingested = _call_tool(
+        server,
+        "ingest_file",
+        {"name": "Managed", "source": str(source), "markdown": "# Context\n\nBody.\n"},
+    )
+
+    deleted = delete_node_tool("Managed", ingested["document_id"])
+
+    assert deleted["deleted"] == ingested["document_id"]
+    assert set(deleted["removed_nodes"]) == {ingested["document_id"], *ingested["chunk_ids"]}
+    assert deleted["removed_edges"] == len(ingested["chunk_ids"]) + 1
+    assert deleted["removed_context_files"] == [ingested["context_path"]]
+    assert not Path(ingested["context_path"]).exists()
+    assert source.is_file()
+    assert ingested["document_id"] not in {
+        node["id"] for node in _call_tool(server, "list_nodes", {"name": "Managed"})["nodes"]
+    }
+    assert inspect.signature(delete_node_tool).parameters["cascade"].default is True
+    assert inspect.signature(clean_graphs_tool).parameters["dry_run"].default is False
 
 
 def test_mcp_delete_node_reports_not_found_without_changing_graph(monkeypatch, tmp_path):
@@ -2034,6 +2094,29 @@ def test_mcp_schemas_advertise_typed_enums_and_structured_outputs():
     assert tools["clean_graphs"].annotations.destructive_hint is True
     assert tools["delete_node"].input_schema["properties"]["cascade"]["description"]
     assert tools["clean_graphs"].input_schema["properties"]["dry_run"]["description"]
+    delete_node_schema = tools["delete_node"].input_schema
+    assert delete_node_schema["required"] == ["name", "node"]
+    assert delete_node_schema["properties"]["name"] == {
+        "description": "Registered graph name.",
+        "title": "Name",
+        "type": "string",
+    }
+    assert delete_node_schema["properties"]["node"] == {
+        "description": "Node ID of the node to delete.",
+        "title": "Node",
+        "type": "string",
+    }
+    assert delete_node_schema["properties"]["cascade"]["description"] == (
+        "Also remove unreferenced child chunk nodes."
+    )
+    assert delete_node_schema["properties"]["cascade"]["type"] == "boolean"
+    assert delete_node_schema["properties"]["cascade"]["default"] is True
+    assert "cascade" not in delete_node_schema["required"]
+    dry_run_schema = tools["clean_graphs"].input_schema["properties"]["dry_run"]
+    assert dry_run_schema["description"] == "Preview cleanup candidates without changing files."
+    assert dry_run_schema["type"] == "boolean"
+    assert dry_run_schema["default"] is False
+    assert "dry_run" not in tools["clean_graphs"].input_schema.get("required", [])
     assert list(tools["create_context_graph"].input_schema["properties"]) == ["name", "folder", "on_exists"]
     assert list(tools["ingest_node"].input_schema["properties"]) == ["name", "source", "edge_type"]
     assert list(tools["ingest_file"].input_schema["properties"]) == ["name", "source", "markdown", "links"]
