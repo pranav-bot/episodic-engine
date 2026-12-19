@@ -660,7 +660,7 @@ def test_server_exposes_all_episodic_tools_over_mcp(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     server = build_server()
 
-    names = {tool.name for tool in asyncio.run(server.list_tools())}
+    names = set(_discover_mcp_tools(server))
     assert names == {
         "create_context_graph",
         "list_graphs",
@@ -1799,7 +1799,7 @@ def test_live_uvicorn_tcp_http_and_sse_auth_and_handshake(
 
 def test_mcp_schemas_advertise_typed_enums_and_structured_outputs():
     server = build_server()
-    tools = {tool.name: tool for tool in asyncio.run(server.list_tools())}
+    tools = _discover_mcp_tools(server)
 
     assert list(tools["delete_node"].input_schema["properties"]) == ["name", "node", "cascade"]
     assert "deleted" in tools["delete_node"].output_schema["properties"]
@@ -1838,6 +1838,139 @@ def test_mcp_schemas_advertise_typed_enums_and_structured_outputs():
     assert "initialize" in tools["create_context_graph"].description.lower()
     assert "does not parse" in tools["create_context_graph"].description.lower()
     assert "ingest_node" in (server.instructions or "")
+
+
+def _discover_mcp_tools(server=None):
+    server = server or build_server()
+    return {tool.name: tool for tool in asyncio.run(server.list_tools())}
+
+
+def test_mcp_tool_descriptions_are_compact_and_within_budget():
+    tools = _discover_mcp_tools()
+
+    descriptions = {}
+    for name, tool in tools.items():
+        description = (tool.description or "").strip()
+        assert description, f"{name} must expose a non-empty description"
+        assert len(description) <= 700, f"{name} description is {len(description)} chars"
+        lowered = description.lower()
+        assert "code-only" not in lowered
+        assert '{"target"' not in description
+        assert "[{" not in description
+        schema = tool.input_schema or {}
+        properties = list(schema.get("properties", {}).values())
+        for definition in schema.get("$defs", {}).values():
+            properties.extend(definition.get("properties", {}).values())
+        for prop_schema in properties:
+            parameter_description = (prop_schema.get("description") or "").strip()
+            assert parameter_description, f"{name} has a parameter without a description"
+            assert parameter_description not in description, (
+                f"{name} repeats a parameter description in its tool description"
+            )
+        descriptions[name] = description
+
+    assert sum(len(description) for description in descriptions.values()) <= 3000
+
+
+def test_mcp_every_input_schema_property_has_a_description():
+    tools = _discover_mcp_tools()
+    for tool_name, tool in tools.items():
+        schema = tool.input_schema or {}
+        for prop_name, prop_schema in schema.get("properties", {}).items():
+            description = (prop_schema.get("description") or "").strip()
+            assert description, f"{tool_name}.{prop_name} must have a description"
+            assert len(description) <= 700
+        for def_name, definition in schema.get("$defs", {}).items():
+            for prop_name, prop_schema in definition.get("properties", {}).items():
+                description = (prop_schema.get("description") or "").strip()
+                assert description, f"{tool_name}.{def_name}.{prop_name} must have a description"
+                assert len(description) <= 700
+
+    link_properties = tools["ingest_file"].input_schema["$defs"]["LinkSpec"]["properties"]
+    assert set(link_properties) == {"target", "type", "source"}
+
+
+def test_mcp_parameter_descriptions_disambiguate_source_and_key_parameters():
+    tools = _discover_mcp_tools()
+
+    def prop(tool_name, prop_name):
+        return tools[tool_name].input_schema["properties"][prop_name]["description"].lower()
+
+    assert "file path" in prop("ingest_node", "source")
+    assert "file path" in prop("ingest_file", "source")
+    link_source = prop("link", "source")
+    assert "node id" in link_source
+    assert "not a file path" in link_source
+    assert "node id" in prop("link", "target")
+    assert "graph name" in prop("merge_graphs", "source")
+    assert "graph name" in prop("merge_graphs", "into")
+
+    link_spec = tools["ingest_file"].input_schema["$defs"]["LinkSpec"]["properties"]
+    assert "node id" in link_spec["target"]["description"].lower()
+    assert "node id" in link_spec["source"]["description"].lower()
+    assert "optional" in link_spec["source"]["description"].lower()
+    assert (
+        "defaults to the created context document node id"
+        in link_spec["source"]["description"].lower()
+    )
+
+    node_type = prop("list_nodes", "node_type")
+    for value in ("directory", "file", "document", "chunk"):
+        assert value in node_type
+    query = prop("list_nodes", "query")
+    assert "case-insensitive" in query
+    assert "label substring" in query
+    assert "not a file path" in query
+    limit = prop("list_nodes", "limit")
+    assert "1" in limit and "2000" in limit
+
+    on_exists = prop("create_context_graph", "on_exists")
+    for phrase in ("error", "fail", "refresh", "skeleton", "enrich", "overwrite", "rebuild"):
+        assert phrase in on_exists
+
+    assert "node id" in prop("neighbors", "node")
+    assert "optional" in prop("neighbors", "edge_type")
+    direction = prop("neighbors", "direction")
+    assert "out" in direction and "in" in direction
+
+    markdown = prop("ingest_file", "markdown")
+    for phrase in (
+        "any domain",
+        "detailed",
+        "self-contained",
+        "heading-structured",
+        "entrypoint",
+        "future sessions",
+        "{describes}",
+        "{references}",
+        "{calls}",
+        "{imports}",
+    ):
+        assert phrase in markdown
+
+
+def test_mcp_tool_descriptions_keep_key_behavioral_cues():
+    tools = _discover_mcp_tools()
+
+    def desc(tool_name):
+        return (tools[tool_name].description or "").lower()
+
+    context_graph = desc("create_context_graph")
+    for phrase in ("skeleton", "read file", "compact summary"):
+        assert phrase in context_graph
+    ingest_file = desc("ingest_file")
+    for phrase in (
+        "source artifact",
+        "read the source first",
+        "<graph_dir>/context/",
+        "source node",
+    ):
+        assert phrase in ingest_file
+    assert "destructive" in desc("delete_graph")
+    merge = desc("merge_graphs")
+    assert "non-destructive" in merge
+    assert "keeps destination values" in merge
+    assert "conflict" in merge
 
 
 @pytest.mark.parametrize("ingest_tool", ["ingest_file", "ingest_node"])
@@ -1982,7 +2115,7 @@ def test_mcp_ingestion_ignores_headings_inside_fenced_blocks(
 
 def test_mcp_ingestion_guidance_is_compact_and_entrypoint_grade():
     server = build_server()
-    tools = {tool.name: tool for tool in asyncio.run(server.list_tools())}
+    tools = _discover_mcp_tools(server)
     instructions = server.instructions or ""
     ingestion_description = tools["ingest_file"].description or ""
     markdown_description = (
