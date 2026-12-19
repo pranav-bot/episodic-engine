@@ -3,6 +3,9 @@
 Auto-updated on pushes to `master`.
 
 <!-- entries -->
+- 2026-12-20 `eb0117e` Merge pull request #66 from pranav-bot/integration/issue-64-graph-cleanup
+- 2026-12-20 `200a677` fix(mcp): keep TypedDict on typing_extensions for Python 3.11
+- 2026-12-20 `7ae704c` fix(graph): drop stale conflicts and write context files before save
 - 2026-12-20 `aa5b5e1` Merge pull request #65 from pranav-bot/integration/issue-54-deduplicate-mcp-prompts
 - 2026-12-20 `46c09a2` Merge remote-tracking branch 'origin/master' into integration/issue-54-deduplicate-mcp-prompts
 - 2026-12-20 `c265388` refactor(mcp): inline single-use _CONTEXT_ENRICH_STEPS
