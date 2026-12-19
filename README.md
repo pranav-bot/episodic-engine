@@ -9,7 +9,7 @@
 * **Hot Structure vs. Cold Payloads:** [`HotNode`](src/episodic/model/types.py) records hold only `id`, `type`, `label`, and `provenance_ref` (`source_path`, `locator`). Raw Markdown/file bodies live separately in `payloads` (or on disk) and are never read during neighbor traversal.
 * **Deterministic Fingerprints:** [`node_id`](src/episodic/model/identity.py) and [`edge_id`](src/episodic/model/identity.py) compute SHA-256 hashes over a fixed `v1` tuple layout so re-ingesting unchanged files produces identical IDs without duplicate nodes.
 * **Locked Edge Types:** Edges are strictly validated against five types: `contains`, `imports`, `calls`, `references`, and `describes`.
-* **O(1) Adjacency Lookups:** [`MemoryGraph`](demo-graph/test-graph/adjacency.py) indexes `outgoing` and `incoming` neighbors by `node_id` and `edge_type`—`neighbors()` never scans all edges.
+* **O(1) Adjacency Lookups:** [`MemoryGraph`](src/episodic/model/adjacency.py) indexes `outgoing` and `incoming` neighbors by `node_id` and `edge_type`—`neighbors()` never scans all edges.
 * **Non-Destructive Graph Merging:** Merging graph `B` into graph `A` copies new nodes, edges, and missing payloads while leaving `B` unchanged. On a `label` or `type` clash for the same node ID, `A`'s value stays, `B`'s provenance is preserved in `extra_provenance`, and a `MergeConflict` is recorded.
 * **Atomic, Lock-Safe Persistence:** Graphs are registered in `~/.episodic/graphs.json` and written via `NamedTemporaryFile` + `os.replace` under a reentrant `threading.RLock` + `fcntl.flock` lock (`path_lock`).
 
@@ -161,7 +161,6 @@ The `--tool-profile creation` profile excludes destructive tools. Destructive CL
 episodic-engine/
 ├── AGENTS.md                        # Agent instructions, conventions, and .agent-resources pointers
 ├── pyproject.toml                   # Package metadata, dependencies (mcp, typer), scripts
-├── demo-graph/test-graph/           # Shipped MemoryGraph adjacency implementation
 ├── src/episodic/
 │   ├── graph.py                     # Registry (~/.episodic/graphs.json), path_lock, atomic writes
 │   ├── mcp_server.py                # Stdio / Streamable HTTP / SSE MCP server (11 tools)
@@ -172,7 +171,8 @@ episodic-engine/
 │   └── model/
 │       ├── types.py                 # HotNode, Edge, Provenance, MergeConflict, locked EDGE_TYPES
 │       ├── identity.py              # SHA-256 v1 node_id / edge_id fingerprints
-│       └── document.py              # graph.json load/save & MemoryGraph loader
+│       ├── adjacency.py             # MemoryGraph outgoing/incoming maps
+│       └── document.py              # graph.json load/save
 ├── tests/
 │   ├── unit/                        # Hot-graph contract & adjacency tests
 │   └── integration/                 # CLI, registry, Markdown/folder ingest, and MCP tests
