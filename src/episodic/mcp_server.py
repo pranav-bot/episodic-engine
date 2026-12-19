@@ -139,6 +139,8 @@ class ListNodesResult(TypedDict):
     name: str
     count: int
     nodes: list[NodeRecord]
+    total: int
+    truncated: bool
 
 
 class LinkResult(TypedDict):
@@ -336,30 +338,44 @@ def list_nodes_tool(
             description=f"Maximum nodes to return, from 1 to {_MAX_LIST_NODES_LIMIT} (default 100)."
         ),
     ] = 100,
+    offset: Annotated[
+        StrictInt,
+        Field(description="Number of matching nodes to skip before this page (default 0)."),
+    ] = 0,
 ) -> ListNodesResult:
     """List nodes as hot summaries, optionally filtered by node type or label substring."""
     if isinstance(limit, bool) or limit < 1 or limit > _MAX_LIST_NODES_LIMIT:
         raise ValueError(f"limit must be between 1 and {_MAX_LIST_NODES_LIMIT}")
+    if isinstance(offset, bool) or offset < 0:
+        raise ValueError("offset must be a non-negative integer")
     _graph_name, graph = load_graph(graph_store.resolve_registered_graph(name), load_payloads=False)
     needle = query.casefold() if query else None
     matches: list[NodeRecord] = []
+    total = 0
+    end = offset + limit
     for hot in graph.nodes.values():
         if node_type is not None and hot.type != node_type:
             continue
         if needle is not None and needle not in hot.label.casefold():
             continue
-        matches.append(
-            {
-                "id": hot.id,
-                "type": hot.type,
-                "label": hot.label,
-                "source_path": hot.provenance_ref.source_path,
-                "locator": hot.provenance_ref.locator,
-            }
-        )
-        if len(matches) >= limit:
-            break
-    return {"name": name, "count": len(matches), "nodes": matches}
+        if offset <= total < end:
+            matches.append(
+                {
+                    "id": hot.id,
+                    "type": hot.type,
+                    "label": hot.label,
+                    "source_path": hot.provenance_ref.source_path,
+                    "locator": hot.provenance_ref.locator,
+                }
+            )
+        total += 1
+    return {
+        "name": name,
+        "count": len(matches),
+        "nodes": matches,
+        "total": total,
+        "truncated": offset + len(matches) < total,
+    }
 
 
 def link_tool(
