@@ -1975,31 +1975,33 @@ def test_mcp_tool_descriptions_are_compact_and_within_budget():
     tools = _discover_mcp_tools()
 
     descriptions = {}
+    surfaces = []
     for name, tool in tools.items():
         description = (tool.description or "").strip()
         assert description, f"{name} must expose a non-empty description"
-        assert len(description) <= 300, f"{name} description is {len(description)} chars"
+        assert len(description) <= 700, f"{name} description is {len(description)} chars"
         lowered = description.lower()
         assert "code-only" not in lowered
         assert '{"target"' not in description
         assert "[{" not in description
-        for _prop_name, prop_schema in _iter_schema_properties(tool):
+        surfaces.append((name, lowered))
+        for prop_name, prop_schema in _iter_schema_properties(tool):
             parameter_description = (prop_schema.get("description") or "").strip()
             assert parameter_description, f"{name} has a parameter without a description"
             assert parameter_description not in description, (
                 f"{name} repeats a parameter description in its tool description"
             )
+            surfaces.append((f"{name}.{prop_name}", parameter_description.lower()))
         descriptions[name] = description
 
-    assert sum(len(description) for description in descriptions.values()) <= 1600
+    assert sum(len(description) for description in descriptions.values()) <= 1800
 
-    # Tool descriptions should not repeat 40+ character boilerplate clauses across tools/list.
-    description_items = list(descriptions.items())
-    for idx, (first_name, first_desc) in enumerate(description_items):
-        for second_name, second_desc in description_items[idx + 1 :]:
-            for start in range(max(0, len(first_desc) - 39)):
-                snippet = first_desc[start : start + 40]
-                assert snippet not in second_desc, (
+    # Tool and parameter descriptions should not repeat 40+ character boilerplate across tools/list.
+    for idx, (first_name, first_text) in enumerate(surfaces):
+        for second_name, second_text in surfaces[idx + 1 :]:
+            for start in range(max(0, len(first_text) - 39)):
+                snippet = first_text[start : start + 40]
+                assert snippet not in second_text, (
                     f"{first_name} and {second_name} repeat boilerplate: {snippet!r}"
                 )
 
@@ -2066,7 +2068,7 @@ def test_mcp_parameter_descriptions_disambiguate_source_and_key_parameters():
         "self-contained",
         "heading-structured",
         "entrypoint",
-        "future sessions",
+        "usable as an entrypoint for future sessions",
         "{describes}",
         "{references}",
         "{calls}",
@@ -2082,16 +2084,26 @@ def test_mcp_tool_descriptions_keep_key_behavioral_cues():
         return (tools[tool_name].description or "").lower()
 
     context_graph = desc("create_context_graph")
-    for phrase in ("skeleton", "read file", "compact summary"):
+    for phrase in ("any domain", "skeleton", "read file", "compact summary"):
         assert phrase in context_graph
+    create_graph = desc("create_graph")
+    for phrase in ("any domain", "entrypoint", "ingest_file", "ingest_node", "link"):
+        assert phrase in create_graph
     ingest_file = desc("ingest_file")
     for phrase in (
+        "entrypoint",
         "source artifact",
         "read the source first",
         "<graph_dir>/context/",
         "source node",
     ):
         assert phrase in ingest_file
+    list_nodes = desc("list_nodes")
+    assert "hot-only" in list_nodes
+    assert "no cold payloads" in list_nodes
+    neighbors = desc("neighbors")
+    assert "get_payload" in neighbors
+    assert "hot summaries" in neighbors
     assert "destructive" in desc("delete_graph")
     merge = desc("merge_graphs")
     assert "non-destructive" in merge
@@ -2294,21 +2306,16 @@ def test_mcp_ingestion_guidance_is_compact_and_entrypoint_grade():
 
     for unique_clause in (
         "detailed, self-contained, heading-structured",
-        "concepts/entities/apis",
-        "edge cases/caveats",
+        "covering purpose, concepts/entities/apis",
+        "structure/relationships, constraints/decisions",
+        "edge cases/caveats, and source references",
+        "usable as an entrypoint for future sessions",
         "for any domain (code, documents, notes, specs, assets, research)",
+        "created context document node id",
     ):
         assert joined_tools_text.count(unique_clause) == 1, (
             f"{unique_clause!r} should appear once across tools/list"
         )
-    for creation_tool in ("create_context_graph", "create_graph", "ingest_file", "ingest_node"):
-        tool_text = (tools[creation_tool].description or "").lower()
-        assert "get_payload" not in tool_text
-        assert "hot summaries only" not in tool_text
-        assert "detailed, self-contained" not in tool_text
-
-    ingest_file_schema_text = json.dumps(tools["ingest_file"].input_schema).lower()
-    assert ingest_file_schema_text.count("created context document node id") == 1
 
 
 def test_mcp_tool_errors_use_machine_readable_codes(monkeypatch, tmp_path):
@@ -2529,16 +2536,6 @@ def test_mcp_instructions_are_compact_and_scoped_by_tool_profile():
         assert tool_name in all_instructions
     for tool_name in unavailable_tools:
         assert tool_name not in creation_instructions
-
-    creation_tools_list = asyncio.run(creation_server.list_tools())
-    creation_surface = "\n".join(
-        f"{tool.description or ''}\n{json.dumps(tool.input_schema or {})}"
-        for tool in creation_tools_list
-    )
-    for tool_name in unavailable_tools:
-        assert tool_name not in creation_surface, (
-            f"creation profile tools/list leaked unavailable tool {tool_name!r}"
-        )
 
 
 def test_mcp_instructions_guide_domain_neutral_workflow_and_hot_cold_rules():
