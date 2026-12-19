@@ -483,19 +483,20 @@ create_graph_tool.__doc__ = _CREATE_GRAPH_DESCRIPTION
 ingest_file_tool.__doc__ = _INGEST_FILE_DESCRIPTION
 
 _CREATION_INSTRUCTIONS = (
-    "Workflow (any domain: code, docs, notes, specs, research):\n"
-    "1. Init: create_context_graph (folder skeleton, reads no files) or create_graph (empty); "
-    'prefer on_exists="refresh" over "overwrite" to update folders.\n'
-    "2. Explore: list_nodes, neighbors (hot summaries).\n"
-    "3. Enrich: ingest_node (existing .md on disk); ingest_file (any artifact: author detailed, "
-    "self-contained, heading-structured Markdown entrypoint context—purpose, "
-    "concepts/entities/APIs, relationships, constraints, edge cases, {edge_type} tags, typed "
-    "links); link (verified edges)."
+    "Any domain (code, docs, notes, configs, media):\n"
+    "- Discover/Init: list_graphs; create_context_graph (folder skeleton, reads no files; "
+    'prefer on_exists="refresh" to update) or create_graph (empty).\n'
+    "- Explore (hot-only): list_nodes, neighbors (IDs/summaries).\n"
+    "- Enrich (cold entrypoint for future sessions): ingest_node (existing .md); "
+    "ingest_file (any artifact: detailed, self-contained, heading-structured Markdown covering "
+    "purpose, concepts/entities/APIs, relationships, constraints, edge cases; "
+    "{describes|references|calls|imports} heading tags; verified links); "
+    "link (verified edges)."
 )
 _ALL_INSTRUCTIONS = (
     _CREATION_INSTRUCTIONS
-    + "\n4. Cold/manage: hot-only list_nodes, neighbors before get_payload "
-    "(cold text only if needed); merge_graphs, delete_node, delete_graph, clean_graphs."
+    + "\n- Cold/Manage: get_payload (cold text only if needed); merge_graphs, delete_node, "
+    "delete_graph, clean_graphs."
 )
 _INSTRUCTIONS_BY_PROFILE: dict[ToolProfile, str] = {
     "creation": _CREATION_INSTRUCTIONS,

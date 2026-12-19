@@ -2225,7 +2225,7 @@ def test_mcp_instructions_are_compact_and_scoped_by_tool_profile():
     creation_instructions = creation_server.instructions or ""
 
     assert default_server.instructions == all_instructions
-    assert 0 < len(all_instructions) <= 700
+    assert 0 < len(all_instructions) < 700
     assert 0 < len(creation_instructions) < len(all_instructions)
 
     all_tools = {tool.name for tool in asyncio.run(all_server.list_tools())}
@@ -2238,6 +2238,10 @@ def test_mcp_instructions_are_compact_and_scoped_by_tool_profile():
         "delete_node",
         "clean_graphs",
     }
+    for tool_name in creation_tools:
+        assert tool_name in creation_instructions
+    for tool_name in all_tools:
+        assert tool_name in all_instructions
     for tool_name in unavailable_tools:
         assert tool_name not in creation_instructions
 
@@ -2248,24 +2252,22 @@ def test_mcp_instructions_guide_domain_neutral_workflow_and_hot_cold_rules():
 
     for instructions in (creation_instructions, all_instructions):
         lower = instructions.lower()
+        assert "- Discover/Init:" in instructions
+        assert "- Explore (hot-only):" in instructions
+        assert "- Enrich (cold entrypoint for future sessions):" in instructions
+        assert not any(
+            line.lstrip().startswith(("1.", "2.", "3.", "4."))
+            for line in instructions.splitlines()
+        )
+
         assert "any domain" in lower
-        for domain_term in ("code", "docs", "notes", "specs"):
+        for domain_term in ("code", "docs", "notes", "configs", "media"):
             assert domain_term in lower
         for code_only_term in ("code-only", "python", "typescript"):
             assert code_only_term not in lower
 
-        for tool_name in (
-            "create_context_graph",
-            "create_graph",
-            "list_nodes",
-            "neighbors",
-            "ingest_node",
-            "ingest_file",
-            "link",
-        ):
-            assert tool_name in instructions
-
         init_end = max(
+            instructions.index("list_graphs"),
             instructions.index("create_context_graph"),
             instructions.index("create_graph"),
         )
@@ -2288,28 +2290,31 @@ def test_mcp_instructions_guide_domain_neutral_workflow_and_hot_cold_rules():
         assert "skeleton" in lower
         assert "empty" in lower
         assert 'on_exists="refresh"' in instructions
-        assert '"overwrite"' in instructions
-        assert instructions.index('on_exists="refresh"') < instructions.index('"overwrite"')
         assert "prefer" in lower
+        assert '"overwrite"' not in instructions
+        assert "hot-only" in lower
+        assert "cold" in lower
+        assert "future sessions" in lower
 
         for entrypoint_term in (
             "detailed",
             "self-contained",
-            "heading",
+            "heading-structured",
             "entrypoint",
             "purpose",
+            "concepts/entities/apis",
             "relationships",
             "constraints",
             "edge cases",
-            "{edge_type}",
-            "links",
+            "{describes|references|calls|imports} heading tags",
+            "verified links",
         ):
             assert entrypoint_term in lower
 
     all_lower = all_instructions.lower()
-    assert "hot-only" in all_lower
-    assert "cold" in all_lower
-    assert "get_payload" in all_instructions
+    assert "- Cold/Manage:" in all_instructions
+    assert all_instructions.count("list_nodes") == 1
+    assert all_instructions.count("neighbors") == 1
     assert all_lower.index("hot-only") < all_instructions.index("get_payload")
-    assert all_lower.rindex("list_nodes") < all_instructions.index("get_payload")
-    assert all_lower.rindex("neighbors") < all_instructions.index("get_payload")
+    assert all_instructions.index("list_nodes") < all_instructions.index("get_payload")
+    assert all_instructions.index("neighbors") < all_instructions.index("get_payload")
