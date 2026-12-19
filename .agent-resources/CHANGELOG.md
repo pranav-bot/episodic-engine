@@ -3,6 +3,8 @@
 Auto-updated on pushes to `master`.
 
 <!-- entries -->
+- 2026-12-20 `ebb9b98` Merge pull request #61 from pranav-bot/integration/issue-52-docs
+- 2026-12-20 `14f2efa` docs(model): point active docs at episodic.model
 - 2026-12-20 `eb0bcf3` Merge pull request #60 from pranav-bot/integration/issue-51-remove-graphify-cache
 - 2026-12-20 `e59c815` fix(repo): unanchor graphify-out ignore rule in .gitignore
 - 2026-12-20 `f7940f4` chore(repo): remove tracked graphify-out cache and ignore generated outputs
