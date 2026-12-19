@@ -65,6 +65,70 @@ def test_delete_graph_can_be_cancelled(monkeypatch, tmp_path):
     assert graph_dir.exists()
 
 
+def test_delete_graph_yes_skips_confirmation_without_stdin(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    graph_dir = tmp_path / "project" / "knowledge"
+    runner = CliRunner()
+    runner.invoke(
+        app, ["create-graph", "--name", "Knowledge", "--directory", str(graph_dir)]
+    )
+
+    result = runner.invoke(app, ["delete-graph", "--name", "Knowledge", "--yes"])
+
+    assert result.exit_code == 0
+    assert not graph_dir.exists()
+    assert "deleted: Knowledge" in result.stdout
+    assert runner.invoke(app, ["graphs"]).stdout == "No graphs registered.\n"
+
+
+def test_delete_graph_yes_removes_managed_context_directory(monkeypatch, tmp_path):
+    from episodic.graph import create_graph, managed_graph_directory, register_graph
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    registry = tmp_path / "home" / ".episodic" / "graphs.json"
+    graph_dir = managed_graph_directory("Managed", registry)
+    register_graph(create_graph(graph_dir, "Managed"), registry)
+    context = graph_dir / "context"
+    context.mkdir()
+    (context / "note.md").write_text("# Note\n", encoding="utf-8")
+
+    result = CliRunner().invoke(app, ["delete-graph", "--name", "Managed", "--yes"])
+
+    assert result.exit_code == 0
+    assert not graph_dir.exists()
+    assert json.loads(registry.read_text(encoding="utf-8")) == []
+
+
+def test_delete_graph_yes_keeps_unrelated_files_in_custom_directory(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    graph_dir = tmp_path / "project" / "knowledge"
+    runner = CliRunner()
+    runner.invoke(
+        app, ["create-graph", "--name", "Knowledge", "--directory", str(graph_dir)]
+    )
+    (graph_dir / "notes.txt").write_text("keep me\n", encoding="utf-8")
+
+    result = runner.invoke(app, ["delete-graph", "--name", "Knowledge", "--yes"])
+
+    assert result.exit_code == 0
+    assert not (graph_dir / "graph.json").exists()
+    assert (graph_dir / "notes.txt").read_text(encoding="utf-8") == "keep me\n"
+
+
+def test_delete_graph_help_documents_yes_and_cleanup_rules():
+    output = CliRunner().invoke(
+        app,
+        ["delete-graph", "--help"],
+        env={"TERM": "dumb"},
+    ).stdout
+
+    assert "--yes" in output
+    assert "Skip confirmation" in output
+    assert "context/" in output
+    assert "graph.json" in output
+    assert "custom" in output.lower()
+
+
 def test_delete_node_confirmation_and_no_cascade_flag(monkeypatch, tmp_path):
     from episodic.model.document import load_graph
 
