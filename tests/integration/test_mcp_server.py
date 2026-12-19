@@ -2215,3 +2215,106 @@ def test_creation_tool_profile_exposes_only_creation_and_inspection_tools(monkey
     assert seen_kwargs == [{"tool_profile": "creation"}]
     assert calls == [{"transport": "stdio"}]
 
+
+def test_mcp_instructions_are_compact_and_scoped_by_tool_profile():
+    default_server = build_server()
+    all_server = build_server(tool_profile="all")
+    creation_server = build_server(tool_profile="creation")
+
+    all_instructions = all_server.instructions or ""
+    creation_instructions = creation_server.instructions or ""
+
+    assert default_server.instructions == all_instructions
+    assert 0 < len(all_instructions) < 700
+    assert 0 < len(creation_instructions) < len(all_instructions)
+
+    all_tools = {tool.name for tool in asyncio.run(all_server.list_tools())}
+    creation_tools = {tool.name for tool in asyncio.run(creation_server.list_tools())}
+    unavailable_tools = all_tools - creation_tools
+    assert unavailable_tools == {
+        "get_payload",
+        "merge_graphs",
+        "delete_graph",
+        "delete_node",
+        "clean_graphs",
+    }
+    for tool_name in creation_tools:
+        assert tool_name in creation_instructions
+    for tool_name in all_tools:
+        assert tool_name in all_instructions
+    for tool_name in unavailable_tools:
+        assert tool_name not in creation_instructions
+
+
+def test_mcp_instructions_guide_domain_neutral_workflow_and_hot_cold_rules():
+    creation_instructions = build_server(tool_profile="creation").instructions or ""
+    all_instructions = build_server(tool_profile="all").instructions or ""
+
+    for instructions in (creation_instructions, all_instructions):
+        lower = instructions.lower()
+        assert "- Discover/Init:" in instructions
+        assert "- Explore (hot-only):" in instructions
+        assert "- Enrich (cold entrypoint for future sessions):" in instructions
+        assert not any(
+            line.lstrip().startswith(("1.", "2.", "3.", "4."))
+            for line in instructions.splitlines()
+        )
+
+        assert "any domain" in lower
+        for domain_term in ("code", "docs", "notes", "configs", "media"):
+            assert domain_term in lower
+        for code_only_term in ("code-only", "python", "typescript"):
+            assert code_only_term not in lower
+
+        init_end = max(
+            instructions.index("list_graphs"),
+            instructions.index("create_context_graph"),
+            instructions.index("create_graph"),
+        )
+        explore_start = min(
+            instructions.index("list_nodes"),
+            instructions.index("neighbors"),
+        )
+        explore_end = max(
+            instructions.index("list_nodes"),
+            instructions.index("neighbors"),
+        )
+        enrich_start = min(
+            instructions.index("ingest_node"),
+            instructions.index("ingest_file"),
+            instructions.index("link"),
+        )
+        assert init_end < explore_start
+        assert explore_end < enrich_start
+
+        assert "skeleton" in lower
+        assert "empty" in lower
+        assert 'on_exists="refresh"' in instructions
+        assert "prefer" in lower
+        assert '"overwrite"' not in instructions
+        assert "hot-only" in lower
+        assert "cold" in lower
+        assert "future sessions" in lower
+
+        for entrypoint_term in (
+            "detailed",
+            "self-contained",
+            "heading-structured",
+            "entrypoint",
+            "purpose",
+            "concepts/entities/apis",
+            "relationships",
+            "constraints",
+            "edge cases",
+            "{describes|references|calls|imports} heading tags",
+            "verified links",
+        ):
+            assert entrypoint_term in lower
+
+    all_lower = all_instructions.lower()
+    assert "- Cold/Manage:" in all_instructions
+    assert all_instructions.count("list_nodes") == 1
+    assert all_instructions.count("neighbors") == 1
+    assert all_lower.index("hot-only") < all_instructions.index("get_payload")
+    assert all_instructions.index("list_nodes") < all_instructions.index("get_payload")
+    assert all_instructions.index("neighbors") < all_instructions.index("get_payload")

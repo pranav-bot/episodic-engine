@@ -482,23 +482,26 @@ create_context_graph_tool.__doc__ = _CREATE_CONTEXT_GRAPH_DESCRIPTION
 create_graph_tool.__doc__ = _CREATE_GRAPH_DESCRIPTION
 ingest_file_tool.__doc__ = _INGEST_FILE_DESCRIPTION
 
-_INSTRUCTIONS = (
-    "Episodic keeps hot graph structure separate from cold payloads: "
-    + _HOT_COLD_GUIDANCE
-    + " "
-    + _ANY_DOMAIN_ENTRYPOINT_GUIDANCE
-    + " "
-    + _TYPED_LINKS_GUIDANCE
-    + "\n"
-    "- For folders, create_context_graph initializes only the directory/file inventory; explore it "
-    "with list_nodes and neighbors, then enrich artifacts with ingest_file or ingest_node. "
-    "It does not read file bytes or parse source. on_exists accepts error, refresh, or overwrite.\n"
-    "- For an empty graph, create_graph(name), then use the same ingest_file and link workflow.\n"
-    "- ingest_node stores an existing .md file and turns real headings into chunks. "
-    "ingest_file stores supplied Markdown under <graph_dir>/context/ and links it to its source. "
-    "Use descriptive headings (optionally tagged {describes}, {references}, {calls}, {imports}); "
-    "find related node IDs with list_nodes and pass verified typed links."
+_CREATION_INSTRUCTIONS = (
+    "Any domain (code, docs, notes, configs, media):\n"
+    "- Discover/Init: list_graphs; create_context_graph (folder skeleton, reads no files; "
+    'prefer on_exists="refresh" to update) or create_graph (empty).\n'
+    "- Explore (hot-only): list_nodes, neighbors (IDs/summaries).\n"
+    "- Enrich (cold entrypoint for future sessions): ingest_node (existing .md); "
+    "ingest_file (any artifact: detailed, self-contained, heading-structured Markdown covering "
+    "purpose, concepts/entities/APIs, relationships, constraints, edge cases; "
+    "{describes|references|calls|imports} heading tags; verified links); "
+    "link (verified edges)."
 )
+_ALL_INSTRUCTIONS = (
+    _CREATION_INSTRUCTIONS
+    + "\n- Cold/Manage: get_payload (cold text only if needed); merge_graphs, delete_node, "
+    "delete_graph, clean_graphs."
+)
+_INSTRUCTIONS_BY_PROFILE: dict[ToolProfile, str] = {
+    "creation": _CREATION_INSTRUCTIONS,
+    "all": _ALL_INSTRUCTIONS,
+}
 
 
 class _StaticTokenVerifier:
@@ -559,7 +562,7 @@ def build_server(
             raise ValueError(f"workspace directory does not exist: {workspace}") from exc
         if not resolved_workspace.is_dir():
             raise ValueError(f"workspace must be an existing directory: {workspace}")
-    kwargs: dict[str, Any] = {"instructions": _INSTRUCTIONS}
+    kwargs: dict[str, Any] = {"instructions": _INSTRUCTIONS_BY_PROFILE[tool_profile]}
     if token is not None:
         clean_token = token.strip()
         if not clean_token:
