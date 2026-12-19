@@ -3,6 +3,9 @@
 Auto-updated on pushes to `master`.
 
 <!-- entries -->
+- 2026-12-20 `f770d10` Merge pull request #57 from pranav-bot/integration/issue-55-delete-graph-yes
+- 2026-12-20 `7dd1ecd` merge: issue #55 delete-graph --yes flag and help text
+- 2026-12-20 `4a42ae4` feat(cli): add --yes flag to delete-graph and clarify cleanup help
 - 2026-12-20 `610ebc4` Merge pull request #49 from pranav-bot/integration/issue-24-mcp-descriptions
 - 2026-12-20 `e73ef2c` merge: issue #24 review fixes
 - 2026-12-20 `505e027` refactor(mcp): deduplicate tool description guidance
