@@ -499,16 +499,16 @@ def delete_graph_tool(
 
 
 def clean_graphs_tool(
-    dry_run: bool = Field(False, description="Preview cleanup candidates without changing files."),
+    dry_run: Annotated[bool, Field(description="Preview cleanup candidates without changing files.")] = False,
 ) -> CleanGraphsResult:
     """Destructively prune stale graph registrations and unregistered managed graph folders."""
     return graph_store.clean_graphs(dry_run=dry_run)  # type: ignore[return-value]
 
 
 def delete_node_tool(
-    name: str = Field(..., description="Registered graph name."),
-    node: str = Field(..., description="Node ID of the node to delete."),
-    cascade: bool = Field(True, description="Also remove unreferenced child chunk nodes."),
+    name: Annotated[str, Field(description="Registered graph name.")],
+    node: Annotated[str, Field(description="Node ID of the node to delete.")],
+    cascade: Annotated[bool, Field(description="Also remove unreferenced child chunk nodes.")] = True,
 ) -> DeleteNodeResult:
     """Destructively delete a node, its edges and payload, and eligible owned context files."""
     return graph_store.delete_node(name, node, cascade=cascade)  # type: ignore[return-value]
