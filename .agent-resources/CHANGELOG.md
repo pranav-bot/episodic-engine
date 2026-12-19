@@ -3,6 +3,9 @@
 Auto-updated on pushes to `master`.
 
 <!-- entries -->
+- 2026-12-20 `eb0bcf3` Merge pull request #60 from pranav-bot/integration/issue-51-remove-graphify-cache
+- 2026-12-20 `e59c815` fix(repo): unanchor graphify-out ignore rule in .gitignore
+- 2026-12-20 `f7940f4` chore(repo): remove tracked graphify-out cache and ignore generated outputs
 - 2026-12-20 `38a081f` Merge pull request #59 from pranav-bot/integration/issue-56-persist-graph-before-context
 - 2026-12-20 `fafcd41` merge: issue #56 persist graph.json before context files
 - 2026-12-20 `5cda04b` fix(ingest): save graph.json before writing context markdown
