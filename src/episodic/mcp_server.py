@@ -11,6 +11,7 @@ import secrets
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Annotated, Any, Literal
+# Pydantic rejects typing.TypedDict on Python 3.11.
 from typing_extensions import NotRequired, TypedDict
 
 from mcp.server.auth.provider import AccessToken

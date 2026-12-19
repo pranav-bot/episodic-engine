@@ -134,6 +134,31 @@ def test_removing_a_node_clears_extra_provenance():
     assert [ref.source_path for ref in into.extra_provenance[kept.id]] == ["docs/kept.md"]
 
 
+def test_removing_a_node_drops_its_merge_conflicts(tmp_path):
+    into = memory_graph()
+    source = memory_graph()
+    removed = into.add_node(hot_node("removed", "removed"))
+    kept = into.add_node(hot_node("kept", "kept"))
+    source.add_node(HotNode(removed.id, "file", "other", Provenance("docs/removed.md", None)))
+    source.add_node(HotNode(kept.id, "symbol", "other-kept", Provenance("docs/kept.md", None)))
+    into.merge(source)
+    kept_conflicts = [item for item in into.conflicts if item.node_id == kept.id]
+    assert {item.field for item in into.conflicts if item.node_id == removed.id} == {"label", "type"}
+    assert [item.field for item in kept_conflicts] == ["label"]
+    assert removed.id in into.extra_provenance
+
+    into.remove_node(removed.id)
+
+    assert into.conflicts == kept_conflicts
+    assert removed.id not in into.extra_provenance
+    assert [ref.source_path for ref in into.extra_provenance[kept.id]] == ["docs/kept.md"]
+    path = tmp_path / "graph.json"
+    save_graph(path, "Code", into)
+    _, loaded = load_graph(path)
+    assert loaded.conflicts == kept_conflicts
+    assert removed.id not in loaded.extra_provenance
+
+
 def test_same_pair_can_have_two_edge_types():
     graph = memory_graph()
     left = hot_node("left", "left")
