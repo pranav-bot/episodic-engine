@@ -105,15 +105,20 @@ def graphs_cmd(
 @app.command("delete-graph")
 def delete_graph_cmd(
     name: str = typer.Option(..., "--name", help="Name of the registered graph to delete"),
+    yes: bool = typer.Option(False, "--yes", help="Skip confirmation"),
 ) -> None:
     """Delete a registered graph and its registry entry.
 
-    The graph folder is removed only when graph.json is the only file in it.
+    Managed graphs under ~/.episodic/graphs/ lose graph.json and the
+    Episodic-owned context/ folder. A custom directory loses only
+    graph.json and keeps unrelated files; the directory itself is removed
+    only when graph.json is its sole entry.
     """
-    typer.confirm(
-        f"Delete the registered graph named {name}?",
-        abort=True,
-    )
+    if not yes:
+        typer.confirm(
+            f"Delete the registered graph named {name}?",
+            abort=True,
+        )
     try:
         delete_graph(name)
     except (OSError, ValueError, json.JSONDecodeError) as exc:
