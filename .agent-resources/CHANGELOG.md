@@ -3,6 +3,9 @@
 Auto-updated on pushes to `master`.
 
 <!-- entries -->
+- 2026-12-19 `ccfe9fe` Merge pull request #46 from pranav-bot/integration/issue-33-skeleton-readme
+- 2026-12-19 `42db0cc` docs: align README enrichment wording with MCP guidance
+- 2026-12-19 `441afd3` docs: describe create_context_graph as skeleton-only
 - 2026-12-17 `00fbf3c` Merge pull request #45 from pranav-bot/integration/issue-30-clear-extra-provenance
 - 2026-12-17 `0019990` test: verify MemoryGraph.remove_node clears extra_provenance
 - 2026-12-17 `d4acf6e` Merge pull request #44 from pranav-bot/integration/issue-34-non-object-json
