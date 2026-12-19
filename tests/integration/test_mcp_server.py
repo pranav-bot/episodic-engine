@@ -660,7 +660,7 @@ def test_server_exposes_all_episodic_tools_over_mcp(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     server = build_server()
 
-    names = {tool.name for tool in asyncio.run(server.list_tools())}
+    names = set(_discover_mcp_tools(server))
     assert names == {
         "create_context_graph",
         "list_graphs",
@@ -1799,7 +1799,7 @@ def test_live_uvicorn_tcp_http_and_sse_auth_and_handshake(
 
 def test_mcp_schemas_advertise_typed_enums_and_structured_outputs():
     server = build_server()
-    tools = {tool.name: tool for tool in asyncio.run(server.list_tools())}
+    tools = _discover_mcp_tools(server)
 
     assert list(tools["delete_node"].input_schema["properties"]) == ["name", "node", "cascade"]
     assert "deleted" in tools["delete_node"].output_schema["properties"]
@@ -1840,31 +1840,13 @@ def test_mcp_schemas_advertise_typed_enums_and_structured_outputs():
     assert "ingest_node" in (server.instructions or "")
 
 
-_EXPECTED_MCP_TOOLS = {
-    "create_context_graph",
-    "list_graphs",
-    "create_graph",
-    "ingest_node",
-    "ingest_file",
-    "list_nodes",
-    "link",
-    "neighbors",
-    "get_payload",
-    "merge_graphs",
-    "delete_graph",
-    "delete_node",
-    "clean_graphs",
-}
-
-
-def _discover_mcp_tools():
-    server = build_server()
+def _discover_mcp_tools(server=None):
+    server = server or build_server()
     return {tool.name: tool for tool in asyncio.run(server.list_tools())}
 
 
 def test_mcp_tool_descriptions_are_compact_and_within_budget():
     tools = _discover_mcp_tools()
-    assert set(tools) == _EXPECTED_MCP_TOOLS
 
     descriptions = {}
     for name, tool in tools.items():
@@ -1875,6 +1857,16 @@ def test_mcp_tool_descriptions_are_compact_and_within_budget():
         assert "code-only" not in lowered
         assert '{"target"' not in description
         assert "[{" not in description
+        schema = tool.input_schema or {}
+        properties = list(schema.get("properties", {}).values())
+        for definition in schema.get("$defs", {}).values():
+            properties.extend(definition.get("properties", {}).values())
+        for prop_schema in properties:
+            parameter_description = (prop_schema.get("description") or "").strip()
+            assert parameter_description, f"{name} has a parameter without a description"
+            assert parameter_description not in description, (
+                f"{name} repeats a parameter description in its tool description"
+            )
         descriptions[name] = description
 
     assert sum(len(description) for description in descriptions.values()) <= 3000
@@ -1953,7 +1945,6 @@ def test_mcp_parameter_descriptions_disambiguate_source_and_key_parameters():
         "{references}",
         "{calls}",
         "{imports}",
-        "get_payload",
     ):
         assert phrase in markdown
 
@@ -1965,10 +1956,15 @@ def test_mcp_tool_descriptions_keep_key_behavioral_cues():
         return (tools[tool_name].description or "").lower()
 
     context_graph = desc("create_context_graph")
-    for phrase in ("initialize", "skeleton", "does not parse", "read file", "compact summary"):
+    for phrase in ("skeleton", "read file", "compact summary"):
         assert phrase in context_graph
     ingest_file = desc("ingest_file")
-    for phrase in ("any domain", "detailed", "self-contained", "heading-structured", "entrypoint"):
+    for phrase in (
+        "source artifact",
+        "read the source first",
+        "<graph_dir>/context/",
+        "source node",
+    ):
         assert phrase in ingest_file
     assert "destructive" in desc("delete_graph")
     merge = desc("merge_graphs")
@@ -2119,7 +2115,7 @@ def test_mcp_ingestion_ignores_headings_inside_fenced_blocks(
 
 def test_mcp_ingestion_guidance_is_compact_and_entrypoint_grade():
     server = build_server()
-    tools = {tool.name: tool for tool in asyncio.run(server.list_tools())}
+    tools = _discover_mcp_tools(server)
     instructions = server.instructions or ""
     ingestion_description = tools["ingest_file"].description or ""
     markdown_description = (

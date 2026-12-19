@@ -42,18 +42,10 @@ _ANY_DOMAIN_ENTRYPOINT_GUIDANCE = (
     "For any domain (code, documents, notes, specs, assets, research), author "
     + _ENTRYPOINT_GUIDANCE
 )
-_TYPED_LINKS_GUIDANCE = "Use verified typed links as appropriate."
-_HOT_COLD_GUIDANCE = (
-    "list_nodes and neighbors return summaries only (hot-only); use get_payload to load "
-    "document or section text."
-)
 _MARKDOWN_GUIDANCE = (
     _ANY_DOMAIN_ENTRYPOINT_GUIDANCE
     + " Usable as an entrypoint for future sessions. Headings become chunks; optionally tag "
-    "headings {describes}, {references}, {calls}, or {imports}. "
-    + _TYPED_LINKS_GUIDANCE
-    + " "
-    + _HOT_COLD_GUIDANCE
+    "headings {describes}, {references}, {calls}, or {imports}."
 )
 
 EdgeType = Literal["contains", "imports", "calls", "references", "describes"]
@@ -285,10 +277,14 @@ def ingest_node_tool(
     source: Annotated[str, Field(description="File path to the Markdown file to ingest.")],
     edge_type: Annotated[
         EdgeType,
-        Field(description="Edge type from the parent directory to the document (default: contains)."),
+        Field(
+            description=(
+                "Edge type from the parent directory to the document (default: contains)."
+            )
+        ),
     ] = "contains",
 ) -> IngestNodeResult:
-    """Ingest a local Markdown file as a document with heading chunks under its known parent directory; replaces an unenriched file stub."""
+    """Ingest a local Markdown file as a document with heading chunks under its parent directory."""
     source_path = _http_workspace_path(source)
     graph_path = graph_store.resolve_registered_graph(name)
     return ingest_markdown_node(source_path, graph_path, edge_type=edge_type)  # type: ignore[return-value]
@@ -328,14 +324,20 @@ def list_nodes_tool(
     ] = None,
     query: Annotated[
         str | None,
-        Field(description="Optional case-insensitive label substring match (not a file path filter)."),
+        Field(
+            description=(
+                "Optional case-insensitive label substring match (not a file path filter)."
+            )
+        ),
     ] = None,
     limit: Annotated[
         StrictInt,
-        Field(description=f"Maximum nodes to return, from 1 to {_MAX_LIST_NODES_LIMIT} (default 100)."),
+        Field(
+            description=f"Maximum nodes to return, from 1 to {_MAX_LIST_NODES_LIMIT} (default 100)."
+        ),
     ] = 100,
 ) -> ListNodesResult:
-    """List nodes in a registered graph as hot summaries, optionally filtered by node_type or label substring; limit caps results."""
+    """List nodes as hot summaries, optionally filtered by node type or label substring."""
     if isinstance(limit, bool) or limit < 1 or limit > _MAX_LIST_NODES_LIMIT:
         raise ValueError(f"limit must be between 1 and {_MAX_LIST_NODES_LIMIT}")
     _graph_name, graph = load_graph(graph_store.resolve_registered_graph(name), load_payloads=False)
@@ -385,14 +387,18 @@ def neighbors_tool(
     node: Annotated[str, Field(description="Node ID whose neighbors to return.")],
     edge_type: Annotated[
         EdgeType | None,
-        Field(description="Optional edge type filter: contains, imports, calls, references, or describes."),
+        Field(
+            description=(
+                "Optional edge type filter: contains, imports, calls, references, or describes."
+            )
+        ),
     ] = None,
     direction: Annotated[
         Direction,
         Field(description="Edge direction to traverse: out (default) or in."),
     ] = "out",
 ) -> NeighborsResult:
-    """Return nodes one step from a node, optionally filtered by edge_type and direction; hot summaries only, no cold payloads."""
+    """Return one-step neighbor hot summaries, optionally filtered by edge_type and direction."""
     _graph_name, graph = load_graph(graph_store.resolve_registered_graph(name), load_payloads=False)
     neighbor_ids = graph.neighbors(node, edge_type=edge_type, direction=direction)
     items: list[NodeSummary] = [
@@ -404,7 +410,10 @@ def neighbors_tool(
 
 def get_payload_tool(
     name: Annotated[str, Field(description="Registered graph name.")],
-    node: Annotated[str, Field(description="Node ID whose provenance and stored cold payload to return.")],
+    node: Annotated[
+        str,
+        Field(description="Node ID whose provenance and stored cold payload to return."),
+    ],
 ) -> GetPayloadResult:
     """Return a node's provenance and stored cold payload, if present."""
     _graph_name, graph = load_graph(graph_store.resolve_registered_graph(name))
@@ -428,14 +437,21 @@ def get_payload_tool(
 def merge_graphs_tool(
     into: Annotated[
         str,
-        Field(description="Destination graph name to copy into; its existing values win on conflict."),
+        Field(
+            description=(
+                "Destination graph name to copy into; its existing values win on conflict."
+            )
+        ),
     ],
     source: Annotated[
         str,
         Field(description="Source graph name to copy from (not a file path or node ID)."),
     ],
 ) -> MergeGraphsResult:
-    """Non-destructively copy nodes, edges, and missing payloads from source graph into destination graph; keeps destination values on conflict and reports conflicts."""
+    """Non-destructively copy nodes, edges, and missing payloads from source into destination.
+
+    Keeps destination values on conflict and reports conflicts.
+    """
     into_path = graph_store.resolve_registered_graph(into)
     source_path = graph_store.resolve_registered_graph(source)
     with graph_store.path_lock(into_path, source_path):
@@ -478,7 +494,7 @@ def delete_node_tool(
     node: str = Field(..., description="Node ID of the node to delete."),
     cascade: bool = Field(True, description="Also remove unreferenced child chunk nodes."),
 ) -> DeleteNodeResult:
-    """Destructively delete a node, its edges and payload, and eligible owned context files; cascade also removes unreferenced child chunks."""
+    """Destructively delete a node, its edges and payload, and eligible owned context files."""
     return graph_store.delete_node(name, node, cascade=cascade)  # type: ignore[return-value]
 
 
@@ -535,24 +551,18 @@ def _mcp_tool(fn: Callable[..., Any]) -> Callable[..., Any]:
 
 _CREATE_CONTEXT_GRAPH_DESCRIPTION = (
     "Initialize a registered graph from a folder's directory/file skeleton; this does not parse "
-    "or read file bytes. Returns a compact summary. on_exists: error fails if the graph exists, "
-    "refresh updates the skeleton and keeps enrichments, overwrite rebuilds. Explore with "
-    "list_nodes and neighbors, then enrich with ingest_file, ingest_node, and link."
+    "or read file bytes. Returns a compact summary. Explore with list_nodes and neighbors, then "
+    "enrich with ingest_file, ingest_node, and link. " + _ANY_DOMAIN_ENTRYPOINT_GUIDANCE
 )
 _CREATE_GRAPH_DESCRIPTION = (
-    "Create an empty registered graph for any domain. Add detailed, self-contained, "
-    "heading-structured entrypoint context with ingest_file, Markdown documents with ingest_node, "
-    "and verified typed links with link. list_nodes and neighbors return hot summaries only; "
-    "use get_payload for stored text."
+    "Create an empty registered graph for any domain. Add context with ingest_file: "
+    + _ENTRYPOINT_GUIDANCE
+    + " Ingest Markdown documents with ingest_node and add verified typed links with link. "
+    "list_nodes and neighbors return hot summaries only; use get_payload for stored text."
 )
 _INGEST_FILE_DESCRIPTION = (
-    "Ingest any source artifact into a registered graph: read the source first, then supply "
-    "markdown with detailed, self-contained, heading-structured entrypoint context for any "
-    "domain covering purpose, concepts/entities/APIs, structure/relationships, "
-    "constraints/decisions, edge cases/caveats, and source references. Headings become chunks; "
-    "optionally tag headings {describes}, {references}, {calls}, or {imports}. Saves the "
-    "Markdown under <graph_dir>/context/, links it to the source node, and accepts verified typed "
-    "links. list_nodes and neighbors return hot summaries only; use get_payload for stored text."
+    "Ingest any source artifact into a registered graph. Read the source first, then supply "
+    "Markdown to save under <graph_dir>/context/ and link to the source node."
 )
 create_context_graph_tool.__doc__ = _CREATE_CONTEXT_GRAPH_DESCRIPTION
 create_graph_tool.__doc__ = _CREATE_GRAPH_DESCRIPTION
