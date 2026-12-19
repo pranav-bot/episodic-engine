@@ -3,6 +3,9 @@
 Auto-updated on pushes to `master`.
 
 <!-- entries -->
+- 2026-12-20 `27b86a1` Merge pull request #47 from pranav-bot/integration/issue-23-compact-instructions
+- 2026-12-20 `9f8540a` fix(mcp): refine decision-tree server instructions and profile tests
+- 2026-12-19 `cc45538` feat(mcp): tighten server instructions and scope by tool profile
 - 2026-12-19 `ccfe9fe` Merge pull request #46 from pranav-bot/integration/issue-33-skeleton-readme
 - 2026-12-19 `42db0cc` docs: align README enrichment wording with MCP guidance
 - 2026-12-19 `441afd3` docs: describe create_context_graph as skeleton-only
