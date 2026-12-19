@@ -129,7 +129,7 @@ The `--tool-profile creation` profile excludes destructive tools. Destructive CL
 
 | Tool | Read-Only / Destructive | Description |
 |---|---|---|
-| `create_context_graph(name, folder, on_exists="error")` | Write | Walk a folder, parse `.py` via `ast` (directory hubs, files, qualified symbols, `imports`, `calls`) and `.md` via `add_markdown_file`, save `graph.json`, and return a compact summary (`root_id`, counts, `top_level_nodes`). Supports `on_exists` (`error`, `refresh`, `overwrite`). |
+| `create_context_graph(name, folder, on_exists="error")` | Write | Walk a folder and initialize a skeleton of `directory` and `file` inventory nodes connected by `contains` edges (no Python AST parsing, no file-byte loading into `payloads`, and no automatic Markdown chunking), save `graph.json`, and return a compact summary (`name`, `path`, `root_id`, `node_count`, `edge_count`, `top_level_nodes`). Supports `on_exists` (`error`, `refresh` to preserve enrichments and manual links, `overwrite`). |
 | `list_graphs()` | Read-only | List registered graphs, paths, node counts, and timestamps |
 | `create_graph(name, directory=None)` | Write | Create and register an empty graph (defaults to `~/.episodic/graphs/<name>` when `directory` is omitted) |
 | `ingest_node(name, source, edge_type="contains")` | Write | Ingest or update an existing `.md` file, pruning stale heading chunks on re-ingest |
@@ -143,13 +143,15 @@ The `--tool-profile creation` profile excludes destructive tools. Destructive CL
 | `delete_node(name, node, cascade=True)` | Destructive | Delete a node and its edges/payload; cascade to unreferenced child chunks and remove owned context Markdown |
 | `clean_graphs(dry_run=False)` | Destructive | Prune stale registry entries and unregistered direct-child folders under the managed graph root |
 
-### How Arbitrary-File Ingestion Works
+### How Harness-Driven Enrichment Works
 
-For non-Markdown files (`.ts`, `.rs`, `.pdf`, images, configs, etc.), `MCPServer` sends instructions guiding the harness to:
-1. Read the source file directly.
-2. Call `list_nodes` to find related nodes already in the graph.
-3. Author concise structured Markdown (headings become chunks and can end with `{describes}`, `{references}`, `{calls}`, or `{imports}`).
-4. Call `ingest_file(name, source, markdown, links)` — Episodic stores the generated `.md` context file inside `<graph_dir>/context/` (keeping the source repository untouched) and links it to the source file and related nodes.
+`create_context_graph` creates only the folder's structural skeleton (`directory` and `file` inventory nodes connected by `contains` edges)—it does not parse Python AST, load file bytes into cold `payloads`, or automatically chunk Markdown files. `MCPServer` sends instructions guiding the harness to enrich an initialized folder graph (or an empty graph from `create_graph`) incrementally:
+1. Explore the hot inventory with `list_nodes` and `neighbors` to discover paths and existing node IDs without loading cold payloads.
+2. Read the target source file directly.
+3. Add semantic context using the appropriate ingestion tool:
+   * **Existing Markdown files (`.md`):** Call `ingest_node(name, source, edge_type="contains")` to parse the file into a `document` node and heading `chunk` nodes under its parent directory.
+   * **Code and other artifacts (`.py`, `.ts`, `.rs`, `.pdf`, images, configs, etc.):** Author concise structured Markdown (headings become chunks and can end with `{describes}`, `{references}`, `{calls}`, or `{imports}`), and call `ingest_file(name, source, markdown, links=None)` — Episodic stores the generated `.md` context file inside `<graph_dir>/context/` (keeping the source repository untouched) and links `document --describes--> file` plus any verified `links`.
+4. Add or refine typed relationships (`contains`, `imports`, `calls`, `references`, `describes`) between existing nodes with `link(name, source, target, edge_type)`.
 
 ---
 
