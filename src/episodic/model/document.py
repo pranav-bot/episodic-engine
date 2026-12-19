@@ -3,33 +3,17 @@
 from __future__ import annotations
 
 import base64
-import importlib.util
 import json
 from pathlib import Path
 from typing import Any
 
+from episodic.model.adjacency import MemoryGraph
 from episodic.model.identity import edge_id
 from episodic.model.types import EDGE_TYPES, Edge, HotNode, MergeConflict, Provenance
 
-_MEMORY = None
-
-
-def memory_graph_class():
-    """Load the shipped adjacency graph. This folder name is not a package."""
-    global _MEMORY
-    if _MEMORY is None:
-        path = Path(__file__).resolve().parents[3] / "demo-graph" / "test-graph" / "adjacency.py"
-        spec = importlib.util.spec_from_file_location("test_graph_adjacency", path)
-        if spec is None or spec.loader is None:
-            raise FileNotFoundError(f"graph model is missing: {path}")
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        _MEMORY = module.MemoryGraph
-    return _MEMORY
-
 
 def empty_graph_text(name: str) -> str:
-    return json.dumps(_document(name, memory_graph_class()()), indent=2) + "\n"
+    return json.dumps(_document(name, MemoryGraph()), indent=2) + "\n"
 
 
 def load_graph(path: Path, load_payloads: bool = True) -> tuple[str, Any]:
@@ -37,7 +21,7 @@ def load_graph(path: Path, load_payloads: bool = True) -> tuple[str, Any]:
     if not isinstance(data, dict) or not isinstance(data.get("nodes"), list):
         raise ValueError(f"invalid graph.json: {path}")
     try:
-        graph = memory_graph_class()()
+        graph = MemoryGraph()
         for raw in data["nodes"]:
             provenance = raw["provenance"]
             graph.add_node(

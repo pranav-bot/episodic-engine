@@ -1,19 +1,11 @@
-import importlib.util
-from pathlib import Path
-
 import pytest
 
-from episodic.model import EDGE_TYPES, Edge, HotNode, Provenance, edge_id, node_id
+from episodic.model import EDGE_TYPES, Edge, HotNode, MemoryGraph, Provenance, edge_id, node_id
 from episodic.model.document import load_graph, save_graph
 
 
 def memory_graph():
-    path = Path(__file__).resolve().parents[2] / "demo-graph" / "test-graph" / "adjacency.py"
-    spec = importlib.util.spec_from_file_location("test_graph_adjacency", path)
-    module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
-    return module.MemoryGraph()
+    return MemoryGraph()
 
 
 def hot_node(name: str, symbol: str) -> HotNode:

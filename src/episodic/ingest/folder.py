@@ -15,7 +15,8 @@ from episodic.graph import (
     registry_path,
     resolve_registered_graph,
 )
-from episodic.model.document import load_graph, memory_graph_class, save_graph
+from episodic.model import MemoryGraph
+from episodic.model.document import load_graph, save_graph
 from episodic.model.identity import edge_id, node_id
 from episodic.model.types import Edge, HotNode, Provenance
 
@@ -45,7 +46,7 @@ def create_context_graph(
     if on_exists == "error" and _find_registered_graph(name, registry) is not None:
         raise FileExistsError(f"graph already exists: {name}")
 
-    fresh = memory_graph_class()()
+    fresh = MemoryGraph()
     _fill_tree(fresh, folder)
     with path_lock(registry):
         existing_path = _find_registered_graph(name, registry)
