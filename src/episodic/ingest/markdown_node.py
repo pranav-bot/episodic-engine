@@ -41,7 +41,22 @@ def add_markdown_file(
     if edge_type not in EDGE_TYPES:
         raise ValueError(f"unknown edge type: {edge_type}")
     resolved = _markdown_file(markdown_path)
-    text = resolved.read_text(encoding="utf-8")
+    return _add_markdown_text(
+        graph, resolved, resolved.read_text(encoding="utf-8"), edge_type=edge_type
+    )
+
+
+def _add_markdown_text(
+    graph: Any,
+    markdown_path: Path,
+    text: str,
+    *,
+    edge_type: str = "contains",
+) -> str:
+    """Add supplied Markdown text to an in-memory graph as if it were markdown_path."""
+    if edge_type not in EDGE_TYPES:
+        raise ValueError(f"unknown edge type: {edge_type}")
+    resolved = markdown_path.resolve()
     source_path = str(resolved)
     sections = _sections(text)
     label = _link_type(sections[0][0], edge_type)[0] if sections else resolved.stem
@@ -177,15 +192,15 @@ def ingest_file_context(
             graph.add_edge(
                 Edge(edge_id(parent_id, file_node.id, "contains"), "contains", parent_id, file_node.id)
             )
-        context_dir.mkdir(parents=True, exist_ok=True)
-        write_text_atomic(context_path, body + "\n")
-        add_markdown_file(graph, context_path)
+        _add_markdown_text(graph, context_path, body + "\n")
         graph.add_edge(Edge(edge_id(document_id, file_node.id, "describes"), "describes", document_id, file_node.id))
         for src, dst, kind in parsed_links:
             endpoint = src if src is not None else document_id
             graph.add_edge(Edge(edge_id(endpoint, dst, kind), kind, endpoint, dst))
 
         save_graph(graph_path, name, graph)
+        context_dir.mkdir(parents=True, exist_ok=True)
+        write_text_atomic(context_path, body + "\n")
         chunk_ids = [nid for nid in graph.neighbors(document_id) if graph.nodes[nid].type == "chunk"]
         return {
             "file_id": file_node.id,

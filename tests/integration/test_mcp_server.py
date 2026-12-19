@@ -386,6 +386,123 @@ def test_ingest_file_avoids_collision_with_literal_heading_suffix(monkeypatch, t
     }
 
 
+def test_ingest_file_leaves_no_context_file_when_save_graph_fails(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    source = tmp_path / "source.py"
+    source.write_text("pass\n", encoding="utf-8")
+    server = build_server()
+    _call_tool(server, "create_graph", {"name": "Repo"})
+    graph_path = graph_store.resolve_registered_graph("Repo")
+    original_graph = graph_path.read_text(encoding="utf-8")
+
+    def failing_save_graph(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("episodic.ingest.markdown_node.save_graph", failing_save_graph)
+
+    with pytest.raises(ToolError, match=r"VALIDATION_ERROR: disk full"):
+        asyncio.run(
+            server.call_tool(
+                "ingest_file",
+                {
+                    "name": "Repo",
+                    "source": str(source),
+                    "markdown": "# Context\n\nBody.\n",
+                },
+            )
+        )
+
+    assert not (graph_path.parent / "context").exists()
+    assert graph_path.read_text(encoding="utf-8") == original_graph
+
+
+def test_ingest_file_preserves_existing_context_file_when_save_graph_fails(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    source = tmp_path / "source.py"
+    source.write_text("pass\n", encoding="utf-8")
+    server = build_server()
+    _call_tool(server, "create_graph", {"name": "Repo"})
+    first = _call_tool(
+        server,
+        "ingest_file",
+        {
+            "name": "Repo",
+            "source": str(source),
+            "markdown": "# Context\n\nOriginal body.\n",
+        },
+    )
+    context_path = Path(first["context_path"])
+    original_context = context_path.read_text(encoding="utf-8")
+    graph_path = graph_store.resolve_registered_graph("Repo")
+    original_graph = graph_path.read_text(encoding="utf-8")
+
+    def failing_save_graph(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("episodic.ingest.markdown_node.save_graph", failing_save_graph)
+
+    with pytest.raises(ToolError, match=r"VALIDATION_ERROR: disk full"):
+        asyncio.run(
+            server.call_tool(
+                "ingest_file",
+                {
+                    "name": "Repo",
+                    "source": str(source),
+                    "markdown": "# Context\n\nReplacement body.\n",
+                },
+            )
+        )
+
+    assert context_path.read_text(encoding="utf-8") == original_context
+    assert original_context == "# Context\n\nOriginal body.\n"
+    assert sorted(path.name for path in context_path.parent.iterdir()) == [context_path.name]
+    assert graph_path.read_text(encoding="utf-8") == original_graph
+
+
+def test_ingest_file_writes_context_file_and_updates_graph_json(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    source = tmp_path / "source.py"
+    source.write_text("pass\n", encoding="utf-8")
+    server = build_server()
+    _call_tool(server, "create_graph", {"name": "Repo"})
+
+    first = _call_tool(
+        server,
+        "ingest_file",
+        {
+            "name": "Repo",
+            "source": str(source),
+            "markdown": "# Context\n\nOriginal body.\n",
+        },
+    )
+    context_path = Path(first["context_path"])
+    graph_path = graph_store.resolve_registered_graph("Repo")
+    graph_text = graph_path.read_text(encoding="utf-8")
+
+    assert first["created"] is True
+    assert context_path.is_file()
+    assert context_path.read_text(encoding="utf-8") == "# Context\n\nOriginal body.\n"
+    assert first["document_id"] in graph_text
+    assert first["file_id"] in graph_text
+    assert first["context_path"] == str(context_path)
+    assert len(first["chunk_ids"]) == 1
+
+    second = _call_tool(
+        server,
+        "ingest_file",
+        {
+            "name": "Repo",
+            "source": str(source),
+            "markdown": "# Context\n\nUpdated body.\n",
+        },
+    )
+
+    assert second["created"] is False
+    assert second["context_path"] == first["context_path"]
+    assert second["document_id"] == first["document_id"]
+    assert context_path.read_text(encoding="utf-8") == "# Context\n\nUpdated body.\n"
+
+
 def test_refresh_preserves_enrichment_and_manual_links_while_syncing_skeleton(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     repo = tmp_path / "repo"
