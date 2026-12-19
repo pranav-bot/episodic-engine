@@ -66,7 +66,7 @@ class MemoryGraph:
         return tuple(self.edges[edge_id] for edge_id in sorted(edge_ids))
 
     def remove_node(self, node_id: str) -> None:
-        """Remove a node, its incident edges, adjacency entries, payload, and extra provenance."""
+        """Remove a node, its incident edges, adjacency entries, payload, conflicts, and extra provenance."""
         for edge in self._incident_edges(node_id):
             self.remove_edge(edge.id)
 
@@ -75,6 +75,7 @@ class MemoryGraph:
         self.outgoing.pop(node_id, None)
         self.payloads.pop(node_id, None)
         self.extra_provenance.pop(node_id, None)
+        self.conflicts = [item for item in self.conflicts if item.node_id != node_id]
 
     def neighbors(
         self,

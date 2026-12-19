@@ -198,9 +198,9 @@ def ingest_file_context(
             endpoint = src if src is not None else document_id
             graph.add_edge(Edge(edge_id(endpoint, dst, kind), kind, endpoint, dst))
 
-        save_graph(graph_path, name, graph)
         context_dir.mkdir(parents=True, exist_ok=True)
         write_text_atomic(context_path, body + "\n")
+        save_graph(graph_path, name, graph)
         chunk_ids = [nid for nid in graph.neighbors(document_id) if graph.nodes[nid].type == "chunk"]
         return {
             "file_id": file_node.id,

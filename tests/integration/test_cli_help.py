@@ -213,6 +213,63 @@ def test_create_graph_registers_graph_outside_default_directory(monkeypatch, tmp
     assert "0" in listed.stdout
 
 
+def test_graphs_command_counts_hot_nodes_without_decoding_payloads(monkeypatch, tmp_path):
+    from datetime import datetime
+
+    import episodic.model.document as document
+    from episodic.graph import register_graph
+    from episodic.model import HotNode, Provenance
+    from episodic.model.document import load_graph, save_graph
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    graph_dir = tmp_path / "project" / "payloads"
+    runner = CliRunner()
+    created = runner.invoke(
+        app, ["create-graph", "--name", "Payloads", "--directory", str(graph_dir)]
+    )
+    assert created.exit_code == 0
+    graph_path = graph_dir / "graph.json"
+    graph_name, graph = load_graph(graph_path)
+    binary = graph.add_node(
+        HotNode(
+            node_id("file", "diagram.bin", "diagram.bin"),
+            "file",
+            "diagram.bin",
+            Provenance("diagram.bin", None),
+        )
+    )
+    graph.add_node(
+        HotNode(
+            node_id("file", "note.txt", "note.txt"),
+            "file",
+            "note.txt",
+            Provenance("note.txt", None),
+        )
+    )
+    graph.put_payload(binary.id, b"\x89PNG\r\n\x1a\n\x00\xff\xfe\xfd")
+    save_graph(graph_path, graph_name, graph)
+    missing = tmp_path / "gone" / "graph.json"
+    register_graph(missing)
+
+    def fail_decode(_payload):
+        raise AssertionError("payload decoded")
+
+    monkeypatch.setattr(document, "_decode_payload", fail_decode)
+    listed = runner.invoke(app, ["graphs"])
+    assert listed.exit_code == 0
+    rows = {
+        cells[0]: cells
+        for line in listed.stdout.splitlines()
+        if line.startswith("| ")
+        for cells in [[cell.strip() for cell in line.strip("|").split("|")]]
+        if cells[0] != "GRAPH NAME"
+    }
+    updated = datetime.fromtimestamp(graph_path.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+
+    assert rows["Payloads"] == ["Payloads", updated, "2"]
+    assert rows["gone"] == ["gone", "missing or invalid", "-"]
+
+
 def test_ingest_node_resolves_graph_by_name(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     graph_dir = tmp_path / "project" / "knowledge"

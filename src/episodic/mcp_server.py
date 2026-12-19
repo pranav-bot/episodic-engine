@@ -10,8 +10,7 @@ import json
 import secrets
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Annotated, Any, Literal
-from typing_extensions import NotRequired, TypedDict
+from typing import Annotated, Any, Literal, NotRequired, TypedDict
 
 from mcp.server.auth.provider import AccessToken
 from mcp.server.auth.settings import AuthSettings

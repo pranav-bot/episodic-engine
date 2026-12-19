@@ -394,14 +394,58 @@ def test_ingest_file_avoids_collision_with_literal_heading_suffix(monkeypatch, t
     }
 
 
-def test_ingest_file_leaves_no_context_file_when_save_graph_fails(monkeypatch, tmp_path):
+def test_ingest_file_leaves_graph_unchanged_when_context_write_fails(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    source = tmp_path / "source.py"
+    source.write_text("pass\n", encoding="utf-8")
+    other = tmp_path / "other.py"
+    other.write_text("pass\n", encoding="utf-8")
+    server = build_server()
+    _call_tool(server, "create_graph", {"name": "Repo"})
+    first = _call_tool(
+        server,
+        "ingest_file",
+        {
+            "name": "Repo",
+            "source": str(source),
+            "markdown": "# Context\n\nOriginal body.\n",
+        },
+    )
+    graph_path = graph_store.resolve_registered_graph("Repo")
+    context_path = Path(first["context_path"])
+    original_graph = graph_path.read_bytes()
+    original_context = context_path.read_bytes()
+
+    def failing_write(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("episodic.ingest.markdown_node.write_text_atomic", failing_write)
+
+    with pytest.raises(ToolError, match=r"VALIDATION_ERROR: disk full"):
+        asyncio.run(
+            server.call_tool(
+                "ingest_file",
+                {
+                    "name": "Repo",
+                    "source": str(other),
+                    "markdown": "# Other\n\nNew body.\n",
+                },
+            )
+        )
+
+    assert graph_path.read_bytes() == original_graph
+    assert context_path.read_bytes() == original_context
+    assert sorted(path.name for path in context_path.parent.iterdir()) == [context_path.name]
+
+
+def test_ingest_file_keeps_graph_when_save_fails_after_context_write(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     source = tmp_path / "source.py"
     source.write_text("pass\n", encoding="utf-8")
     server = build_server()
     _call_tool(server, "create_graph", {"name": "Repo"})
     graph_path = graph_store.resolve_registered_graph("Repo")
-    original_graph = graph_path.read_text(encoding="utf-8")
+    original_graph = graph_path.read_bytes()
 
     def failing_save_graph(*_args, **_kwargs):
         raise OSError("disk full")
@@ -420,11 +464,15 @@ def test_ingest_file_leaves_no_context_file_when_save_graph_fails(monkeypatch, t
             )
         )
 
-    assert not (graph_path.parent / "context").exists()
-    assert graph_path.read_text(encoding="utf-8") == original_graph
+    context_files = list((graph_path.parent / "context").iterdir())
+    assert graph_path.read_bytes() == original_graph
+    assert [path.name for path in context_files] == [
+        f"source.py-{node_id('file', str(source.resolve()), 'source.py')[:8]}.md"
+    ]
+    assert context_files[0].read_text(encoding="utf-8") == "# Context\n\nBody.\n"
 
 
-def test_ingest_file_preserves_existing_context_file_when_save_graph_fails(monkeypatch, tmp_path):
+def test_ingest_file_keeps_graph_when_save_fails_after_rewriting_context(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     source = tmp_path / "source.py"
     source.write_text("pass\n", encoding="utf-8")
@@ -440,9 +488,8 @@ def test_ingest_file_preserves_existing_context_file_when_save_graph_fails(monke
         },
     )
     context_path = Path(first["context_path"])
-    original_context = context_path.read_text(encoding="utf-8")
     graph_path = graph_store.resolve_registered_graph("Repo")
-    original_graph = graph_path.read_text(encoding="utf-8")
+    original_graph = graph_path.read_bytes()
 
     def failing_save_graph(*_args, **_kwargs):
         raise OSError("disk full")
@@ -461,10 +508,9 @@ def test_ingest_file_preserves_existing_context_file_when_save_graph_fails(monke
             )
         )
 
-    assert context_path.read_text(encoding="utf-8") == original_context
-    assert original_context == "# Context\n\nOriginal body.\n"
+    assert context_path.read_text(encoding="utf-8") == "# Context\n\nReplacement body.\n"
     assert sorted(path.name for path in context_path.parent.iterdir()) == [context_path.name]
-    assert graph_path.read_text(encoding="utf-8") == original_graph
+    assert graph_path.read_bytes() == original_graph
 
 
 def test_ingest_file_writes_context_file_and_updates_graph_json(monkeypatch, tmp_path):
@@ -1311,6 +1357,61 @@ def test_list_graphs_continues_after_non_object_graph_json(monkeypatch, tmp_path
     }
     assert invalid_graph.read_text(encoding="utf-8") == invalid_content
     assert registry.read_text(encoding="utf-8") == registry_content
+
+
+def test_list_graphs_counts_hot_nodes_without_decoding_payloads(monkeypatch, tmp_path):
+    from datetime import datetime
+
+    import episodic.model.document as document
+    from episodic.model import HotNode, Provenance
+    from episodic.model.document import load_graph, save_graph
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    server = build_server()
+    created = _call_tool(server, "create_graph", {"name": "Payloads"})
+    graph_path = Path(created["path"])
+    graph_name, graph = load_graph(graph_path)
+    binary = graph.add_node(
+        HotNode(
+            node_id("file", "diagram.bin", "diagram.bin"),
+            "file",
+            "diagram.bin",
+            Provenance("diagram.bin", None),
+        )
+    )
+    graph.add_node(
+        HotNode(
+            node_id("file", "note.txt", "note.txt"),
+            "file",
+            "note.txt",
+            Provenance("note.txt", None),
+        )
+    )
+    graph.put_payload(binary.id, b"\x89PNG\r\n\x1a\n\x00\xff\xfe\xfd")
+    save_graph(graph_path, graph_name, graph)
+    missing = tmp_path / "gone" / "graph.json"
+    graph_store.register_graph(missing)
+
+    def fail_decode(_payload):
+        raise AssertionError("payload decoded")
+
+    monkeypatch.setattr(document, "_decode_payload", fail_decode)
+    listed = _call_tool(server, "list_graphs", {})["graphs"]
+    by_name = {item["name"]: item for item in listed}
+    updated = datetime.fromtimestamp(graph_path.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+
+    assert by_name["Payloads"] == {
+        "name": "Payloads",
+        "path": created["path"],
+        "node_count": 2,
+        "updated": updated,
+    }
+    assert by_name["gone"] == {
+        "name": "gone",
+        "path": str(missing.resolve()),
+        "node_count": None,
+        "updated": None,
+    }
 
 
 def test_http_transport_rejects_non_loopback_without_allow_remote_or_token(monkeypatch):
