@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 import json
 from pathlib import Path
 
@@ -6,7 +7,14 @@ import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
 import episodic.graph as graph_store
-from episodic.mcp_server import build_server, create_context_graph_tool, main, parse_args
+from episodic.mcp_server import (
+    build_server,
+    clean_graphs_tool,
+    create_context_graph_tool,
+    delete_node_tool,
+    main,
+    parse_args,
+)
 from episodic.model.identity import node_id
 
 
@@ -904,6 +912,58 @@ def test_mcp_delete_node_and_clean_graphs_remove_owned_artifacts(monkeypatch, tm
     assert extra_source.is_file()
 
 
+def test_clean_graphs_tool_omitted_dry_run_removes_stale_entry_and_orphan(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    registry = Path(graph_store.registry_path())
+    stale = graph_store.managed_graph_directory("stale", registry) / "graph.json"
+    stale.parent.mkdir(parents=True)
+    stale.write_text("{}\n", encoding="utf-8")
+    graph_store.register_graph(stale, registry)
+    stale.unlink()
+    orphan = graph_store.managed_graph_directory("orphan", registry)
+    orphan.mkdir()
+    (orphan / "context").mkdir()
+
+    cleaned = clean_graphs_tool()
+
+    assert cleaned["dry_run"] is False
+    assert cleaned["removed_registry_entries"] == [str(stale.resolve())]
+    assert cleaned["removed_directories"] == sorted(
+        [str(stale.parent.resolve()), str(orphan.resolve())]
+    )
+    assert not orphan.exists()
+    assert not stale.parent.exists()
+    assert str(stale.resolve()) not in json.loads(registry.read_text(encoding="utf-8"))
+
+
+def test_delete_node_tool_omitted_cascade_removes_document_and_chunks(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    server = build_server()
+    _call_tool(server, "create_graph", {"name": "Managed"})
+    source = tmp_path / "repository" / "module.ts"
+    source.parent.mkdir()
+    source.write_text("export const value = 1;\n", encoding="utf-8")
+    ingested = _call_tool(
+        server,
+        "ingest_file",
+        {"name": "Managed", "source": str(source), "markdown": "# Context\n\nBody.\n"},
+    )
+
+    deleted = delete_node_tool("Managed", ingested["document_id"])
+
+    assert deleted["deleted"] == ingested["document_id"]
+    assert set(deleted["removed_nodes"]) == {ingested["document_id"], *ingested["chunk_ids"]}
+    assert deleted["removed_edges"] == len(ingested["chunk_ids"]) + 1
+    assert deleted["removed_context_files"] == [ingested["context_path"]]
+    assert not Path(ingested["context_path"]).exists()
+    assert source.is_file()
+    assert ingested["document_id"] not in {
+        node["id"] for node in _call_tool(server, "list_nodes", {"name": "Managed"})["nodes"]
+    }
+    assert inspect.signature(delete_node_tool).parameters["cascade"].default is True
+    assert inspect.signature(clean_graphs_tool).parameters["dry_run"].default is False
+
+
 def test_mcp_delete_node_reports_not_found_without_changing_graph(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     server = build_server()
@@ -1508,6 +1568,115 @@ def test_list_nodes_enforces_limit_bounds(monkeypatch, tmp_path):
     assert _call_tool(server, "list_nodes", {"name": "Bounded", "limit": 2000})["count"] == 0
 
 
+def test_list_nodes_pages_with_offset_total_and_truncated(monkeypatch, tmp_path):
+    from episodic.model.document import load_graph, save_graph
+    from episodic.model.types import HotNode, Provenance
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    server = build_server()
+    created = _call_tool(server, "create_graph", {"name": "Paged"})
+    graph_path = Path(created["path"])
+    graph_name, graph = load_graph(graph_path)
+    ordered_ids = ["c", "a", "b", "e", "d"]
+    for node_id in ordered_ids:
+        graph.add_node(HotNode(node_id, "note", node_id, Provenance(f"{node_id}.md", None)))
+    save_graph(graph_path, graph_name, graph)
+
+    pages = [
+        _call_tool(server, "list_nodes", {"name": "Paged", "limit": 2, "offset": offset})
+        for offset in (0, 2, 4)
+    ]
+    assert [page["total"] for page in pages] == [5, 5, 5]
+    assert [page["truncated"] for page in pages] == [True, True, False]
+    assert [page["count"] for page in pages] == [2, 2, 1]
+    seen: list[str] = []
+    for page in pages:
+        assert page["count"] == len(page["nodes"])
+        ids = [node["id"] for node in page["nodes"]]
+        assert not set(ids) & set(seen)
+        seen.extend(ids)
+    assert seen == ordered_ids
+
+    past = _call_tool(server, "list_nodes", {"name": "Paged", "limit": 2, "offset": 6})
+    assert past["nodes"] == []
+    assert past["count"] == 0
+    assert past["truncated"] is False
+    assert past["total"] == 5
+
+
+def test_list_nodes_pagination_follows_the_filtered_match_set(monkeypatch, tmp_path):
+    from episodic.model.document import load_graph, save_graph
+    from episodic.model.types import HotNode, Provenance
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    server = build_server()
+    created = _call_tool(server, "create_graph", {"name": "Filtered"})
+    graph_path = Path(created["path"])
+    graph_name, graph = load_graph(graph_path)
+    for node_id, node_type, label in (
+        ("c", "file", "Alpha"),
+        ("a", "note", "Alpha note"),
+        ("b", "file", "beta"),
+        ("e", "note", "gamma"),
+        ("d", "file", "alphabet"),
+    ):
+        graph.add_node(HotNode(node_id, node_type, label, Provenance(f"{node_id}.md", None)))
+    save_graph(graph_path, graph_name, graph)
+
+    files = [
+        _call_tool(
+            server,
+            "list_nodes",
+            {"name": "Filtered", "node_type": "file", "limit": 2, "offset": offset},
+        )
+        for offset in (0, 2)
+    ]
+    assert [page["total"] for page in files] == [3, 3]
+    assert [page["truncated"] for page in files] == [True, False]
+    assert [page["count"] for page in files] == [2, 1]
+    assert [[node["id"] for node in page["nodes"]] for page in files] == [["c", "b"], ["d"]]
+
+    alpha = [
+        _call_tool(
+            server,
+            "list_nodes",
+            {"name": "Filtered", "query": "alpha", "limit": 2, "offset": offset},
+        )
+        for offset in (0, 2)
+    ]
+    assert [page["total"] for page in alpha] == [3, 3]
+    assert [page["truncated"] for page in alpha] == [True, False]
+    assert [[node["id"] for node in page["nodes"]] for page in alpha] == [["c", "a"], ["d"]]
+
+    both = _call_tool(
+        server,
+        "list_nodes",
+        {"name": "Filtered", "node_type": "file", "query": "alpha", "limit": 1, "offset": 1},
+    )
+    assert both["total"] == 2
+    assert both["truncated"] is False
+    assert both["count"] == 1
+    assert [node["id"] for node in both["nodes"]] == ["d"]
+
+
+def test_list_nodes_rejects_invalid_offset(monkeypatch, tmp_path):
+    from episodic.mcp_server import list_nodes_tool
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    server = build_server()
+    _call_tool(server, "create_graph", {"name": "Bounded"})
+
+    with pytest.raises(ToolError, match="VALIDATION_ERROR"):
+        asyncio.run(server.call_tool("list_nodes", {"name": "Bounded", "offset": -1}))
+    with pytest.raises(ValueError):
+        list_nodes_tool("Bounded", offset=-1)
+
+    with pytest.raises(ToolError, match="valid integer"):
+        asyncio.run(server.call_tool("list_nodes", {"name": "Bounded", "offset": True}))
+    with pytest.raises(ValueError):
+        list_nodes_tool("Bounded", offset=True)
+
+
 def test_create_graph_tool_rejects_empty_directory(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     server = build_server()
@@ -1925,6 +2094,29 @@ def test_mcp_schemas_advertise_typed_enums_and_structured_outputs():
     assert tools["clean_graphs"].annotations.destructive_hint is True
     assert tools["delete_node"].input_schema["properties"]["cascade"]["description"]
     assert tools["clean_graphs"].input_schema["properties"]["dry_run"]["description"]
+    delete_node_schema = tools["delete_node"].input_schema
+    assert delete_node_schema["required"] == ["name", "node"]
+    assert delete_node_schema["properties"]["name"] == {
+        "description": "Registered graph name.",
+        "title": "Name",
+        "type": "string",
+    }
+    assert delete_node_schema["properties"]["node"] == {
+        "description": "Node ID of the node to delete.",
+        "title": "Node",
+        "type": "string",
+    }
+    assert delete_node_schema["properties"]["cascade"]["description"] == (
+        "Also remove unreferenced child chunk nodes."
+    )
+    assert delete_node_schema["properties"]["cascade"]["type"] == "boolean"
+    assert delete_node_schema["properties"]["cascade"]["default"] is True
+    assert "cascade" not in delete_node_schema["required"]
+    dry_run_schema = tools["clean_graphs"].input_schema["properties"]["dry_run"]
+    assert dry_run_schema["description"] == "Preview cleanup candidates without changing files."
+    assert dry_run_schema["type"] == "boolean"
+    assert dry_run_schema["default"] is False
+    assert "dry_run" not in tools["clean_graphs"].input_schema.get("required", [])
     assert list(tools["create_context_graph"].input_schema["properties"]) == ["name", "folder", "on_exists"]
     assert list(tools["ingest_node"].input_schema["properties"]) == ["name", "source", "edge_type"]
     assert list(tools["ingest_file"].input_schema["properties"]) == ["name", "source", "markdown", "links"]
@@ -1951,6 +2143,10 @@ def test_mcp_schemas_advertise_typed_enums_and_structured_outputs():
     ]
     assert "node_count" in tools["create_context_graph"].output_schema["properties"]
     assert "graphs" in tools["list_graphs"].output_schema["properties"]
+    assert "offset" in tools["list_nodes"].input_schema["properties"]
+    listed_output = tools["list_nodes"].output_schema["properties"]
+    for field in ("name", "count", "nodes", "total", "truncated"):
+        assert field in listed_output
     assert "create_context_graph" in (server.instructions or "")
     assert "initialize" in tools["create_context_graph"].description.lower()
     assert "does not parse" in tools["create_context_graph"].description.lower()

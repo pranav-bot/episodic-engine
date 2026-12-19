@@ -139,6 +139,8 @@ class ListNodesResult(TypedDict):
     name: str
     count: int
     nodes: list[NodeRecord]
+    total: int
+    truncated: bool
 
 
 class LinkResult(TypedDict):
@@ -336,30 +338,44 @@ def list_nodes_tool(
             description=f"Maximum nodes to return, from 1 to {_MAX_LIST_NODES_LIMIT} (default 100)."
         ),
     ] = 100,
+    offset: Annotated[
+        StrictInt,
+        Field(description="Number of matching nodes to skip before this page (default 0)."),
+    ] = 0,
 ) -> ListNodesResult:
     """List nodes as hot-only summaries (no cold payloads), optionally filtered by node type or label substring."""
     if isinstance(limit, bool) or limit < 1 or limit > _MAX_LIST_NODES_LIMIT:
         raise ValueError(f"limit must be between 1 and {_MAX_LIST_NODES_LIMIT}")
+    if isinstance(offset, bool) or offset < 0:
+        raise ValueError("offset must be a non-negative integer")
     _graph_name, graph = load_graph(graph_store.resolve_registered_graph(name), load_payloads=False)
     needle = query.casefold() if query else None
     matches: list[NodeRecord] = []
+    total = 0
+    end = offset + limit
     for hot in graph.nodes.values():
         if node_type is not None and hot.type != node_type:
             continue
         if needle is not None and needle not in hot.label.casefold():
             continue
-        matches.append(
-            {
-                "id": hot.id,
-                "type": hot.type,
-                "label": hot.label,
-                "source_path": hot.provenance_ref.source_path,
-                "locator": hot.provenance_ref.locator,
-            }
-        )
-        if len(matches) >= limit:
-            break
-    return {"name": name, "count": len(matches), "nodes": matches}
+        if offset <= total < end:
+            matches.append(
+                {
+                    "id": hot.id,
+                    "type": hot.type,
+                    "label": hot.label,
+                    "source_path": hot.provenance_ref.source_path,
+                    "locator": hot.provenance_ref.locator,
+                }
+            )
+        total += 1
+    return {
+        "name": name,
+        "count": len(matches),
+        "nodes": matches,
+        "total": total,
+        "truncated": offset + len(matches) < total,
+    }
 
 
 def link_tool(
@@ -479,16 +495,16 @@ def delete_graph_tool(
 
 
 def clean_graphs_tool(
-    dry_run: bool = Field(False, description="Preview cleanup candidates without changing files."),
+    dry_run: Annotated[bool, Field(description="Preview cleanup candidates without changing files.")] = False,
 ) -> CleanGraphsResult:
     """Destructively prune stale graph registrations and unregistered managed graph folders."""
     return graph_store.clean_graphs(dry_run=dry_run)  # type: ignore[return-value]
 
 
 def delete_node_tool(
-    name: str = Field(..., description=_REGISTERED_GRAPH_NAME_DESCRIPTION),
-    node: str = Field(..., description="Node ID of the node to delete."),
-    cascade: bool = Field(True, description="Also remove unreferenced child chunk nodes."),
+    name: Annotated[str, Field(description=_REGISTERED_GRAPH_NAME_DESCRIPTION)],
+    node: Annotated[str, Field(description="Node ID of the node to delete.")],
+    cascade: Annotated[bool, Field(description="Also remove unreferenced child chunk nodes.")] = True,
 ) -> DeleteNodeResult:
     """Destructively delete a node, its edges and payload, and eligible owned context files."""
     return graph_store.delete_node(name, node, cascade=cascade)  # type: ignore[return-value]

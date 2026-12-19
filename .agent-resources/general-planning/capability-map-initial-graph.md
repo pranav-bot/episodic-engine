@@ -19,7 +19,7 @@ An end-to-end check — search a graph produced by ingesting a coding repo — w
 ## Decisions
 
 1. Edge types for now are `contains`, `imports`, `calls`, `references`, and `describes`. Adding a type later means editing [SPEC-graph-model.md](./SPEC-graph-model.md) first.
-2. The in-memory adjacency graph ships at `demo-graph/test-graph/`. Demos and tests load that graph. It is not a tests-only copy.
+2. The in-memory adjacency graph ships at `src/episodic/model/adjacency.py` (`from episodic.model import MemoryGraph`). Callers and tests import that module. It is not a tests-only copy.
 3. Corpus ingest selects an organizer per file. Python and Markdown organizers do not call a model. PDFs, images, and other unstructured files use a model organizer when structure is not enough to place context on the graph. `ingest-corpus` builds on `episodic ingest-node` and does not replace that command. One graph per `--name`. `episodic merge-graphs --into <name> --from <name>` unions two named graphs.
 4. An in-memory adjacency list is acceptable at 100k nodes when the report says `driver=in-memory-adjacency`. The p95 table in [SPEC-graph-search.md](./SPEC-graph-search.md) is the iteration-1 target. A later iteration may change those numbers only by editing that table after the experiment is recorded. The driver name alone does not waive a recorded miss.
 5. A walk over a graph produced by ingest is specified after `corpus-ingestion` exists. It is not part of [SPEC-graph-search.md](./SPEC-graph-search.md).

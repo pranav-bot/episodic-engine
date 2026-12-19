@@ -25,7 +25,7 @@ Look up nodes and walk a bounded neighborhood quickly as the graph grows, withou
 - Bounded traversal: breadth-first from a start id, max depth, max nodes returned, optional edge-type allow-list.
 - Deterministic ordering: by `(depth, node_id)` so the same graph version returns the same list.
 - A generator that builds a synthetic graph at a target node count and average out-degree, for benchmarks that do not wait on ingestion.
-- Latency targets below, measured warm, single process, local machine, on the shipped in-memory adjacency graph (`demo-graph/test-graph`). The 10k and 100k milestones both use that driver. The 1M milestone is record-only in this phase (write down p50/p95; do not block the spec on meeting the 10k target at 1M).
+- Latency targets below, measured warm, single process, local machine, on the shipped in-memory adjacency graph (`episodic.model.MemoryGraph`). The 10k and 100k milestones both use that driver. The 1M milestone is record-only in this phase (write down p50/p95; do not block the spec on meeting the 10k target at 1M).
 
 **Out of scope**
 
@@ -44,7 +44,7 @@ Look up nodes and walk a bounded neighborhood quickly as the graph grows, withou
 
 - Python 3.11+
 - Python 3.11+
-- The shipped adjacency graph at `demo-graph/test-graph/` for correctness tests and for the 10k and 100k latency gates
+- The shipped adjacency graph at `src/episodic/model/adjacency.py` for correctness tests and for the 10k and 100k latency gates
 - pytest. Timing uses `time.perf_counter` around the query, after a warmup call. No new benchmark framework unless you ask.
 
 The 100k gate may use that in-memory adjacency list. The run passes only when both are true: the report line includes `driver=in-memory-adjacency`, and every p95 in the table below is met. If a target is missed, the test fails. The driver name is not a waiver. Do not substitute a smaller graph or a looser number. Neo4j is not required for this gate.
@@ -73,13 +73,13 @@ episodic search label --graph <name> --prefix auth --type symbol --limit 50
 src/episodic/search/walk.py       → bounded BFS and label filter
 src/episodic/search/scale.py      → synthetic graph builder for tests
 src/episodic/cli/main.py          → search subcommands
-demo-graph/test-graph/adjacency.py → graph the benchmarks run against
+src/episodic/model/adjacency.py    → graph the benchmarks run against
 tests/unit/test_graph_search.py
 tests/benchmark/test_graph_search_scale.py
 .agent-resources/SPEC-graph-search.md
 ```
 
-Search calls `demo-graph/test-graph`. It does not import graphify or the corpus walker.
+Search calls `episodic.model.MemoryGraph`. It does not import graphify or the corpus walker.
 
 ## Code Style
 

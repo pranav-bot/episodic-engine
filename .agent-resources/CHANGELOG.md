@@ -3,6 +3,12 @@
 Auto-updated on pushes to `master`.
 
 <!-- entries -->
+- 2026-12-20 `a47c672` Merge pull request #63 from pranav-bot/integration/issue-53-annotated-defaults
+- 2026-12-20 `55ab965` fix(mcp): use Annotated defaults for clean_graphs and delete_node
+- 2026-12-20 `bf581ee` Merge pull request #62 from pranav-bot/integration/issue-29-list-nodes-pagination
+- 2026-12-20 `796ab7b` feat(mcp): paginate list_nodes with offset, total, and truncated
+- 2026-12-20 `ebb9b98` Merge pull request #61 from pranav-bot/integration/issue-52-docs
+- 2026-12-20 `14f2efa` docs(model): point active docs at episodic.model
 - 2026-12-20 `eb0bcf3` Merge pull request #60 from pranav-bot/integration/issue-51-remove-graphify-cache
 - 2026-12-20 `e59c815` fix(repo): unanchor graphify-out ignore rule in .gitignore
 - 2026-12-20 `f7940f4` chore(repo): remove tracked graphify-out cache and ignore generated outputs
