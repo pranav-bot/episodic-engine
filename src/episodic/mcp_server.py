@@ -8,6 +8,7 @@ import functools
 import ipaddress
 import json
 import secrets
+from importlib.metadata import PackageNotFoundError, version
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -198,6 +199,10 @@ class DeleteNodeResult(TypedDict):
     removed_nodes: list[str]
     removed_edges: int
     removed_context_files: list[str]
+
+
+class EngineVersionResult(TypedDict):
+    version: str
 
 
 class _PathEscapeError(ValueError):
@@ -470,7 +475,7 @@ def merge_graphs_tool(
     with graph_store.path_lock(into_path, source_path):
         into_name, destination = load_graph(into_path)
         _source_name, source_graph = load_graph(source_path)
-        destination.merge(source_graph)
+        added = destination.merge(source_graph)
         save_graph(into_path, into_name, destination)
     return {
         "into": into,
@@ -482,7 +487,7 @@ def merge_graphs_tool(
                 "destination": item.destination,
                 "source": item.source,
             }
-            for item in destination.conflicts
+            for item in added
         ],
     }
 
@@ -500,6 +505,14 @@ def clean_graphs_tool(
 ) -> CleanGraphsResult:
     """Destructively prune stale graph registrations and unregistered managed graph folders."""
     return graph_store.clean_graphs(dry_run=dry_run)  # type: ignore[return-value]
+
+
+def engine_version_tool() -> EngineVersionResult:
+    """Return the installed engine version."""
+    try:
+        return {"version": version("episodic-engine")}
+    except PackageNotFoundError as exc:
+        raise ValueError("episodic-engine is not installed") from exc
 
 
 def delete_node_tool(
@@ -581,9 +594,9 @@ ingest_file_tool.__doc__ = _INGEST_FILE_DESCRIPTION
 
 _CREATION_INSTRUCTIONS = (
     "Any domain (code, docs, notes, configs, media):\n"
-    "- Discover/Init: list_graphs; create_context_graph (folder skeleton, reads no files; "
+    "- Discover/Init: list_graphs, engine_version; create_context_graph (folder skeleton, reads no files; "
     'prefer on_exists="refresh" to update) or create_graph (empty).\n'
-    "- Explore (hot-only): list_nodes, neighbors (IDs/summaries).\n"
+    "- Explore (hot-only): list_nodes, neighbors.\n"
     "- Enrich (cold entrypoint for future sessions): ingest_node (existing .md); "
     f"ingest_file (any artifact: {_ENTRYPOINT_STYLE} Markdown covering "
     "purpose, concepts/entities/APIs, relationships, constraints, edge cases; "
@@ -685,6 +698,7 @@ def build_server(
     server.tool(name="list_nodes", annotations=read_only)(_mcp_tool(list_nodes_tool))
     server.tool(name="link")(_mcp_tool(link_tool))
     server.tool(name="neighbors", annotations=read_only)(_mcp_tool(neighbors_tool))
+    server.tool(name="engine_version", annotations=read_only)(_mcp_tool(engine_version_tool))
     if tool_profile == "all":
         server.tool(name="get_payload", annotations=read_only)(_mcp_tool(get_payload_tool))
         server.tool(name="merge_graphs")(_mcp_tool(merge_graphs_tool))

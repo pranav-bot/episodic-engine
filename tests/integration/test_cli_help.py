@@ -238,7 +238,7 @@ def test_graphs_command_counts_hot_nodes_without_decoding_payloads(monkeypatch, 
             Provenance("diagram.bin", None),
         )
     )
-    graph.add_node(
+    note = graph.add_node(
         HotNode(
             node_id("file", "note.txt", "note.txt"),
             "file",
@@ -247,6 +247,7 @@ def test_graphs_command_counts_hot_nodes_without_decoding_payloads(monkeypatch, 
         )
     )
     graph.put_payload(binary.id, b"\x89PNG\r\n\x1a\n\x00\xff\xfe\xfd")
+    graph.put_payload(note.id, b'{"payloads": {"text": "brace }"}}')
     save_graph(graph_path, graph_name, graph)
     missing = tmp_path / "gone" / "graph.json"
     register_graph(missing)
@@ -254,9 +255,27 @@ def test_graphs_command_counts_hot_nodes_without_decoding_payloads(monkeypatch, 
     def fail_decode(_payload):
         raise AssertionError("payload decoded")
 
+    import episodic.graph as graph_module
+
+    parsed = []
+    original_loads = graph_module.json.loads
+
+    def spy_loads(text, *args, **kwargs):
+        value = original_loads(text, *args, **kwargs)
+        parsed.append(value)
+        return value
+
     monkeypatch.setattr(document, "_decode_payload", fail_decode)
+    monkeypatch.setattr(graph_module.json, "loads", spy_loads)
     listed = runner.invoke(app, ["graphs"])
     assert listed.exit_code == 0
+    counted = [item for item in parsed if isinstance(item, dict) and "nodes" in item]
+    assert len(counted) == 1
+    assert counted[0]["payloads"] == {}
+    counted_text = json.dumps(counted[0])
+    assert "base64" not in counted_text
+    assert "brace" not in counted_text
+    assert "base64" in graph_path.read_text(encoding="utf-8")
     rows = {
         cells[0]: cells
         for line in listed.stdout.splitlines()
@@ -342,6 +361,56 @@ def test_link_neighbors_and_merge(monkeypatch, tmp_path):
     docs_saved = json.loads((docs / "graph.json").read_text(encoding="utf-8"))
     assert any(node["id"] == extra_id for node in docs_saved["nodes"])
     assert not any(node["label"] == "Login" for node in docs_saved["nodes"])
+
+
+def test_merge_graphs_prints_only_clashes_added_by_this_call(monkeypatch, tmp_path):
+    from episodic.model.document import load_graph, save_graph
+    from episodic.model.types import HotNode, Provenance
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    runner = CliRunner()
+    repo = tmp_path / "repo"
+    other = tmp_path / "other"
+    third = tmp_path / "third"
+    assert runner.invoke(app, ["create-graph", "--name", "Repo", "--directory", str(repo)]).exit_code == 0
+    assert runner.invoke(app, ["create-graph", "--name", "Other", "--directory", str(other)]).exit_code == 0
+    assert runner.invoke(app, ["create-graph", "--name", "Third", "--directory", str(third)]).exit_code == 0
+
+    repo_path = repo / "graph.json"
+    repo_name, repo_graph = load_graph(repo_path)
+    kept_id = node_id("file", "kept.py", "kept.py")
+    repo_graph.add_node(HotNode(kept_id, "file", "kept.py", Provenance("kept.py", None)))
+    save_graph(repo_path, repo_name, repo_graph)
+
+    other_path = other / "graph.json"
+    other_name, other_graph = load_graph(other_path)
+    other_graph.add_node(
+        HotNode(kept_id, "file", "kept-alias.py", Provenance("docs/kept.md", None))
+    )
+    save_graph(other_path, other_name, other_graph)
+
+    merged = runner.invoke(app, ["merge-graphs", "--into", "Repo", "--from", "Other"])
+    assert merged.exit_code == 0
+    assert "conflicts=1" in merged.stdout
+    assert f"conflict: {kept_id} label kept=kept.py source=kept-alias.py" in merged.stdout
+
+    quiet = runner.invoke(app, ["merge-graphs", "--into", "Repo", "--from", "Third"])
+    assert quiet.exit_code == 0
+    assert "conflicts=0" in quiet.stdout
+    assert "conflict:" not in quiet.stdout
+
+    saved = json.loads(repo_path.read_text(encoding="utf-8"))
+    assert saved["conflicts"] == [
+        {
+            "node_id": kept_id,
+            "field": "label",
+            "destination": "kept.py",
+            "source": "kept-alias.py",
+        }
+    ]
+    kept = next(node for node in saved["nodes"] if node["id"] == kept_id)
+    assert kept["label"] == "kept.py"
+    assert kept["type"] == "file"
 
 
 def test_create_graph_rejects_duplicate_name_via_cli(monkeypatch, tmp_path):

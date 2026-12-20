@@ -464,12 +464,9 @@ def test_ingest_file_keeps_graph_when_save_fails_after_context_write(monkeypatch
             )
         )
 
-    context_files = list((graph_path.parent / "context").iterdir())
+    context_dir = graph_path.parent / "context"
     assert graph_path.read_bytes() == original_graph
-    assert [path.name for path in context_files] == [
-        f"source.py-{node_id('file', str(source.resolve()), 'source.py')[:8]}.md"
-    ]
-    assert context_files[0].read_text(encoding="utf-8") == "# Context\n\nBody.\n"
+    assert not context_dir.exists() or list(context_dir.iterdir()) == []
 
 
 def test_ingest_file_keeps_graph_when_save_fails_after_rewriting_context(monkeypatch, tmp_path):
@@ -490,6 +487,7 @@ def test_ingest_file_keeps_graph_when_save_fails_after_rewriting_context(monkeyp
     context_path = Path(first["context_path"])
     graph_path = graph_store.resolve_registered_graph("Repo")
     original_graph = graph_path.read_bytes()
+    original_context = context_path.read_bytes()
 
     def failing_save_graph(*_args, **_kwargs):
         raise OSError("disk full")
@@ -508,7 +506,7 @@ def test_ingest_file_keeps_graph_when_save_fails_after_rewriting_context(monkeyp
             )
         )
 
-    assert context_path.read_text(encoding="utf-8") == "# Context\n\nReplacement body.\n"
+    assert context_path.read_bytes() == original_context
     assert sorted(path.name for path in context_path.parent.iterdir()) == [context_path.name]
     assert graph_path.read_bytes() == original_graph
 
@@ -555,6 +553,9 @@ def test_ingest_file_writes_context_file_and_updates_graph_json(monkeypatch, tmp
     assert second["context_path"] == first["context_path"]
     assert second["document_id"] == first["document_id"]
     assert context_path.read_text(encoding="utf-8") == "# Context\n\nUpdated body.\n"
+    assert _call_tool(server, "get_payload", {"name": "Repo", "node": second["document_id"]})[
+        "payload"
+    ]["text"] == "# Context\n\nUpdated body.\n"
 
 
 def test_refresh_preserves_enrichment_and_manual_links_while_syncing_skeleton(monkeypatch, tmp_path):
@@ -827,6 +828,48 @@ def test_refresh_clears_extra_provenance_for_removed_conflicted_folder_node(monk
     ]
 
 
+def test_merge_graphs_reports_only_clashes_added_by_this_call(monkeypatch, tmp_path):
+    from episodic.model.document import load_graph, save_graph
+    from episodic.model.types import HotNode, Provenance
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    server = build_server()
+    repo = _call_tool(server, "create_graph", {"name": "Repo"})
+    other = _call_tool(server, "create_graph", {"name": "Other"})
+    _call_tool(server, "create_graph", {"name": "Third"})
+
+    repo_path = Path(repo["path"])
+    repo_name, repo_graph = load_graph(repo_path)
+    kept_id = node_id("file", "kept.py", "kept.py")
+    repo_graph.add_node(HotNode(kept_id, "file", "kept.py", Provenance("kept.py", None)))
+    save_graph(repo_path, repo_name, repo_graph)
+
+    other_path = Path(other["path"])
+    other_name, other_graph = load_graph(other_path)
+    other_graph.add_node(
+        HotNode(kept_id, "file", "kept-alias.py", Provenance("docs/kept.md", None))
+    )
+    save_graph(other_path, other_name, other_graph)
+
+    merged = _call_tool(server, "merge_graphs", {"into": "Repo", "source": "Other"})
+    clash = {
+        "node_id": kept_id,
+        "field": "label",
+        "destination": "kept.py",
+        "source": "kept-alias.py",
+    }
+    assert merged["conflicts"] == [clash]
+
+    again = _call_tool(server, "merge_graphs", {"into": "Repo", "source": "Third"})
+    assert again["conflicts"] == []
+
+    saved = json.loads(repo_path.read_text(encoding="utf-8"))
+    assert saved["conflicts"] == [clash]
+    kept = next(node for node in saved["nodes"] if node["id"] == kept_id)
+    assert kept["label"] == "kept.py"
+    assert kept["type"] == "file"
+
+
 def test_server_exposes_all_episodic_tools_over_mcp(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     server = build_server()
@@ -846,6 +889,7 @@ def test_server_exposes_all_episodic_tools_over_mcp(monkeypatch, tmp_path):
         "delete_graph",
         "delete_node",
         "clean_graphs",
+        "engine_version",
     }
     assert "ingest_file" in (server.instructions or "")
 
@@ -1379,7 +1423,7 @@ def test_list_graphs_counts_hot_nodes_without_decoding_payloads(monkeypatch, tmp
             Provenance("diagram.bin", None),
         )
     )
-    graph.add_node(
+    note = graph.add_node(
         HotNode(
             node_id("file", "note.txt", "note.txt"),
             "file",
@@ -1388,6 +1432,7 @@ def test_list_graphs_counts_hot_nodes_without_decoding_payloads(monkeypatch, tmp
         )
     )
     graph.put_payload(binary.id, b"\x89PNG\r\n\x1a\n\x00\xff\xfe\xfd")
+    graph.put_payload(note.id, b'{"payloads": {"text": "brace }"}}')
     save_graph(graph_path, graph_name, graph)
     missing = tmp_path / "gone" / "graph.json"
     graph_store.register_graph(missing)
@@ -1395,11 +1440,27 @@ def test_list_graphs_counts_hot_nodes_without_decoding_payloads(monkeypatch, tmp
     def fail_decode(_payload):
         raise AssertionError("payload decoded")
 
+    parsed = []
+    original_loads = graph_store.json.loads
+
+    def spy_loads(text, *args, **kwargs):
+        value = original_loads(text, *args, **kwargs)
+        parsed.append(value)
+        return value
+
     monkeypatch.setattr(document, "_decode_payload", fail_decode)
+    monkeypatch.setattr(graph_store.json, "loads", spy_loads)
     listed = _call_tool(server, "list_graphs", {})["graphs"]
     by_name = {item["name"]: item for item in listed}
     updated = datetime.fromtimestamp(graph_path.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+    counted = [item for item in parsed if isinstance(item, dict) and "nodes" in item]
 
+    assert len(counted) == 1
+    assert counted[0]["payloads"] == {}
+    counted_text = json.dumps(counted[0])
+    assert "base64" not in counted_text
+    assert "brace" not in counted_text
+    assert "base64" in graph_path.read_text(encoding="utf-8")
     assert by_name["Payloads"] == {
         "name": "Payloads",
         "path": created["path"],
@@ -2771,6 +2832,29 @@ def test_mcp_tool_errors_include_compact_recovery_hints(monkeypatch, tmp_path):
     assert len(unknown_graph) <= 220
 
 
+def test_engine_version_reports_the_installed_distribution(monkeypatch, tmp_path):
+    from importlib.metadata import PackageNotFoundError, version
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    expected = version("episodic-engine")
+    for profile in ("creation", "all"):
+        server = build_server(tool_profile=profile)
+        tools = {tool.name: tool for tool in asyncio.run(server.list_tools())}
+        tool = tools["engine_version"]
+        assert tool.input_schema.get("properties", {}) == {}
+        assert (tool.description or "").strip()
+        assert tool.annotations is not None and tool.annotations.read_only_hint is True
+        assert _call_tool(server, "engine_version", {})["version"] == expected
+    assert not (tmp_path / "home" / ".episodic").exists()
+
+    def missing(_name: str) -> str:
+        raise PackageNotFoundError("episodic-engine")
+
+    monkeypatch.setattr("episodic.mcp_server.version", missing)
+    with pytest.raises(ToolError, match=r"VALIDATION_ERROR: episodic-engine is not installed"):
+        asyncio.run(server.call_tool("engine_version", {}))
+
+
 def test_creation_tool_profile_exposes_only_creation_and_inspection_tools(monkeypatch):
     creation = build_server(tool_profile="creation")
     names = {tool.name for tool in asyncio.run(creation.list_tools())}
@@ -2783,6 +2867,7 @@ def test_creation_tool_profile_exposes_only_creation_and_inspection_tools(monkey
         "list_nodes",
         "neighbors",
         "link",
+        "engine_version",
     }
     assert not {"delete_node", "clean_graphs", "delete_graph"} & names
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -199,8 +200,13 @@ def ingest_file_context(
             graph.add_edge(Edge(edge_id(endpoint, dst, kind), kind, endpoint, dst))
 
         context_dir.mkdir(parents=True, exist_ok=True)
-        write_text_atomic(context_path, body + "\n")
-        save_graph(graph_path, name, graph)
+        temporary = context_dir / f".{context_path.name}.{os.getpid()}.tmp"
+        try:
+            write_text_atomic(temporary, body + "\n")
+            save_graph(graph_path, name, graph)
+            os.replace(temporary, context_path)
+        finally:
+            temporary.unlink(missing_ok=True)
         chunk_ids = [nid for nid in graph.neighbors(document_id) if graph.nodes[nid].type == "chunk"]
         return {
             "file_id": file_node.id,
