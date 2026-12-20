@@ -594,9 +594,9 @@ ingest_file_tool.__doc__ = _INGEST_FILE_DESCRIPTION
 
 _CREATION_INSTRUCTIONS = (
     "Any domain (code, docs, notes, configs, media):\n"
-    "- Discover/Init: list_graphs, engine_version; create_context_graph (folder skeleton, reads no files; "
+    "- Discover/Init: list_graphs; create_context_graph (folder skeleton, reads no files; "
     'prefer on_exists="refresh" to update) or create_graph (empty).\n'
-    "- Explore (hot-only): list_nodes, neighbors.\n"
+    "- Explore (hot-only): list_nodes, neighbors (IDs/summaries).\n"
     "- Enrich (cold entrypoint for future sessions): ingest_node (existing .md); "
     f"ingest_file (any artifact: {_ENTRYPOINT_STYLE} Markdown covering "
     "purpose, concepts/entities/APIs, relationships, constraints, edge cases; "
@@ -605,8 +605,8 @@ _CREATION_INSTRUCTIONS = (
 )
 _ALL_INSTRUCTIONS = (
     _CREATION_INSTRUCTIONS
-    + "\n- Cold/Manage: get_payload (cold text only if needed); merge_graphs, delete_node, "
-    "delete_graph, clean_graphs."
+    + "\n- Cold/Manage: get_payload; merge_graphs, delete_node, "
+    "delete_graph, clean_graphs, engine_version."
 )
 _INSTRUCTIONS_BY_PROFILE: dict[ToolProfile, str] = {
     "creation": _CREATION_INSTRUCTIONS,
@@ -698,8 +698,9 @@ def build_server(
     server.tool(name="list_nodes", annotations=read_only)(_mcp_tool(list_nodes_tool))
     server.tool(name="link")(_mcp_tool(link_tool))
     server.tool(name="neighbors", annotations=read_only)(_mcp_tool(neighbors_tool))
-    server.tool(name="engine_version", annotations=read_only)(_mcp_tool(engine_version_tool))
     if tool_profile == "all":
+        # creation profile's tool list is fixed by the mcp-sonar contract.
+        server.tool(name="engine_version", annotations=read_only)(_mcp_tool(engine_version_tool))
         server.tool(name="get_payload", annotations=read_only)(_mcp_tool(get_payload_tool))
         server.tool(name="merge_graphs")(_mcp_tool(merge_graphs_tool))
         server.tool(name="delete_graph", annotations=destructive)(_mcp_tool(delete_graph_tool))

@@ -2837,14 +2837,13 @@ def test_engine_version_reports_the_installed_distribution(monkeypatch, tmp_path
 
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     expected = version("episodic-engine")
-    for profile in ("creation", "all"):
-        server = build_server(tool_profile=profile)
-        tools = {tool.name: tool for tool in asyncio.run(server.list_tools())}
-        tool = tools["engine_version"]
-        assert tool.input_schema.get("properties", {}) == {}
-        assert (tool.description or "").strip()
-        assert tool.annotations is not None and tool.annotations.read_only_hint is True
-        assert _call_tool(server, "engine_version", {})["version"] == expected
+    server = build_server(tool_profile="all")
+    tools = {tool.name: tool for tool in asyncio.run(server.list_tools())}
+    tool = tools["engine_version"]
+    assert tool.input_schema.get("properties", {}) == {}
+    assert (tool.description or "").strip()
+    assert tool.annotations is not None and tool.annotations.read_only_hint is True
+    assert _call_tool(server, "engine_version", {})["version"] == expected
     assert not (tmp_path / "home" / ".episodic").exists()
 
     def missing(_name: str) -> str:
@@ -2867,7 +2866,6 @@ def test_creation_tool_profile_exposes_only_creation_and_inspection_tools(monkey
         "list_nodes",
         "neighbors",
         "link",
-        "engine_version",
     }
     assert not {"delete_node", "clean_graphs", "delete_graph"} & names
 
@@ -2911,6 +2909,7 @@ def test_mcp_instructions_are_compact_and_scoped_by_tool_profile():
         "delete_graph",
         "delete_node",
         "clean_graphs",
+        "engine_version",
     }
     for tool_name in creation_tools:
         assert tool_name in creation_instructions
