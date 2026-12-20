@@ -270,13 +270,13 @@ def merge_graphs_cmd(
         with path_lock(into_path, source_path):
             into_name, destination = load_graph(into_path)
             _source_name, source = load_graph(source_path)
-            destination.merge(source)
+            added = destination.merge(source)
             save_graph(into_path, into_name, destination)
     except (FileNotFoundError, KeyError, OSError, ValueError, json.JSONDecodeError) as exc:
         typer.secho(str(exc), fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from exc
-    typer.echo(f"merged: into={into} from={source_name} conflicts={len(destination.conflicts)}")
-    for conflict in destination.conflicts:
+    typer.echo(f"merged: into={into} from={source_name} conflicts={len(added)}")
+    for conflict in added:
         typer.echo(
             f"conflict: {conflict.node_id} {conflict.field} "
             f"kept={conflict.destination} source={conflict.source}"

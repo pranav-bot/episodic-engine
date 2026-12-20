@@ -389,6 +389,76 @@ def delete_node(
         }
 
 
+def _json_string_end(text: str, start: int) -> int | None:
+    index = start + 1
+    limit = len(text)
+    while index < limit:
+        if text[index] == "\\":
+            index += 2
+            continue
+        if text[index] == '"':
+            return index + 1
+        index += 1
+    return None
+
+
+def _json_container_end(text: str, start: int) -> int | None:
+    depth = 0
+    index = start
+    limit = len(text)
+    while index < limit:
+        char = text[index]
+        if char == '"':
+            end = _json_string_end(text, index)
+            if end is None:
+                return None
+            index = end
+            continue
+        if char in "{[":
+            depth += 1
+        elif char in "}]":
+            depth -= 1
+            if depth == 0:
+                return index + 1
+        index += 1
+    return None
+
+
+def _without_payload_bodies(text: str) -> str:
+    """Blank the top-level payloads object so a node count does not build bodies."""
+    depth = 0
+    index = 0
+    limit = len(text)
+    while index < limit:
+        char = text[index]
+        if char == '"':
+            end = _json_string_end(text, index)
+            if end is None:
+                return text
+            cursor = end
+            while cursor < limit and text[cursor] in " \t\r\n":
+                cursor += 1
+            is_key = cursor < limit and text[cursor] == ":"
+            if depth == 1 and is_key and text[index + 1 : end - 1] == "payloads":
+                cursor += 1
+                while cursor < limit and text[cursor] in " \t\r\n":
+                    cursor += 1
+                if cursor >= limit or text[cursor] != "{":
+                    return text
+                stop = _json_container_end(text, cursor)
+                if stop is None:
+                    return text
+                return f"{text[:cursor]}{{}}{text[stop:]}"
+            index = end
+            continue
+        if char in "{[":
+            depth += 1
+        elif char in "}]":
+            depth -= 1
+        index += 1
+    return text
+
+
 def list_registered_graphs(
     path: Path | None = None,
 ) -> list[tuple[str, Path, int | None, str | None]]:
@@ -406,7 +476,7 @@ def list_registered_graphs(
                 graphs.append((graph.parent.name, graph, None, None))
                 continue
             try:
-                content = json.loads(graph.read_text(encoding="utf-8"))
+                content = json.loads(_without_payload_bodies(graph.read_text(encoding="utf-8")))
                 if not isinstance(content, dict):
                     raise ValueError
                 name = content.get("name", graph.parent.name)
