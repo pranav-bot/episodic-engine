@@ -3,6 +3,9 @@
 Auto-updated on pushes to `master`.
 
 <!-- entries -->
+- 2026-12-21 `c192c93` Merge pull request #68 from pranav-bot/integration/issue-67-engine-fixes
+- 2026-12-21 `2390cc8` fix(mcp): keep engine_version off the creation profile
+- 2026-12-21 `5a7cda5` fix(graph): keep context notes on failed saves and report new clashes only
 - 2026-12-20 `eb0117e` Merge pull request #66 from pranav-bot/integration/issue-64-graph-cleanup
 - 2026-12-20 `200a677` fix(mcp): keep TypedDict on typing_extensions for Python 3.11
 - 2026-12-20 `7ae704c` fix(graph): drop stale conflicts and write context files before save
