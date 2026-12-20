@@ -3,6 +3,7 @@
 Auto-updated on pushes to `master`.
 
 <!-- entries -->
+- 2026-12-21 `dcefbd2` docs: record context search as the first product outcome
 - 2026-12-21 `c192c93` Merge pull request #68 from pranav-bot/integration/issue-67-engine-fixes
 - 2026-12-21 `2390cc8` fix(mcp): keep engine_version off the creation profile
 - 2026-12-21 `5a7cda5` fix(graph): keep context notes on failed saves and report new clashes only
