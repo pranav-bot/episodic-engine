@@ -18,7 +18,8 @@ Planning, design, specifications, PRDs, and changelog history for **Episodic**: 
 
 | Layer | What it answers | Start here |
 |-------|-----------------|------------|
-| **Grand Plan** | Why, product thesis, phases 0–5, MVP vertical slice, benchmarks | [episodic-grand-plan.md](./general-planning/episodic-grand-plan.md) |
+| **Grand Plan** | Why, product outcomes, phases 0–5, MVP vertical slice, benchmarks | [episodic-grand-plan.md](./general-planning/episodic-grand-plan.md) |
+| **Glossary** | Product terms: context graph, working subgraph, context search, context package | [GLOSSARY.md](../GLOSSARY.md) |
 | **Architecture (00–09)** | How — supergraph, episodes, resolution, routing, storage, graphify bridge | [00](./general-planning/00-system-overview.md) → [09](./general-planning/09-hybrid-architecture.md) |
 | **Implementation track** | What to build in order — hybrid-local Phase 1–3, feature backlog | [07](./general-planning/07-feature-backlog-and-phasing.md), [phase1 plan](./plans-and-prds/plans/2026-07-06-phase1-hybrid-local.md) |
 | **Initial graph specs** | Graph contract, corpus ingest, bounded search | [capability map](./general-planning/capability-map-initial-graph.md) |

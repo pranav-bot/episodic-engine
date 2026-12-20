@@ -1,6 +1,6 @@
 # 04 — Query Routing Engine
 
-> **Grand Plan alignment:** This component evolves into the **unified retrieval core** ([episodic-grand-plan.md](./episodic-grand-plan.md) Phase 2): one interface, pluggable deterministic / embedding / model-guided strategies, shared evidence-first schema, and harness MCP in Phase 4.
+> **Grand Plan alignment:** This component evolves into **context search** ([episodic-grand-plan.md](./episodic-grand-plan.md) Phase 2): one interface, the algorithmic walk as the control, System One hop choice when a model is on, the same context package, and the harness seam in Phase 4. Interpreting a question costs at most one non-generative call. Embeddings wait until that comparison exists.
 
 ## Purpose
 

@@ -65,7 +65,7 @@ Structured MCP Tool Contract (graph creation surface):
 
 - Multi-hop BFS `walk`, label prefix search CLI, and 10k/100k/1M latency benchmarks (`graph-search`)
 - PDF/image model organizers (`model-context`), `file-provenance` fallback, and relative provenance path migration (`corpus-ingestion`)
-- Temporal episodes, `as_of` time-travel queries, saved subgraphs, Neo4j projection, and embedding/model-guided retrieval
+- Temporal episodes, `as_of` time-travel queries, working subgraphs, Neo4j projection, and context search (including System One hop choice and embeddings)
 - Removing or breaking existing `episodic` CLI commands or `MemoryGraph` hot/cold invariants (`ADR-001` and `SPEC-graph-model`)
 
 ## Further Notes

@@ -17,8 +17,8 @@ Use **two phase namespaces** when reading plans:
 |------------------|---------------|------------------------|----------------------|
 | **0 — Measurement contract** | Fixed tasks, rubrics, latency/token metrics, common result schema | [Grand Plan](./episodic-grand-plan.md) § Phase 0 | Start in parallel with Slice 0 / Impl Phase 1; required before claiming retrieval wins |
 | **1 — Representation & ingestion** | Multi-resolution graph + provenance; graphify as first compiler | [08](./08-graphify-integration.md), [02](./02-temporal-schema-design.md) | **Slice 0** (graphify → blob + episodes); **Impl Phase 1** (multi-subgraph registry, differ) |
-| **2 — Unified retrieval core** | Deterministic + embedding + model-guided on one interface | [04](./04-query-routing-engine.md), Grand Plan § Phase 2 | **Impl Phase 2** (router, context packaging, benchmarks) |
-| **3 — Graph & subgraph management** | Named graphs, saved subgraphs, merge with lineage | [01](./01-architecture-overview.md), [03](./03-entity-resolution.md) | **Impl Phase 1** (registry, snapshots); **Impl Phase 2** (Tier 3/4 resolution, contested links) |
+| **2 — Unified retrieval core** | Algorithmic walk + System One hop choice on one context package. Embeddings after that comparison | [04](./04-query-routing-engine.md), Grand Plan § Phase 2 | **Impl Phase 2** (context search, context packaging, benchmarks) |
+| **3 — Graph & subgraph management** | Context graphs, working subgraphs, merge with lineage. Customer profiles after working subgraphs | [01](./01-architecture-overview.md), [03](./03-entity-resolution.md) | **Impl Phase 1** (registry, snapshots); **Impl Phase 2** (Tier 3/4 resolution, contested links) |
 | **4 — Harness integration** | Read-only MCP: `search_context`, `get_node`, `get_neighbors` | Grand Plan § Phase 4, [04](./04-query-routing-engine.md) MCP section | **Impl Phase 2** (`query_episodic_graph` → align with grand-plan tool names) |
 | **5 — Scale & search research** | 10k → 100k → 1M node milestones | Grand Plan § Phase 5, [05](./05-storage-and-database-decision.md) | **Impl Phase 3** (team backends, CI ingest) + ongoing benchmarks |
 
@@ -28,7 +28,7 @@ The grand-plan MVP is one end-to-end path. On the implementation track it decomp
 
 1. **Done / in flight:** Slice 0 — ingest one subgraph, delta episodes, idempotent re-save ([PRD](../plans-and-prds/prds/2026-07-06-single-subgraph-save.md)).
 2. **Impl Phase 1:** Multi-subgraph registry, Tier 1 resolution, Neo4j projection, CLI `query` + `--as-of` — proves synthesis loop.
-3. **Impl Phase 2:** Router + token-budgeted context packs + MCP + embedding retrieval baseline — proves harness value.
+3. **Impl Phase 2:** Context search + context packages + MCP. The algorithmic walk is the control. System One hop choice is the model-on default only while it meets the latency bar. Embeddings wait for that comparison.
 4. **Parallel:** Grand Plan Phase 0 benchmark corpus and scoring rubric before optimizing retrieval.
 
 ---
@@ -87,10 +87,10 @@ Minimum viable Episodic Engine on the **hybrid-local** profile — proves the mu
 
 | Feature | Priority | Effort | Grand Plan |
 |---------|----------|--------|------------|
-| Rule + LLM hybrid query router | P0 | Medium | Phase 2 — scope + strategy selection |
-| Deterministic retrieval baseline (lexical + typed filters + bounded traversal) | P0 | Medium | Phase 2 — control strategy |
-| Embedding retrieval (candidates + graph filter) | P0 | Medium | Phase 2 |
-| Model-guided retrieval (budgeted traversal actions) | P1 | Medium | Phase 2 |
+| Question interpretation, at most one non-generative call | P0 | Medium | Phase 2 — context search |
+| Algorithmic walk (zero model calls, the control) | P0 | Medium | Phase 2 — control strategy |
+| Embedding retrieval (candidates + graph filter) | P2 | Medium | After the algorithmic walk vs System One comparison |
+| System One hop choice (default only inside the latency bar, and only if it beats the algorithmic walk) | P0 | Medium | Phase 2 |
 | Common evidence-first result schema across strategies | P0 | Low | Phase 0 + 2 |
 | Embedding-based entity resolution (Tier 3) | P0 | Medium | Phase 3 — merge quality |
 | LLM adjudication for borderline merges (Tier 4) | P1 | Low | Phase 3 |
@@ -117,7 +117,7 @@ Minimum viable Episodic Engine on the **hybrid-local** profile — proves the mu
 | Neo4j clustering / Aura | P2 | Phase 5 — traversal at 100k+ nodes |
 | CI/CD ingest pipeline | P1 | Phase 1 — fresh subgraphs for all harnesses |
 | Graph-scale benchmarks (10k → 100k → 1M) | P1 | Phase 5 |
-| Access control per subgraph | P2 | Phase 3 — named graph boundaries |
+| Access control per subgraph | P2 | Phase 3 — context graph boundaries |
 | Audit dashboard (episode timeline UI) | P3 | Phase 0 — provenance visibility |
 | Conflict resolution workflow UI | P3 | Phase 3 — merge conflicts |
 
@@ -135,7 +135,7 @@ Technical choices already made in planning docs:
 | Subgraph storage | Content-addressed blobs | Immutable, dedupes identical regens |
 | Resolution order | Deterministic → structural → embedding → LLM | Cost + reproducibility |
 | graphify relationship | Wrap, ingest output | Don't fork extraction pipeline |
-| Router MVP | Rule-based | Debuggable; LLM router in Phase 2 |
+| Router MVP | At most one non-generative call to interpret the question | Context search keeps generative calls off the walk |
 | Time-travel default | Semantic validity time | Matches user mental model |
 | Deployment profile | **Hybrid** | Local-first + pluggable backends; see doc 09 |
 

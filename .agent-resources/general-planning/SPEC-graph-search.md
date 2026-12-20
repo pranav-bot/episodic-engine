@@ -7,6 +7,8 @@
 **Later consumer of:** [SPEC-corpus-ingestion.md](./SPEC-corpus-ingestion.md) (end-to-end check only)  
 **Background:** [episodic-grand-plan.md](./episodic-grand-plan.md) Phase 2 and Phase 5, [04-query-routing-engine.md](./04-query-routing-engine.md)
 
+This spec is the **algorithmic walk** only. Context search — ordinary language in, one context package out, at most one non-generative interpret call, System One hop choice, and the harness seam — is the next product outcome and is not specified here. This slice keeps the millisecond table below. Context search’s bar, locked in the grand plan, is a p95 under 1 second and a maximum of 5 seconds.
+
 ## Objective
 
 Look up nodes and walk a bounded neighborhood quickly as the graph grows, without loading source payloads and without scanning the whole edge set.
@@ -29,7 +31,7 @@ Look up nodes and walk a bounded neighborhood quickly as the graph grows, withou
 
 **Out of scope**
 
-- Embeddings, vector search, model-guided traversal, natural-language routing, token budgets, MCP tools.
+- Context search, System One hop choice, embeddings, vector search, token budgets, and MCP tools. Those belong to the grand-plan outcome, not this module.
 - Time-travel (`as_of`) and cross-repo supergraph merge.
 - All-pairs shortest paths, PageRank, and community detection.
 - Returning file or PDF bodies in the search result. Results are hot records plus the edges walked.
@@ -131,7 +133,7 @@ Query shapes (fixed, same at every milestone):
 | Walk depth 3, limit 200 | < 50 ms | < 150 ms |
 | Label prefix, limit 50 | < 20 ms | < 50 ms |
 
-These are the **iteration-1** targets for this structural slice. They replace a vague “superfast” bar. The grand plan’s 1–10 second budget still applies later, when retrieval includes ranking and evidence packaging.
+These are the **iteration-1** targets for this structural slice. They replace a vague “superfast” bar. Context search, specified later, uses the grand plan’s bar: a p95 under 1 second, and a failure at 5 seconds.
 
 The numbers are allowed to move between iterations. An iteration records p50 and p95 for the three queries. If a target is missed, write the observed times next to the iteration. The next iteration either meets the table or this table is edited with the observed result and the reason. Do not change the assertion in code and leave this table stale. A miss on iteration 1 is an experiment result, not a silent pass.
 

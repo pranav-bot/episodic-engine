@@ -1,6 +1,7 @@
 # Episodic Context Engine Grand Plan
 
-**Status:** North-star product direction (2026-10-27)  
+**Status:** North-star product direction (revised 2026-12-21)  
+**Terms:** [GLOSSARY.md](../../GLOSSARY.md)  
 **Implementation detail:** [00](./00-system-overview.md)–[09](./09-hybrid-architecture.md)  
 **Build order & feature list:** [07-feature-backlog-and-phasing.md](./07-feature-backlog-and-phasing.md)  
 **In repo today:** [Single Subgraph Save PRD](../plans-and-prds/prds/2026-07-06-single-subgraph-save.md)
@@ -26,34 +27,64 @@ package containing the smallest useful set of nodes, relationships, summaries,
 and source evidence.
 
 Agent harnesses consume that retrieval layer through a read-only MCP server.
-A named graph or saved subgraph is an enforced context boundary, not a prompt
+A context graph or working subgraph is an enforced context boundary, not a prompt
 instruction. The harness can search and traverse only within the scope it was
 given.
 
-The project is research-led: representation, ingestion, merging, subgraph
+The project is research-led: representation, ingestion, merging, working-subgraph
 selection, and retrieval strategies must be compared on the same corpus,
 queries, scope, output contract, and context budget.
+
+## Outcomes
+
+Priority order. All three stay in the product. Context search is specified first.
+Working subgraphs and customer profiles are specified after that route is decided.
+
+1. **Context search.** An ordinary-language question over a corpus of at least
+   10,000 documents returns a context package. The target is a p95 under 1
+   second. A search over 5 seconds has failed. A result between 1 and 5
+   seconds missed the target and still finished. The first checkpoint is
+   10,000 nodes, because one document becomes many nodes. The promise is kept
+   only after a 10,000-document corpus has been measured. Interpreting the
+   question may cost at most one non-generative call. The walk makes no
+   generative call.
+2. **Working subgraphs.** A person or a harness selects a named subset of one
+   context graph for a session, so the harness receives only that scope.
+3. **Customer profiles.** A working subgraph for one customer, plus the
+   context package a sales agent loads for that customer. Formal and informal
+   material both live there.
+
+The algorithmic walk is always available, spends zero model calls, and is the
+control. System One hop choice is the starting default when a model is switched
+on. It keeps that default only when the run stays inside the latency bar and
+beats the algorithmic walk on relevance and irrelevant context. Embeddings
+join the same context package and the same latency bar after that comparison
+exists. They are not part of working subgraphs or customer profiles.
+
+Free-text generation of paths, queries, or prose is outside context search.
+The next specs, not written here, are the search method, then the structure
+that search needs, then the harness seam.
+
+Older notes say “named graph” and “saved subgraph.” Those mean context graph
+and working subgraph.
 
 ## Recommended Direction
 
 Build one end-to-end vertical slice before building independent subsystems:
 
 1. Ingest a small unstructured corpus.
-2. Compile it into a multi-resolution graph with provenance.
-3. Select a named graph or saved subgraph.
-4. Search the bounded scope through one retrieval contract.
-5. Expose that contract through MCP to an agent harness.
-6. Compare deterministic, embedding, and model-guided retrieval on fixed tasks.
+2. Compile it into a multi-resolution context graph with provenance.
+3. Search that graph through one context-search contract.
+4. Expose that contract through MCP to an agent harness.
+5. Compare the algorithmic walk and System One hop choice on fixed tasks.
 
-Compare all three retrieval strategies from day one, but keep deterministic
-retrieval as the control. Every strategy must operate on the same compiled
-representation and return the same evidence-first result format. This avoids
-confusing search quality with differences in ingestion, corpus, or output
-format.
+The algorithmic walk is the control. Every strategy returns the same context
+package from the same compiled representation.
 
-The initial performance target is 1–10 seconds for retrieval. The first scale
-milestone is 10,000 nodes, followed by larger controlled milestones based on
-measured graph growth, edge density, ingestion time, storage size, and query
+The latency bar is a p95 under 1 second, with 5 seconds as the maximum. The
+first scale checkpoint is 10,000 nodes, then a corpus of at least 10,000
+documents. Larger milestones follow only after the previous one is measured,
+using graph growth, edge density, ingestion time, storage size, and query
 distribution. “Exponential-scale graphs” is a research ambition, not a useful
 benchmark until these distributions are explicit.
 
@@ -72,7 +103,7 @@ Define before optimizing:
   source coverage, and failure rate.
 - Ingestion metrics: throughput, extraction quality, graph growth, storage
   size, and provenance coverage.
-- Scope and budget rules for named graphs and saved subgraphs.
+- Scope and budget rules for context graphs and working subgraphs.
 - A common result schema for all retrieval strategies and MCP tools.
 
 ### Phase 1 — Representation and Ingestion
@@ -96,20 +127,23 @@ claim.
 
 ### Phase 2 — Unified Retrieval Core
 
-**Architecture:** [04-query-routing-engine.md](./04-query-routing-engine.md) (scope, packaging), [06-time-travel-queries.md](./06-time-travel-queries.md) (`as_of`). Router MVP is rule-based; grand plan adds comparable embedding and model-guided strategies.
+**Architecture:** [04-query-routing-engine.md](./04-query-routing-engine.md) (scope, packaging), [06-time-travel-queries.md](./06-time-travel-queries.md) (`as_of`). Question interpretation costs at most one non-generative call. The walk makes no generative call.
 
 Create one retrieval interface with pluggable strategies:
 
-- **Deterministic baseline:** lexical search, typed filters, and bounded graph
-  traversal.
-- **Embedding retrieval:** vector candidate generation followed by graph and
-  provenance filtering.
-- **Model-guided retrieval:** a model proposes or ranks traversal actions
-  under explicit latency, token, and scope budgets.
+- **Algorithmic walk:** the zero-call control. A bounded traversal from a
+  start node with a fixed depth, a fixed size, and an optional edge-type
+  allow-list. The structural slice is [SPEC-graph-search.md](./SPEC-graph-search.md).
+- **System One hop choice:** a distribution over the real edges at the current
+  node, plus a stop score. Starting default when a model is on. It keeps that
+  default only inside the latency bar, and only when it beats the algorithmic
+  walk on relevance and irrelevant context.
+- **Embeddings:** the same context package and latency bar, after the
+  comparison above exists.
 
 All strategies must support:
 
-- graph or subgraph scope
+- context graph or working subgraph scope
 - bounded traversal
 - result and token budgets
 - evidence-first output
@@ -123,8 +157,10 @@ All strategies must support:
 
 Add graph operations in this order:
 
-1. Named graph identity and registry.
-2. Saved subgraph selection from node IDs, queries, types, or relationships.
+1. Context graph identity and registry.
+2. Working subgraph selection from node IDs, queries, types, or relationships.
+   A customer profile is one working subgraph for one customer, specified
+   after context search and after working subgraphs.
 3. Immutable subgraph snapshots for reproducible harness runs.
 4. Partial graph export and import.
 5. Graph merging with source lineage, conflict representation, and freshness.
@@ -142,7 +178,7 @@ Expose the retrieval core through a read-only MCP-style server:
 - `get_node`
 - `get_neighbors`
 
-The server resolves a named graph or saved subgraph, enforces that scope for
+The server resolves a context graph or working subgraph, enforces that scope for
 every operation, applies the context budget, and returns:
 
 - matching nodes
@@ -163,7 +199,8 @@ retrieval implementations.
 
 Scale the same benchmark across controlled graph sizes and densities:
 
-- 10,000 nodes
+- 10,000 nodes (first checkpoint)
+- a corpus of at least 10,000 documents (the promise)
 - 100,000 nodes
 - 1,000,000 nodes
 - larger sizes only when the previous milestone is understood
@@ -174,9 +211,9 @@ Experiment with:
 - graph partitioning
 - multi-resolution routing
 - approximate nearest-neighbor search
-- embedding models
+- embedding models, after the algorithmic walk and System One hop choice have a comparison
 - traversal policies
-- model-guided search
+- System One hop choice
 - caching and precomputed summaries
 - query-specific context budgets
 
@@ -189,15 +226,16 @@ or consumes more tokens is not an improvement.
       a single-resolution graph.
 - [ ] Unstructured ingestion can produce useful entities, claims, and
       relationships without unacceptable provenance loss.
-- [ ] The same compiled representation can support deterministic, embedding,
-      and model-guided retrieval fairly.
+- [ ] The same compiled representation can support the algorithmic walk,
+      System One hop choice, and later embedding retrieval fairly.
 - [ ] Bounded graph and subgraph scopes reduce irrelevant context without
       causing unacceptable missing context.
 - [ ] Evidence-first results improve answer quality and auditability.
 - [ ] A context budget reduces tokens without materially harming usefulness.
 - [ ] Graph merging can preserve conflicting claims, lineage, and freshness.
 - [ ] MCP configuration is reliable across target harnesses.
-- [ ] Coarse-to-fine retrieval can meet the 1–10-second target at 10,000 nodes.
+- [ ] Context search can meet a p95 under 1 second at 10,000 nodes, and again
+      on a corpus of at least 10,000 documents, with 5 seconds as the maximum.
 - [ ] Human reviewers can consistently score fixed retrieval tasks.
 
 ## MVP Scope
@@ -206,16 +244,18 @@ The first delivery is one vertical slice (decomposed on the implementation track
 
 
 - Ingest a bounded set of unstructured documents.
-- Compile a multi-resolution, provenance-preserving graph.
-- Create or select a named graph and saved subgraph.
-- Run deterministic, embedding, and model-guided retrieval behind one
-  interface.
-- Enforce graph/subgraph scope and a result or token budget.
-- Expose read-only retrieval through the three MCP tools.
-- Return bounded evidence-first context to a harness.
-- Benchmark fixed tasks using human usefulness scores, token counts,
-  irrelevant-result counts, and p50/p95 latency.
-- Begin at 10,000 nodes.
+- Compile a provenance-preserving context graph.
+- Run context search behind one interface: the algorithmic walk as the
+  control, System One hop choice when a model is on.
+- Return one context package to a harness.
+- Expose that search through the read-only MCP seam.
+- Benchmark fixed tasks with human usefulness scores, irrelevant-result
+  counts, and p95 latency.
+- Meet a p95 under 1 second at 10,000 nodes. Five seconds is the maximum.
+- Repeat that measurement on a corpus of at least 10,000 documents.
+
+Working subgraphs, then customer profiles, follow that slice. Embeddings
+follow the algorithmic-walk comparison.
 
 ## Not Doing Yet
 
@@ -228,8 +268,10 @@ The first delivery is one vertical slice (decomposed on the implementation track
   to request more context.
 - **Harness-specific search implementations** — use the shared MCP contract.
 - **Autonomous agent loops** — Episodic supplies context; the harness reasons.
-- **Optimizing only for latency** — quality, evidence, and token use are
-  equally important.
+- **Optimizing only for latency** — relevance and irrelevant context decide
+  whether System One hop choice keeps the default.
+- **Embeddings before the comparison** — they wait until the algorithmic walk
+  and System One hop choice have a recorded result.
 - **Production-scale infrastructure before benchmarks** — prove the
   representation and retrieval behavior first.
 
@@ -237,7 +279,7 @@ The first delivery is one vertical slice (decomposed on the implementation track
 
 | Risk | Guardrail |
 |---|---|
-| Model-guided search hides weak representation quality | Keep deterministic control and compare identical inputs |
+| System One hop choice hides weak representation quality | Keep the algorithmic walk as the control and compare identical inputs |
 | Scope is too narrow and causes missing context | Measure recall and source coverage, not only noise |
 | Scope is too broad and recreates token waste | Enforce budgets and report irrelevant-result counts |
 | Merging destroys trust | Preserve source lineage and represent conflicts explicitly |
@@ -250,10 +292,11 @@ The first delivery is one vertical slice (decomposed on the implementation track
 - Which resolution levels produce the best quality-to-cost tradeoff?
 - What should be a node, edge, claim, event, or first-class evidence object?
 - How should stale, duplicated, and contradictory information be represented?
-- How are saved subgraphs named, versioned, invalidated, and shared?
+- How are working subgraphs named, versioned, invalidated, and shared?
 - Should subgraphs be immutable during a harness run?
 - How should token budgets be estimated across model families?
-- Which embedding and model-guided strategies are fair first baselines?
+- After the algorithmic walk and System One hop choice have a comparison,
+  which embedding setup meets the same latency bar?
 - What query distribution represents real organizational context use?
 - What is the acceptable ingestion cost for each graph-scale milestone?
 
@@ -262,7 +305,8 @@ The first delivery is one vertical slice (decomposed on the implementation track
 The project is succeeding when, on fixed organizational tasks, Episodic can:
 
 1. ingest and compile unstructured data with auditable provenance;
-2. search a bounded graph or subgraph within 1–10 seconds;
+2. answer a context search with a p95 under 1 second, and never over 5
+   seconds;
 3. return context that human reviewers judge useful and close to the query;
 4. reduce irrelevant context and model tokens against a flat or unrestricted
    baseline; and

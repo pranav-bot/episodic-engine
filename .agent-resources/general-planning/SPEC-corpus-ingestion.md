@@ -18,7 +18,7 @@ Ingest one folder of mixed context and write a `graph-model` graph: code as stru
 
 **In scope**
 
-- A directory ingest command that writes one named graph: `--name` selects the graph. Re-ingest of the same name updates that graph in place.
+- A directory ingest command that writes one context graph: `--name` selects the graph. Re-ingest of the same name updates that graph in place.
 - `episodic merge-graphs --into <name> --from <name>` unions the source graph into the destination using the merge rule in [SPEC-graph-model.md](./SPEC-graph-model.md). The source graph is left as it is.
 - Organizer methods. Every ingested file is assigned one method. The method either places context on the graph without a model, or calls a model when the bytes are not enough to organize.
 
@@ -50,7 +50,7 @@ Ingest one folder of mixed context and write a `graph-model` graph: code as stru
 - As a developer, a PDF or image is organized by `model-context` when a model is configured, and still kept as a provenance node with `model_required` when it is not.
 - As a developer, `episodic ingest-node` still adds one Markdown node interactively after `ingest-corpus` exists.
 - As a developer, running ingest twice on an unchanged repo does not duplicate symbols.
-- As a developer, I merge two named graphs and the destination gains nodes that existed only on the source, without deleting the source graph.
+- As a developer, I merge two context graphs and the destination gains nodes that existed only on the source, without deleting the source graph.
 
 ## Tech Stack
 
