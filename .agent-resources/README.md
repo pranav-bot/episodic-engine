@@ -36,7 +36,7 @@ The **Grand Plan** and the **July 2026 architecture set** describe the same syst
 
 | # | Document | Purpose |
 |---|----------|---------|
-| — | **[Grand Plan](./general-planning/episodic-grand-plan.md)** | **North star** — context compiler, retrieval strategies, MCP harness boundary, scale research |
+| — | **[Grand Plan](./general-planning/episodic-grand-plan.md)** | **North star** (revised 2026-12-21) — outcomes (context search, working subgraphs, customer profiles), latency bar, retrieval comparison |
 | 00 | [System Overview](./general-planning/00-system-overview.md) | Executive summary, glossary, design principles |
 | 01 | [Architecture Overview](./general-planning/01-architecture-overview.md) | Components, data flow, graphify bridge |
 | 02 | [Temporal Schema Design](./general-planning/02-temporal-schema-design.md) | Episodic versioning without graph bloat |
@@ -50,8 +50,9 @@ The **Grand Plan** and the **July 2026 architecture set** describe the same syst
 | — | [Initial graph capability map](./general-planning/capability-map-initial-graph.md) | Draft modules: `graph-model`, `corpus-ingestion`, `graph-search` |
 | — | [SPEC-graph-model](./general-planning/SPEC-graph-model.md) | Traversal-oriented node and edge contract |
 | — | [SPEC-corpus-ingestion](./general-planning/SPEC-corpus-ingestion.md) | Folder → graph; coding repo benchmark |
-| — | [SPEC-graph-search](./general-planning/SPEC-graph-search.md) | Bounded search with 10k / 100k / 1M milestones |
-| — | [SPEC-harness-graph-creation](./general-planning/SPEC-harness-graph-creation.md) | **Ready for agent** — harden MCP graph-creation schemas, idempotency, and bounded outputs |
+| — | [SPEC-graph-search](./general-planning/SPEC-graph-search.md) | Algorithmic walk with 10k / 100k / 1M milestones (control for context search) |
+| — | [SPEC-harness-graph-creation](./general-planning/SPEC-harness-graph-creation.md) | **Implemented** (auto-parsing superseded by `ADR-002`) — hardened MCP graph-creation schemas, refresh idempotency, and compact summaries |
+| — | [mcp-sonar Integration Pipeline](./general-planning/mcp-sonar-integration-pipeline.md) | Cross-repo stdio contract CI pipeline (`.github/workflows/episodic-ci.yml`) |
 
 ### Plans & PRDs ([`plans-and-prds/`](./plans-and-prds/))
 
@@ -66,7 +67,10 @@ The **Grand Plan** and the **July 2026 architecture set** describe the same syst
 
 | Document | Purpose |
 |----------|---------|
-| [ADR-001](../docs/decisions/ADR-001-stdio-mcp-context-graph.md) | **Accepted** — stdio MCP creates a Python + Markdown context graph |
+| [ADR-001](../docs/decisions/ADR-001-stdio-mcp-context-graph.md) | **Accepted** — stdio MCP creates a Python + Markdown context graph (auto-extraction superseded by `ADR-002`) |
+| [ADR-002](../docs/decisions/ADR-002-initialize-only-context-graph.md) | **Accepted** — initialize folder graphs as skeletons without parsing contents |
+| [GLOSSARY.md](../GLOSSARY.md) | Canonical product terminology (`context graph`, `working subgraph`, `context search`, `context package`) |
+| [PERF.md](../PERF.md) | `load_graph(..., load_payloads=False)` microbenchmark notes |
 | [Context graph idea](../docs/ideas/context-graph-from-folder.md) | One-pager for that first harness slice |
 | [Preserved Teamwork](./plans-and-prds/teamwork/ORIGINAL_REQUEST.md) | Original request, briefings, progress log, and handoffs for the MCP HTTP & locking slice |
 | [Changelog](./CHANGELOG.md) | Chronological commit log, auto-updated on pushes to `master` |
@@ -75,7 +79,7 @@ The **Grand Plan** and the **July 2026 architecture set** describe the same syst
 
 ## Recommended Reading Order
 
-1. **[Grand Plan](./general-planning/episodic-grand-plan.md)** + **00** — product direction and supergraph mental model
+1. **[Grand Plan](./general-planning/episodic-grand-plan.md)** + **[GLOSSARY.md](../GLOSSARY.md)** + **00** — product outcomes, canonical terms, and supergraph mental model
 2. **09** + **01** + **05** — approved hybrid deployment and storage
 3. **02** + **03** — versioning and merging (Grand Plan Phase 3 foundations)
 4. **04** + **06** — query scope, time-travel, context packaging (Grand Plan Phase 2)
