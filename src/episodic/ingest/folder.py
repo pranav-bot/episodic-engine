@@ -18,7 +18,7 @@ from episodic.graph import (
 from episodic.model import MemoryGraph
 from episodic.model.document import load_graph, save_graph
 from episodic.model.identity import edge_id, node_id
-from episodic.model.types import Edge, HotNode, Provenance
+from episodic.model.types import EDGE_TYPES, Edge, HotNode, Provenance
 
 _SKIP = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build"}
 OnExistsMode = Literal["error", "refresh", "overwrite"]
@@ -82,6 +82,109 @@ def create_context_graph(
         "edge_count": len(target.edges),
         "top_level_nodes": top_level_nodes,
     }
+
+
+def ingest_folder_markdown(
+    folder: Path,
+    name: str,
+    *,
+    registry: Path | None = None,
+    on_exists: OnExistsMode = "refresh",
+    edge_type: str = "contains",
+) -> dict[str, Any]:
+    """Refresh the folder skeleton when needed, ingest every Markdown file, save once."""
+    from episodic.ingest.markdown_node import _attach_to_folder, add_markdown_file
+
+    if on_exists not in _ON_EXISTS_MODES:
+        raise ValueError(f"unknown on_exists mode: {on_exists}")
+    if edge_type not in EDGE_TYPES:
+        raise ValueError(f"unknown edge type: {edge_type}")
+    folder = folder.resolve()
+    if not folder.is_dir():
+        raise FileNotFoundError(f"folder not found: {folder}")
+    name = name.strip()
+    if not name:
+        raise ValueError("graph name cannot be empty")
+    registry = registry or registry_path()
+    managed_graph_directory(name, registry)
+
+    fresh = MemoryGraph()
+    _fill_tree(fresh, folder)
+    markdown_paths = _iter_markdown_files(folder)
+
+    with path_lock(registry):
+        existing_path = _find_registered_graph(name, registry)
+        if existing_path is not None and on_exists == "error":
+            raise FileExistsError(f"graph already exists: {name}")
+        if existing_path is None:
+            graph_path = create_graph(managed_graph_directory(name, registry), name)
+            register_graph(graph_path, registry)
+            target: Any = fresh
+            graph_name = name
+        else:
+            graph_path = existing_path
+        with path_lock(graph_path):
+            if existing_path is not None:
+                graph_name, target = load_graph(graph_path)
+                if on_exists == "overwrite":
+                    target = fresh
+                elif on_exists == "refresh":
+                    _refresh_folder_graph(target, fresh, folder)
+            for md_path in markdown_paths:
+                add_markdown_file(target, md_path, edge_type=edge_type)
+                document_id = node_id("document", str(md_path), md_path.name)
+                _attach_to_folder(target, md_path, document_id)
+            save_graph(graph_path, graph_name, target)
+
+    documents = [
+        node
+        for node in target.nodes.values()
+        if node.type == "document" and _in_folder(node.provenance_ref.source_path, folder)
+    ]
+    chunks = [
+        node
+        for node in target.nodes.values()
+        if node.type == "chunk" and _in_folder(node.provenance_ref.source_path, folder)
+    ]
+    return {
+        "name": name,
+        "path": str(graph_path),
+        "root_id": _resolved_directory_id(folder),
+        "markdown_files": len(markdown_paths),
+        "document_count": len(documents),
+        "chunk_count": len(chunks),
+        "node_count": len(target.nodes),
+        "edge_count": len(target.edges),
+    }
+
+
+def _iter_markdown_files(folder: Path) -> list[Path]:
+    paths: list[Path] = []
+
+    def fail_on_walk_error(error: OSError) -> None:
+        path = error.filename
+        location = f" {path}" if path is not None else ""
+        raise OSError(f"cannot traverse directory{location}: {error}") from error
+
+    for directory, dirnames, filenames in os.walk(folder, onerror=fail_on_walk_error):
+        current_entry = Path(directory)
+        current = _is_safe_folder_entry(current_entry, folder)
+        if current is None:
+            dirnames.clear()
+            continue
+        dirnames[:] = sorted(
+            name
+            for name in dirnames
+            if name not in _SKIP
+            and _is_safe_folder_entry(current_entry / name, folder) is not None
+        )
+        for filename in sorted(filenames):
+            if Path(filename).suffix.lower() != ".md":
+                continue
+            path = _is_safe_folder_entry(current_entry / filename, folder)
+            if path is not None:
+                paths.append(path)
+    return paths
 
 
 def _find_registered_graph(name: str, registry: Path) -> Path | None:
