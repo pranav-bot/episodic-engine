@@ -3,7 +3,7 @@ import json
 import pytest
 
 from episodic.model import EDGE_TYPES, Edge, HotNode, MemoryGraph, Provenance, edge_id, node_id
-from episodic.model.document import load_graph, save_graph
+from episodic.model.document import load_graph, read_payload, save_graph
 
 
 def memory_graph():
@@ -377,13 +377,15 @@ def test_save_graph_rewrites_inline_payloads_to_side_store(tmp_path):
     }
     path.write_text(json.dumps(inline), encoding="utf-8")
 
+    assert read_payload(path, caller.id) == b"inline note"
+    assert read_payload(path, callee.id) == raw_binary
+
     _name, hot_only = load_graph(path, load_payloads=False)
     assert hot_only.conflicts and hot_only.extra_provenance
     assert hot_only.neighbors(caller.id) == (callee.id,)
     save_graph(path, "Code", hot_only)
 
     saved = json.loads(path.read_text(encoding="utf-8"))
-    from episodic.model.document import read_payload
 
     assert saved["payloads"] == {}
     assert read_payload(path, caller.id) == b"inline note"
@@ -391,6 +393,35 @@ def test_save_graph_rewrites_inline_payloads_to_side_store(tmp_path):
     assert saved["conflicts"] == inline["conflicts"]
     assert saved["extra_provenance"] == inline["extra_provenance"]
     assert {node["id"] for node in saved["nodes"]} == {caller.id, callee.id}
+
+
+def test_read_payload_prefers_inline_over_stale_side_store(tmp_path):
+    graph = memory_graph()
+    caller = graph.add_node(hot_node("login", "login"))
+    path = tmp_path / "graph.json"
+    path.write_text(
+        json.dumps(
+            {
+                "name": "Code",
+                "nodes": [
+                    {
+                        "id": caller.id,
+                        "type": caller.type,
+                        "label": caller.label,
+                        "provenance": {"source_path": "src/auth.py", "locator": None},
+                    }
+                ],
+                "edges": [],
+                "payloads": {caller.id: {"text": "canonical"}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    store = path.parent / "payloads"
+    store.mkdir()
+    (store / f"{caller.id}.json").write_text('{"text": "stale"}\n', encoding="utf-8")
+
+    assert read_payload(path, caller.id) == b"canonical"
 
 
 def test_save_graph_removes_stale_payload_files(tmp_path):

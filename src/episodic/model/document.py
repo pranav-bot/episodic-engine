@@ -67,7 +67,8 @@ def load_graph(path: Path, load_payloads: bool = True) -> tuple[str, Any]:
 def save_graph(path: Path, name: str, graph: Any) -> None:
     from episodic.graph import write_text_atomic
 
-    _pull_inline_payloads_for_save(path, graph)
+    if path.is_file():
+        _merge_inline_payloads_for_save(graph, json.loads(path.read_text(encoding="utf-8")))
     _sync_payload_store(path, graph)
     write_text_atomic(path, json.dumps(_document(name, graph), ensure_ascii=False, indent=2) + "\n")
 
@@ -128,22 +129,21 @@ def payload_store_dir(graph_path: Path) -> Path:
 
 
 def read_payload(graph_path: Path, node_id: str) -> bytes | None:
-    """Read one node's cold body from the side store, or from inline graph.json if present."""
+    """Read one node's cold body; inline graph.json wins over the side store when both exist."""
+    if graph_path.is_file():
+        encoded = (json.loads(graph_path.read_text(encoding="utf-8")).get("payloads") or {}).get(
+            node_id
+        )
+        if encoded is not None:
+            return _decode_payload(encoded)
     side = payload_store_dir(graph_path) / f"{node_id}.json"
     if side.is_file():
         return _decode_payload(json.loads(side.read_text(encoding="utf-8")))
-    data = json.loads(graph_path.read_text(encoding="utf-8"))
-    encoded = (data.get("payloads") or {}).get(node_id)
-    if encoded is None:
-        return None
-    return _decode_payload(encoded)
+    return None
 
 
-def _pull_inline_payloads_for_save(graph_path: Path, graph: Any) -> None:
+def _merge_inline_payloads_for_save(graph: Any, data: dict[str, Any]) -> None:
     """Move legacy inline bodies into memory so the next save can rewrite the side store."""
-    if not graph_path.is_file():
-        return
-    data = json.loads(graph_path.read_text(encoding="utf-8"))
     for node_id, encoded in (data.get("payloads") or {}).items():
         if node_id in graph.nodes and node_id not in graph.payloads:
             graph.put_payload(str(node_id), _decode_payload(encoded))
