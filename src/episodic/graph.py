@@ -81,8 +81,9 @@ Node ids are fingerprints of type, path, and name. Ingest creates them.
   "edges": [
     {"source": "<document id>", "target": "<chunk id>", "type": "contains"}
   ],
-  "payloads": {"<document id>": {"text": "Markdown body"}}
 }
+
+Cold bodies live under payloads/<node id>.json next to graph.json.
 
 Edge types: contains, imports, calls, references, describes.
 
@@ -251,9 +252,13 @@ def delete_graph(name: str, path: Path | None = None) -> None:
                 names = {item.name for item in graph_directory.iterdir()}
                 managed = graph_directory.is_relative_to(managed_root)
                 owned_context = graph_directory / "context"
-                managed_contents = names <= {"graph.json", "context"} and (
+                owned_payloads = graph_directory / "payloads"
+                managed_contents = names <= {"graph.json", "context", "payloads"} and (
                     "context" not in names
                     or (not owned_context.is_symlink() and owned_context.is_dir())
+                ) and (
+                    "payloads" not in names
+                    or (not owned_payloads.is_symlink() and owned_payloads.is_dir())
                 )
                 if names <= {"graph.json"} or (managed and managed_contents):
                     shutil.rmtree(graph_directory)

@@ -24,6 +24,23 @@ Median load time fell by 49.0% (11.96 ms). The before and after sample ranges
 do not overlap. These measurements are local microbenchmark results, not a CI
 latency budget.
 
-`json.loads` still reads and parses the full JSON document, including the
-encoded payload strings. This change avoids only payload decoding and insertion
-into the in-memory graph; separating hot and cold storage remains out of scope.
+`json.loads` still read and parsed the full JSON document, including the
+encoded payload strings. That change avoided only payload decoding and insertion
+into the in-memory graph.
+
+## Hot and cold storage split
+
+Payload bodies are written to `payloads/<node id>.json` beside `graph.json`.
+The hot file keeps `"payloads": {}` on save.
+
+The same fixture was used: 128 nodes, 127 edges, 128 payloads of 128 KiB each
+(16 MiB raw in the side store; hot `graph.json` about 65 KiB). Warm cache, two
+warm-up loads, seven timed `load_graph(..., load_payloads=False)` samples.
+
+| Version | Samples (ms) | Median | Range |
+|---|---|---:|---:|
+| Inline payloads, `load_payloads=False` | 13.16, 12.42, 12.68, 12.43, 12.24, 12.65, 12.41 | 12.43 ms | 12.24–13.16 ms |
+| Side store, `load_payloads=False` | 0.43, 0.42, 0.43, 0.42, 0.42, 0.41, 0.43 | 0.42 ms | 0.41–0.43 ms |
+
+Median hot load fell below the 12.24 ms gate, so the split stays.
+These measurements are local microbenchmark results, not a CI latency budget.

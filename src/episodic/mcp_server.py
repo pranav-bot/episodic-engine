@@ -27,7 +27,7 @@ from starlette.responses import JSONResponse
 import episodic.graph as graph_store
 from episodic.ingest.folder import OnExistsMode, create_context_graph
 from episodic.ingest.markdown_node import ingest_file_context, ingest_markdown_node
-from episodic.model.document import _encode_payload, load_graph, save_graph
+from episodic.model.document import _encode_payload, load_graph, read_payload, save_graph
 from episodic.model.identity import edge_id
 from episodic.model.types import EDGE_TYPES, Edge
 
@@ -434,11 +434,12 @@ def get_payload_tool(
     ],
 ) -> GetPayloadResult:
     """Return a node's provenance and stored cold payload, if present."""
-    _graph_name, graph = load_graph(graph_store.resolve_registered_graph(name))
+    graph_path = graph_store.resolve_registered_graph(name)
+    _graph_name, graph = load_graph(graph_path, load_payloads=False)
     if node not in graph.nodes:
         raise KeyError(node)
     hot = graph.nodes[node]
-    raw = graph.payloads.get(node)
+    raw = read_payload(graph_path, node)
     payload = None if raw is None else _encode_payload(raw)
     return {
         "id": hot.id,
