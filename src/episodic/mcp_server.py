@@ -25,7 +25,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 import episodic.graph as graph_store
-from episodic.ingest.folder import OnExistsMode, create_context_graph
+from episodic.ingest.folder import OnExistsMode, create_context_graph, ingest_folder_markdown
 from episodic.ingest.markdown_node import ingest_file_context, ingest_markdown_node
 from episodic.model.document import _encode_payload, load_graph, save_graph
 from episodic.model.identity import edge_id
@@ -63,6 +63,13 @@ OnExistsInput = Annotated[
         ),
     ),
 ]
+IngestFolderOnExistsInput = Annotated[
+    str,
+    Field(
+        json_schema_extra={"enum": ["error", "refresh", "overwrite"]},
+        description="error | refresh (default) | overwrite; same semantics as create_context_graph.",
+    ),
+]
 
 
 class LinkSpec(TypedDict):
@@ -97,6 +104,17 @@ class CreateContextGraphResult(TypedDict):
     node_count: int
     edge_count: int
     top_level_nodes: list[NodeSummary]
+
+
+class IngestFolderMarkdownResult(TypedDict):
+    name: str
+    path: str
+    root_id: str
+    markdown_files: int
+    document_count: int
+    chunk_count: int
+    node_count: int
+    edge_count: int
 
 
 class GraphRow(TypedDict):
@@ -231,6 +249,27 @@ def create_context_graph_tool(
     on_exists: OnExistsInput = "error",
 ) -> CreateContextGraphResult:
     return create_context_graph(_http_workspace_path(folder), name, on_exists=on_exists)  # type: ignore[return-value]
+
+
+def ingest_folder_markdown_tool(
+    name: Annotated[str, Field(description=_REGISTERED_GRAPH_NAME_DESCRIPTION)],
+    folder: Annotated[
+        str,
+        Field(description="Path to the folder whose existing Markdown files to ingest."),
+    ],
+    on_exists: IngestFolderOnExistsInput = "refresh",
+    edge_type: Annotated[
+        EdgeType,
+        Field(description="Default document-to-chunk edge type when a heading omits a tag."),
+    ] = "contains",
+) -> IngestFolderMarkdownResult:
+    """Ingest every Markdown file under a folder into an existing or new skeleton graph."""
+    return ingest_folder_markdown(  # type: ignore[return-value]
+        _http_workspace_path(folder),
+        name,
+        on_exists=on_exists,
+        edge_type=edge_type,
+    )
 
 
 def list_graphs_tool() -> ListGraphsResult:
@@ -589,19 +628,22 @@ _INGEST_FILE_DESCRIPTION = (
     "first, then supply Markdown to save under <graph_dir>/context/ and link to the source node."
 )
 create_context_graph_tool.__doc__ = _CREATE_CONTEXT_GRAPH_DESCRIPTION
+ingest_folder_markdown_tool.__doc__ = (
+    "Ingest every Markdown file already on disk under a folder into a skeleton graph "
+    "without sending file text. Returns counts only."
+)
 create_graph_tool.__doc__ = _CREATE_GRAPH_DESCRIPTION
 ingest_file_tool.__doc__ = _INGEST_FILE_DESCRIPTION
 
 _CREATION_INSTRUCTIONS = (
     "Any domain (code, docs, notes, configs, media):\n"
-    "- Discover/Init: list_graphs; create_context_graph (folder skeleton, reads no files; "
-    'prefer on_exists="refresh" to update) or create_graph (empty).\n'
-    "- Explore (hot-only): list_nodes, neighbors (IDs/summaries).\n"
-    "- Enrich (cold entrypoint for future sessions): ingest_node (existing .md); "
-    f"ingest_file (any artifact: {_ENTRYPOINT_STYLE} Markdown covering "
-    "purpose, concepts/entities/APIs, relationships, constraints, edge cases; "
-    "{describes|references|calls|imports} heading tags; verified links); "
-    "link (verified edges)."
+    "- Discover/Init: list_graphs; create_context_graph (skeleton, no reads; "
+    'prefer on_exists="refresh"); ingest_folder_markdown; create_graph (empty).\n'
+    "- Explore (hot-only): list_nodes, neighbors.\n"
+    "- Enrich (cold entrypoint for future sessions): ingest_node; ingest_file "
+    "(detailed self-contained heading-structured entrypoint; purpose; "
+    "concepts/entities/APIs; relationships; constraints; edge cases; "
+    "{describes|references|calls|imports} heading tags; verified links); link."
 )
 _ALL_INSTRUCTIONS = (
     _CREATION_INSTRUCTIONS
@@ -691,6 +733,7 @@ def build_server(
     read_only = ToolAnnotations(readOnlyHint=True)
     destructive = ToolAnnotations(destructiveHint=True)
     server.tool(name="create_context_graph")(_mcp_tool(create_context_graph_tool))
+    server.tool(name="ingest_folder_markdown")(_mcp_tool(ingest_folder_markdown_tool))
     server.tool(name="list_graphs", annotations=read_only)(_mcp_tool(list_graphs_tool))
     server.tool(name="create_graph")(_mcp_tool(create_graph_tool))
     server.tool(name="ingest_node")(_mcp_tool(ingest_node_tool))

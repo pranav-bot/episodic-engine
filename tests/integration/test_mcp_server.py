@@ -877,6 +877,7 @@ def test_server_exposes_all_episodic_tools_over_mcp(monkeypatch, tmp_path):
     names = set(_discover_mcp_tools(server))
     assert names == {
         "create_context_graph",
+        "ingest_folder_markdown",
         "list_graphs",
         "create_graph",
         "ingest_node",
@@ -2860,6 +2861,7 @@ def test_creation_tool_profile_exposes_only_creation_and_inspection_tools(monkey
     assert names == {
         "create_graph",
         "create_context_graph",
+        "ingest_folder_markdown",
         "ingest_node",
         "ingest_file",
         "list_graphs",
@@ -2942,6 +2944,7 @@ def test_mcp_instructions_guide_domain_neutral_workflow_and_hot_cold_rules():
         init_end = max(
             instructions.index("list_graphs"),
             instructions.index("create_context_graph"),
+            instructions.index("ingest_folder_markdown"),
             instructions.index("create_graph"),
         )
         explore_start = min(
