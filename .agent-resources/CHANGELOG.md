@@ -3,6 +3,10 @@
 Auto-updated on pushes to `master`.
 
 <!-- entries -->
+- 2026-12-21 `4b6f36e` Merge pull request #74 from pranav-bot/dev
+- 2026-12-21 `d9e5381` Merge pull request #73 from pranav-bot/master
+- 2026-12-21 `ab3d7d6` Merge pull request #72 from pranav-bot/docs/update-readmes
+- 2026-12-21 `6a601cd` docs: align README and agent-resources index with master
 - 2026-12-21 `dcefbd2` docs: record context search as the first product outcome
 - 2026-12-21 `c192c93` Merge pull request #68 from pranav-bot/integration/issue-67-engine-fixes
 - 2026-12-21 `2390cc8` fix(mcp): keep engine_version off the creation profile
