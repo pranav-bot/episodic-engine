@@ -7,7 +7,7 @@ from episodic.ingest.markdown_node import (
     ingest_markdown_node,
     parse_markdown_node,
 )
-from episodic.model.document import load_graph
+from episodic.model.document import load_graph, read_payload
 from episodic.model.identity import node_id
 
 
@@ -40,7 +40,8 @@ def test_ingest_markdown_node_stores_headings_as_chunks(tmp_path):
     assert node["id"] == document["id"]
     assert document["label"] == "Authentication"
     assert {item["label"] for item in chunks} == {"Authentication", "Tokens"}
-    assert saved["payloads"][document["id"]] == {"text": markdown.read_text(encoding="utf-8")}
+    assert saved["payloads"] == {}
+    assert read_payload(graph, document["id"]) == markdown.read_text(encoding="utf-8").encode("utf-8")
     assert "content" not in document
     assert {edge["type"] for edge in saved["edges"]} == {"contains"}
     assert {edge["source"] for edge in saved["edges"]} == {document["id"]}
@@ -81,7 +82,8 @@ def test_ingest_markdown_node_updates_the_same_file_in_place(tmp_path):
     assert second["id"] == first["id"]
     assert second["created"] is False
     assert sum(item["type"] == "document" for item in saved["nodes"]) == 1
-    assert saved["payloads"][first["id"]]["text"] == "# Authentication\n\nChanged\n"
+    assert saved["payloads"] == {}
+    assert read_payload(graph, first["id"]).decode("utf-8") == "# Authentication\n\nChanged\n"
 
 
 def test_ingest_markdown_node_prunes_stale_chunks_and_updates_label(tmp_path):

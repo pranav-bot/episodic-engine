@@ -275,7 +275,8 @@ def test_graphs_command_counts_hot_nodes_without_decoding_payloads(monkeypatch, 
     counted_text = json.dumps(counted[0])
     assert "base64" not in counted_text
     assert "brace" not in counted_text
-    assert "base64" in graph_path.read_text(encoding="utf-8")
+    assert graph_path.read_text(encoding="utf-8").count('"payloads"') == 1
+    assert "base64" in (graph_path.parent / "payloads" / f"{binary.id}.json").read_text(encoding="utf-8")
     rows = {
         cells[0]: cells
         for line in listed.stdout.splitlines()
@@ -309,7 +310,12 @@ def test_ingest_node_resolves_graph_by_name(monkeypatch, tmp_path):
     assert result.exit_code == 0
     assert saved["nodes"][0]["id"] == document_id
     assert "content" not in saved["nodes"][0]
-    assert saved["payloads"][document_id]["text"].startswith("# Authentication")
+    from episodic.model.document import read_payload
+
+    assert json.loads((graph_dir / "graph.json").read_text(encoding="utf-8"))["payloads"] == {}
+    assert read_payload(graph_dir / "graph.json", document_id).decode("utf-8").startswith(
+        "# Authentication"
+    )
 
 
 def test_link_neighbors_and_merge(monkeypatch, tmp_path):

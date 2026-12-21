@@ -35,6 +35,7 @@ def load_graph(path: Path, load_payloads: bool = True) -> tuple[str, Any]:
         if load_payloads:
             for node_id, payload in (data.get("payloads") or {}).items():
                 graph.put_payload(str(node_id), _decode_payload(payload))
+            _load_payload_store(path, graph)
         for raw in data.get("edges") or []:
             kind = str(raw["type"])
             if kind not in EDGE_TYPES:
@@ -66,6 +67,9 @@ def load_graph(path: Path, load_payloads: bool = True) -> tuple[str, Any]:
 def save_graph(path: Path, name: str, graph: Any) -> None:
     from episodic.graph import write_text_atomic
 
+    if path.is_file():
+        _merge_inline_payloads_for_save(graph, json.loads(path.read_text(encoding="utf-8")))
+    _sync_payload_store(path, graph)
     write_text_atomic(path, json.dumps(_document(name, graph), ensure_ascii=False, indent=2) + "\n")
 
 
@@ -88,7 +92,7 @@ def _document(name: str, graph: Any) -> dict[str, Any]:
             {"id": edge.id, "type": edge.type, "source": edge.source, "target": edge.target}
             for edge in graph.edges.values()
         ],
-        "payloads": {node_id: _encode_payload(body) for node_id, body in graph.payloads.items()},
+        "payloads": {},
         "conflicts": [
             {
                 "node_id": item.node_id,
@@ -118,3 +122,57 @@ def _decode_payload(payload: dict[str, str]) -> bytes:
     if "text" in payload:
         return payload["text"].encode("utf-8")
     return base64.b64decode(payload["base64"])
+
+
+def payload_store_dir(graph_path: Path) -> Path:
+    return graph_path.parent / "payloads"
+
+
+def read_payload(graph_path: Path, node_id: str) -> bytes | None:
+    """Read one node's cold body; inline graph.json wins over the side store when both exist."""
+    if graph_path.is_file():
+        encoded = (json.loads(graph_path.read_text(encoding="utf-8")).get("payloads") or {}).get(
+            node_id
+        )
+        if encoded is not None:
+            return _decode_payload(encoded)
+    side = payload_store_dir(graph_path) / f"{node_id}.json"
+    if side.is_file():
+        return _decode_payload(json.loads(side.read_text(encoding="utf-8")))
+    return None
+
+
+def _merge_inline_payloads_for_save(graph: Any, data: dict[str, Any]) -> None:
+    """Move legacy inline bodies into memory so the next save can rewrite the side store."""
+    for node_id, encoded in (data.get("payloads") or {}).items():
+        if node_id in graph.nodes and node_id not in graph.payloads:
+            graph.put_payload(str(node_id), _decode_payload(encoded))
+
+
+def _load_payload_store(graph_path: Path, graph: Any) -> None:
+    store = payload_store_dir(graph_path)
+    if not store.is_dir():
+        return
+    for item in store.iterdir():
+        if item.suffix != ".json" or item.name.startswith("."):
+            continue
+        node_id = item.stem
+        if node_id not in graph.nodes or node_id in graph.payloads:
+            continue
+        graph.put_payload(node_id, _decode_payload(json.loads(item.read_text(encoding="utf-8"))))
+
+
+def _sync_payload_store(graph_path: Path, graph: Any) -> None:
+    from episodic.graph import write_text_atomic
+
+    store = payload_store_dir(graph_path)
+    store.mkdir(parents=True, exist_ok=True)
+    keep = set(graph.payloads)
+    for node_id, body in graph.payloads.items():
+        write_text_atomic(
+            store / f"{node_id}.json",
+            json.dumps(_encode_payload(body), ensure_ascii=False) + "\n",
+        )
+    for item in store.iterdir():
+        if item.suffix == ".json" and item.stem not in keep:
+            item.unlink(missing_ok=True)

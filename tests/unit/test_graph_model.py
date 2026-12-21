@@ -1,7 +1,9 @@
+import json
+
 import pytest
 
 from episodic.model import EDGE_TYPES, Edge, HotNode, MemoryGraph, Provenance, edge_id, node_id
-from episodic.model.document import load_graph, save_graph
+from episodic.model.document import load_graph, read_payload, save_graph
 
 
 def memory_graph():
@@ -309,6 +311,133 @@ def test_unknown_direction_raises():
 
     with pytest.raises(ValueError):
         graph.neighbors(caller.id, direction="both")
+
+
+def test_save_graph_writes_payloads_to_side_store(tmp_path):
+    graph = memory_graph()
+    caller = graph.add_node(hot_node("login", "login"))
+    graph.put_payload(caller.id, b"source bytes")
+    path = tmp_path / "graph.json"
+    save_graph(path, "Code", graph)
+
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    side = json.loads((path.parent / "payloads" / f"{caller.id}.json").read_text(encoding="utf-8"))
+    assert saved["payloads"] == {}
+    assert side == {"text": "source bytes"}
+
+
+def test_save_graph_rewrites_inline_payloads_to_side_store(tmp_path):
+    import base64
+
+    graph = memory_graph()
+    caller = graph.add_node(hot_node("login", "login"))
+    callee = graph.add_node(hot_node("check", "check"))
+    graph.add_edge(Edge(edge_id(caller.id, callee.id, "calls"), "calls", caller.id, callee.id))
+    path = tmp_path / "graph.json"
+    raw_binary = b"\xff\xfebinary"
+    inline = {
+        "name": "Code",
+        "nodes": [
+            {
+                "id": caller.id,
+                "type": caller.type,
+                "label": caller.label,
+                "provenance": {"source_path": "src/auth.py", "locator": None},
+            },
+            {
+                "id": callee.id,
+                "type": callee.type,
+                "label": callee.label,
+                "provenance": {"source_path": "src/auth.py", "locator": None},
+            },
+        ],
+        "edges": [
+            {
+                "id": edge_id(caller.id, callee.id, "calls"),
+                "type": "calls",
+                "source": caller.id,
+                "target": callee.id,
+            }
+        ],
+        "payloads": {
+            caller.id: {"text": "inline note"},
+            callee.id: {"base64": base64.b64encode(raw_binary).decode("ascii")},
+        },
+        "conflicts": [
+            {
+                "node_id": caller.id,
+                "field": "label",
+                "destination": "login",
+                "source": "other",
+            }
+        ],
+        "extra_provenance": {
+            caller.id: [{"source_path": "docs/extra.md", "locator": None}]
+        },
+    }
+    path.write_text(json.dumps(inline), encoding="utf-8")
+
+    assert read_payload(path, caller.id) == b"inline note"
+    assert read_payload(path, callee.id) == raw_binary
+
+    _name, hot_only = load_graph(path, load_payloads=False)
+    assert hot_only.conflicts and hot_only.extra_provenance
+    assert hot_only.neighbors(caller.id) == (callee.id,)
+    save_graph(path, "Code", hot_only)
+
+    saved = json.loads(path.read_text(encoding="utf-8"))
+
+    assert saved["payloads"] == {}
+    assert read_payload(path, caller.id) == b"inline note"
+    assert read_payload(path, callee.id) == raw_binary
+    assert saved["conflicts"] == inline["conflicts"]
+    assert saved["extra_provenance"] == inline["extra_provenance"]
+    assert {node["id"] for node in saved["nodes"]} == {caller.id, callee.id}
+
+
+def test_read_payload_prefers_inline_over_stale_side_store(tmp_path):
+    graph = memory_graph()
+    caller = graph.add_node(hot_node("login", "login"))
+    path = tmp_path / "graph.json"
+    path.write_text(
+        json.dumps(
+            {
+                "name": "Code",
+                "nodes": [
+                    {
+                        "id": caller.id,
+                        "type": caller.type,
+                        "label": caller.label,
+                        "provenance": {"source_path": "src/auth.py", "locator": None},
+                    }
+                ],
+                "edges": [],
+                "payloads": {caller.id: {"text": "canonical"}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    store = path.parent / "payloads"
+    store.mkdir()
+    (store / f"{caller.id}.json").write_text('{"text": "stale"}\n', encoding="utf-8")
+
+    assert read_payload(path, caller.id) == b"canonical"
+
+
+def test_save_graph_removes_stale_payload_files(tmp_path):
+    graph = memory_graph()
+    caller = graph.add_node(hot_node("login", "login"))
+    graph.put_payload(caller.id, b"keep")
+    path = tmp_path / "graph.json"
+    save_graph(path, "Code", graph)
+    stale = path.parent / "payloads" / "stale.json"
+    stale.write_text('{"text": "old"}\n', encoding="utf-8")
+
+    graph.remove_node(caller.id)
+    save_graph(path, "Code", graph)
+
+    assert not stale.exists()
+    assert not (path.parent / "payloads" / f"{caller.id}.json").exists()
 
 
 def test_load_graph_can_skip_payloads_without_losing_graph_structure(tmp_path):

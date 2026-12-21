@@ -1460,7 +1460,8 @@ def test_list_graphs_counts_hot_nodes_without_decoding_payloads(monkeypatch, tmp
     counted_text = json.dumps(counted[0])
     assert "base64" not in counted_text
     assert "brace" not in counted_text
-    assert "base64" in graph_path.read_text(encoding="utf-8")
+    assert graph_path.read_text(encoding="utf-8").count('"payloads"') == 1
+    assert "base64" in (graph_path.parent / "payloads" / f"{binary.id}.json").read_text(encoding="utf-8")
     assert by_name["Payloads"] == {
         "name": "Payloads",
         "path": created["path"],
@@ -1699,7 +1700,11 @@ def test_get_payload_handles_missing_and_binary_payloads(monkeypatch, tmp_path):
     ]
     binary_payload = _call_tool(server, "get_payload", {"name": "Payloads", "node": file_node["id"]})
 
-    assert load_options == [{"load_payloads": False}, {"load_payloads": False}, {}]
+    assert load_options == [
+        {"load_payloads": False},
+        {"load_payloads": False},
+        {"load_payloads": False},
+    ]
     assert binary_payload["payload"] == {"base64": base64.b64encode(raw_binary).decode("ascii")}
     assert base64.b64decode(binary_payload["payload"]["base64"]) == raw_binary
 
