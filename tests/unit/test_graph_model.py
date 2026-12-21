@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from episodic.model import EDGE_TYPES, Edge, HotNode, MemoryGraph, MergeConflict, Provenance, edge_id, node_id
+from episodic.model import EDGE_TYPES, Edge, HotNode, MemoryGraph, Provenance, edge_id, node_id
 from episodic.model.document import load_graph, save_graph
 
 
