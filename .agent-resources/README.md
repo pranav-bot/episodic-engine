@@ -51,6 +51,7 @@ The **Grand Plan** and the **July 2026 architecture set** describe the same syst
 | — | [SPEC-graph-model](./general-planning/SPEC-graph-model.md) | Traversal-oriented node and edge contract |
 | — | [SPEC-corpus-ingestion](./general-planning/SPEC-corpus-ingestion.md) | Folder → graph; coding repo benchmark |
 | — | [SPEC-graph-search](./general-planning/SPEC-graph-search.md) | Algorithmic walk with 10k / 100k / 1M milestones (control for context search) |
+| — | [SPEC-context-search](./general-planning/SPEC-context-search.md) | Context search method: subtree root, algorithmic walk, System One hop choice |
 | — | [SPEC-harness-graph-creation](./general-planning/SPEC-harness-graph-creation.md) | **Implemented** (auto-parsing superseded by `ADR-002`) — hardened MCP graph-creation schemas, refresh idempotency, and compact summaries |
 | — | [mcp-sonar Integration Pipeline](./general-planning/mcp-sonar-integration-pipeline.md) | Cross-repo stdio contract CI pipeline (`.github/workflows/episodic-ci.yml`) |
 

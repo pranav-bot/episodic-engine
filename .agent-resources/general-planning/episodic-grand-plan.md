@@ -62,8 +62,8 @@ join the same context package and the same latency bar after that comparison
 exists. They are not part of working subgraphs or customer profiles.
 
 Free-text generation of paths, queries, or prose is outside context search.
-The next specs, not written here, are the search method, then the structure
-that search needs, then the harness seam.
+The search method is specified in [SPEC-context-search.md](./SPEC-context-search.md).
+The structure spec and the harness seam come after it.
 
 Older notes say “named graph” and “saved subgraph.” Those mean context graph
 and working subgraph.
