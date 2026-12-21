@@ -27,8 +27,9 @@ def test_bad_calls_fail_before_a_walk():
 def test_one_node_subtree_returns_the_root():
     graph = MemoryGraph()
     root = graph.add_node(node("root"))
+    graph.put_payload(root.id, b"secret")
 
-    package = context_search(graph, root.id, "where is the root")
+    package = context_search(graph, root.id, "where is the root", strategy="algorithmic_walk")
 
     assert [item.id for item in package.nodes] == [root.id]
     assert package.interior_edges == ()
@@ -38,3 +39,4 @@ def test_one_node_subtree_returns_the_root():
     assert package.model_call_count == 0
     assert package.latency_class == "on_target"
     assert not hasattr(package, "body")
+    assert graph.get_payload(root.id) == b"secret"

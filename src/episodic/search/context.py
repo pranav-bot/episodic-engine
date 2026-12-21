@@ -17,8 +17,8 @@ class ContextSearchError(ValueError):
 @dataclass(frozen=True)
 class ContextPackage:
     nodes: tuple[HotNode, ...]
-    interior_edges: tuple[object, ...]
-    boundary_edges: tuple[object, ...]
+    interior_edges: tuple[()]
+    boundary_edges: tuple[()]
     question: str
     strategy: str
     model_call_count: int
