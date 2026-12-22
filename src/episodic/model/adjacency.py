@@ -110,15 +110,20 @@ class MemoryGraph:
         Returns clashes added by this call. Older clashes stay stored.
         """
         before = len(self.conflicts)
+        known_conflicts = set(self.conflicts)
         for node in source.nodes.values():
             current = self.nodes.get(node.id)
             if current is None:
                 self.add_node(node)
             else:
                 if current.label != node.label:
-                    self._record_clash(node, "label", current.label, node.label)
+                    self._record_clash(
+                        node, "label", current.label, node.label, known_conflicts
+                    )
                 if current.type != node.type:
-                    self._record_clash(node, "type", current.type, node.type)
+                    self._record_clash(
+                        node, "type", current.type, node.type, known_conflicts
+                    )
             body = source.payloads.get(node.id)
             if body is not None and node.id not in self.payloads:
                 self.payloads[node.id] = body
@@ -127,10 +132,19 @@ class MemoryGraph:
                 self.add_edge(edge)
         return self.conflicts[before:]
 
-    def _record_clash(self, node: HotNode, field: str, destination: str, source: str) -> None:
-        if any(item.node_id == node.id and item.field == field for item in self.conflicts):
-            return
-        self.conflicts.append(MergeConflict(node.id, field, destination, source))
+    def _record_clash(
+        self,
+        node: HotNode,
+        field: str,
+        destination: str,
+        source: str,
+        known_conflicts: set[MergeConflict],
+    ) -> None:
         recorded = self.extra_provenance.setdefault(node.id, [])
         if node.provenance_ref not in recorded:
             recorded.append(node.provenance_ref)
+        clash = MergeConflict(node.id, field, destination, source)
+        if clash in known_conflicts:
+            return
+        known_conflicts.add(clash)
+        self.conflicts.append(clash)
