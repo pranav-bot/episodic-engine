@@ -1360,6 +1360,109 @@ def test_concurrent_writes_to_same_graph_preserve_all_updates(monkeypatch, tmp_p
         assert [item["id"] for item in neighbors] == [results[nxt]["file_id"]]
 
 
+def test_concurrent_bidirectional_mcp_merge_graphs_completes_without_deadlock(
+    monkeypatch, tmp_path
+):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    alpha_files = [repo / "alpha_0.py", repo / "alpha_1.py"]
+    beta_files = [repo / "beta_0.py", repo / "beta_1.py"]
+    for file_path in (*alpha_files, *beta_files):
+        file_path.write_text(f"# {file_path.name}\n", encoding="utf-8")
+
+    server = build_server()
+    _call_tool(server, "create_graph", {"name": "Alpha"})
+    _call_tool(server, "create_graph", {"name": "Beta"})
+
+    a_ingested = [
+        _call_tool(
+            server,
+            "ingest_file",
+            {
+                "name": "Alpha",
+                "source": str(path),
+                "markdown": f"# {path.name}\n\nAlpha body {idx}.\n",
+            },
+        )
+        for idx, path in enumerate(alpha_files)
+    ]
+    b_ingested = [
+        _call_tool(
+            server,
+            "ingest_file",
+            {
+                "name": "Beta",
+                "source": str(path),
+                "markdown": f"# {path.name}\n\nBeta body {idx}.\n",
+            },
+        )
+        for idx, path in enumerate(beta_files)
+    ]
+    _call_tool(
+        server,
+        "link",
+        {
+            "name": "Alpha",
+            "source": a_ingested[0]["file_id"],
+            "target": a_ingested[1]["file_id"],
+            "edge_type": "calls",
+        },
+    )
+    _call_tool(
+        server,
+        "link",
+        {
+            "name": "Beta",
+            "source": b_ingested[0]["file_id"],
+            "target": b_ingested[1]["file_id"],
+            "edge_type": "references",
+        },
+    )
+
+    pool = ThreadPoolExecutor(max_workers=4)
+    try:
+        for _ in range(5):
+            barrier = threading.Barrier(4, timeout=5)
+
+            def run_merge(into: str, source: str, gate: threading.Barrier = barrier) -> dict:
+                gate.wait()
+                return _call_tool(server, "merge_graphs", {"into": into, "source": source})
+
+            directions = [("Alpha", "Beta"), ("Beta", "Alpha"), ("Alpha", "Beta"), ("Beta", "Alpha")]
+            futures = [pool.submit(run_merge, into, src) for into, src in directions]
+            for future in futures:
+                assert future.result(timeout=10)["conflicts"] == []
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+    expected_node_ids = {
+        *(item["file_id"] for item in (*a_ingested, *b_ingested)),
+        *(item["document_id"] for item in (*a_ingested, *b_ingested)),
+        *(cid for item in (*a_ingested, *b_ingested) for cid in item["chunk_ids"]),
+    }
+    for graph_name in ("Alpha", "Beta"):
+        nodes = _call_tool(server, "list_nodes", {"name": graph_name, "limit": 200})["nodes"]
+        assert {node["id"] for node in nodes} == expected_node_ids
+        assert _call_tool(
+            server,
+            "neighbors",
+            {"name": graph_name, "node": a_ingested[0]["file_id"], "edge_type": "calls"},
+        )["neighbors"][0]["id"] == a_ingested[1]["file_id"]
+        assert _call_tool(
+            server,
+            "neighbors",
+            {"name": graph_name, "node": b_ingested[0]["file_id"], "edge_type": "references"},
+        )["neighbors"][0]["id"] == b_ingested[1]["file_id"]
+        payload = _call_tool(
+            server, "get_payload", {"name": graph_name, "node": b_ingested[0]["document_id"]}
+        )["payload"]
+        assert payload is not None and "Beta body 0." in payload["text"]
+
+
 def test_create_graph_tool_rejects_duplicate_name_cleanly(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     server = build_server()

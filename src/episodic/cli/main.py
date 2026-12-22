@@ -10,20 +10,16 @@ import typer
 from episodic.graph import (
     GRAPH_STRUCTURE,
     clean_graphs,
-    create_graph,
+    create_registered_graph,
     delete_graph,
     delete_node,
-    ensure_graph_name_available,
+    link_nodes,
     list_registered_graphs,
-    path_lock,
-    register_graph,
-    registry_path,
+    merge_graphs,
     resolve_registered_graph,
 )
 from episodic.ingest.markdown_node import ingest_markdown_node
-from episodic.model.document import load_graph, save_graph
-from episodic.model.identity import edge_id
-from episodic.model.types import EDGE_TYPES, Edge
+from episodic.model.document import load_graph
 
 app = typer.Typer(
     name="episodic",
@@ -60,11 +56,7 @@ def create_graph_cmd(
         episodic create-graph --name "My graph" --directory ./my-graph
     """
     try:
-        registry = registry_path()
-        with path_lock(registry):
-            ensure_graph_name_available(name, registry)
-            graph_path = create_graph(directory, name)
-            register_graph(graph_path, registry)
+        graph_path = create_registered_graph(name, directory)
     except (FileExistsError, OSError, ValueError, json.JSONDecodeError) as exc:
         typer.secho(str(exc), fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from exc
@@ -219,13 +211,7 @@ def link_cmd(
 ) -> None:
     """Add one typed edge between two nodes that are already in the graph."""
     try:
-        if edge_type not in EDGE_TYPES:
-            raise ValueError(f"unknown edge type: {edge_type}")
-        graph_path = resolve_registered_graph(name)
-        with path_lock(graph_path):
-            graph_name, graph = load_graph(graph_path)
-            graph.add_edge(Edge(edge_id(source, target, edge_type), edge_type, source, target))
-            save_graph(graph_path, graph_name, graph)
+        link_nodes(name, source, target, edge_type)
     except (FileNotFoundError, KeyError, OSError, ValueError, json.JSONDecodeError) as exc:
         typer.secho(str(exc), fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from exc
@@ -265,13 +251,7 @@ def merge_graphs_cmd(
     destination graph.
     """
     try:
-        into_path = resolve_registered_graph(into)
-        source_path = resolve_registered_graph(source_name)
-        with path_lock(into_path, source_path):
-            into_name, destination = load_graph(into_path)
-            _source_name, source = load_graph(source_path)
-            added = destination.merge(source)
-            save_graph(into_path, into_name, destination)
+        added = merge_graphs(into, source_name)
     except (FileNotFoundError, KeyError, OSError, ValueError, json.JSONDecodeError) as exc:
         typer.secho(str(exc), fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from exc

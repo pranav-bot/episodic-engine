@@ -602,3 +602,150 @@ def test_legacy_list_registry_rejects_duplicate_names_and_bad_items(tmp_path):
         with pytest.raises(ValueError, match="invalid graph registry"):
             resolve_registered_graph("Dup", registry)
 
+
+def test_create_registered_graph_registers_atomically_and_rejects_duplicates(tmp_path):
+    from episodic.graph import create_registered_graph
+
+    registry = tmp_path / "home" / ".episodic" / "graphs.json"
+    first_dir = tmp_path / "first"
+    second_dir = tmp_path / "second"
+    empty_dir = tmp_path / "empty"
+
+    created = create_registered_graph("  Shared  ", first_dir, registry)
+
+    assert created == (first_dir / "graph.json").resolve()
+    assert json.loads(created.read_text(encoding="utf-8"))["name"] == "Shared"
+    assert json.loads(registry.read_text(encoding="utf-8")) == {"Shared": str(created)}
+
+    with pytest.raises(ValueError, match="already registered"):
+        create_registered_graph("Shared", second_dir, registry)
+    assert not second_dir.exists()
+
+    with pytest.raises(FileExistsError, match="already exists"):
+        create_registered_graph("Other", first_dir, registry)
+
+    with pytest.raises(ValueError, match="cannot be empty"):
+        create_registered_graph("   ", empty_dir, registry)
+    assert not empty_dir.exists()
+    assert json.loads(registry.read_text(encoding="utf-8")) == {"Shared": str(created)}
+
+
+def test_link_nodes_validates_type_adds_edge_and_preserves_sidecar_payloads(tmp_path):
+    from episodic.graph import create_registered_graph, link_nodes
+    from episodic.model.document import load_graph, read_payload, save_graph
+    from episodic.model.identity import edge_id, node_id
+    from episodic.model.types import HotNode, Provenance
+
+    registry = tmp_path / "home" / ".episodic" / "graphs.json"
+    graph_path = create_registered_graph("Knowledge", tmp_path / "knowledge", registry)
+    source_id = node_id("file", "a.py", "a.py")
+    target_id = node_id("file", "b.py", "b.py")
+    graph_name, graph = load_graph(graph_path)
+    graph.add_node(HotNode(source_id, "file", "a.py", Provenance("a.py", None)))
+    graph.add_node(HotNode(target_id, "file", "b.py", Provenance("b.py", None)))
+    graph.put_payload(source_id, b"source payload")
+    graph.put_payload(target_id, b"\x00binary payload")
+    save_graph(graph_path, graph_name, graph)
+
+    edge = link_nodes("Knowledge", source_id, target_id, "calls", path=registry)
+
+    assert edge.id == edge_id(source_id, target_id, "calls")
+    assert edge.type == "calls"
+    assert edge.source == source_id
+    assert edge.target == target_id
+    _, reloaded = load_graph(graph_path)
+    assert reloaded.neighbors(source_id, edge_type="calls") == (target_id,)
+    assert read_payload(graph_path, source_id) == b"source payload"
+    assert read_payload(graph_path, target_id) == b"\x00binary payload"
+
+    with pytest.raises(ValueError, match="unknown edge type: bogus"):
+        link_nodes("Knowledge", source_id, target_id, "bogus", path=registry)
+
+    with pytest.raises(KeyError, match="missing-node"):
+        link_nodes("Knowledge", "missing-node", target_id, "calls", path=registry)
+
+
+def test_concurrent_bidirectional_merge_graphs_completes_without_deadlock(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+
+    from episodic.graph import create_registered_graph, merge_graphs
+    from episodic.model.document import load_graph, read_payload, save_graph
+    from episodic.model.identity import edge_id, node_id
+    from episodic.model.types import Edge, HotNode, Provenance
+
+    registry = tmp_path / "home" / ".episodic" / "graphs.json"
+    alpha_path = create_registered_graph("Alpha", tmp_path / "alpha", registry)
+    beta_path = create_registered_graph("Beta", tmp_path / "beta", registry)
+
+    a1 = node_id("file", "a1.py", "a1.py")
+    a2 = node_id("file", "a2.py", "a2.py")
+    b1 = node_id("file", "b1.py", "b1.py")
+    b2 = node_id("file", "b2.py", "b2.py")
+
+    alpha_name, alpha = load_graph(alpha_path)
+    alpha.add_node(HotNode(a1, "file", "a1.py", Provenance("a1.py", None)))
+    alpha.add_node(HotNode(a2, "file", "a2.py", Provenance("a2.py", None)))
+    alpha.add_edge(Edge(edge_id(a1, a2, "calls"), "calls", a1, a2))
+    alpha.put_payload(a1, b"alpha one")
+    save_graph(alpha_path, alpha_name, alpha)
+
+    beta_name, beta = load_graph(beta_path)
+    beta.add_node(HotNode(b1, "file", "b1.py", Provenance("b1.py", None)))
+    beta.add_node(HotNode(b2, "file", "b2.py", Provenance("b2.py", None)))
+    beta.add_edge(Edge(edge_id(b1, b2, "references"), "references", b1, b2))
+    beta.put_payload(b1, b"beta one")
+    save_graph(beta_path, beta_name, beta)
+
+    expected_nodes = {a1, a2, b1, b2}
+    expected_edges = {edge_id(a1, a2, "calls"), edge_id(b1, b2, "references")}
+    expected_payloads = {a1: b"alpha one", b1: b"beta one"}
+
+    pool = ThreadPoolExecutor(max_workers=4)
+    try:
+        for iteration in range(6):
+            a_new = node_id("file", f"a_iter_{iteration}.py", f"a_iter_{iteration}.py")
+            b_new = node_id("file", f"b_iter_{iteration}.py", f"b_iter_{iteration}.py")
+            expected_nodes.update({a_new, b_new})
+            expected_payloads[a_new] = f"alpha iter {iteration}".encode("utf-8")
+            expected_payloads[b_new] = f"beta iter {iteration}".encode("utf-8")
+
+            an, ag = load_graph(alpha_path)
+            ag.add_node(HotNode(a_new, "file", f"a_iter_{iteration}.py", Provenance(f"a_iter_{iteration}.py", None)))
+            ag.put_payload(a_new, expected_payloads[a_new])
+            save_graph(alpha_path, an, ag)
+
+            bn, bg = load_graph(beta_path)
+            bg.add_node(HotNode(b_new, "file", f"b_iter_{iteration}.py", Provenance(f"b_iter_{iteration}.py", None)))
+            bg.put_payload(b_new, expected_payloads[b_new])
+            save_graph(beta_path, bn, bg)
+
+            barrier = threading.Barrier(4, timeout=5)
+
+            def run_merge(into: str, source: str, gate: threading.Barrier = barrier):
+                gate.wait()
+                return merge_graphs(into, source, path=registry)
+
+            directions = [("Alpha", "Beta"), ("Beta", "Alpha"), ("Alpha", "Beta"), ("Beta", "Alpha")]
+            futures = [pool.submit(run_merge, into, src) for into, src in directions]
+            for future in futures:
+                assert future.result(timeout=10) == []
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+    for graph_path in (alpha_path, beta_path):
+        _, loaded = load_graph(graph_path)
+        assert set(loaded.nodes) == expected_nodes
+        assert set(loaded.edges) == expected_edges
+        for nid, payload in expected_payloads.items():
+            assert read_payload(graph_path, nid) == payload
+
+    clash_path = create_registered_graph("Clash", tmp_path / "clash", registry)
+    clash_name, clash_graph = load_graph(clash_path)
+    clash_graph.add_node(HotNode(a1, "file", "a1-renamed.py", Provenance("docs/a1.md", None)))
+    save_graph(clash_path, clash_name, clash_graph)
+    conflicts = merge_graphs("Alpha", "Clash", path=registry)
+    assert [(c.node_id, c.field, c.destination, c.source) for c in conflicts] == [
+        (a1, "label", "a1.py", "a1-renamed.py")
+    ]
+

@@ -15,6 +15,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import IO
 
+from episodic.model.document import empty_graph_text, load_graph, save_graph
+from episodic.model.identity import edge_id
+from episodic.model.types import EDGE_TYPES, Edge, MergeConflict
+
 
 _LOCKS_GUARD = threading.Lock()
 _PATH_LOCKS: dict[Path, threading.RLock] = {}
@@ -146,9 +150,18 @@ def create_graph(directory: Path, name: str) -> Path:
     with path_lock(graph_path):
         if graph_path.exists():
             raise FileExistsError(f"graph already exists: {graph_path}")
-        from episodic.model.document import empty_graph_text
-
         write_text_atomic(graph_path, empty_graph_text(name))
+        return graph_path
+
+
+def create_registered_graph(name: str, directory: Path, path: Path | None = None) -> Path:
+    """Create a graph in directory and register it atomically under the registry lock."""
+    clean = name.strip()
+    registry = path or registry_path()
+    with path_lock(registry):
+        ensure_graph_name_available(clean, registry)
+        graph_path = create_graph(directory, clean)
+        register_graph(graph_path, registry)
         return graph_path
 
 
@@ -367,8 +380,6 @@ def delete_node(
     path: Path | None = None,
 ) -> dict[str, object]:
     """Delete a graph node, its edges and payload, and eligible owned artifacts."""
-    from episodic.model.document import load_graph, save_graph
-
     graph_path = resolve_registered_graph(name, path)
     with path_lock(graph_path):
         graph_name, graph = load_graph(graph_path)
@@ -429,6 +440,42 @@ def delete_node(
             "removed_edges": removed_edges,
             "removed_context_files": removed_context_files,
         }
+
+
+def link_nodes(
+    name: str,
+    source: str,
+    target: str,
+    edge_type: str,
+    path: Path | None = None,
+) -> Edge:
+    """Add one typed edge between two existing nodes in a registered graph."""
+    if edge_type not in EDGE_TYPES:
+        raise ValueError(f"unknown edge type: {edge_type}")
+    graph_path = resolve_registered_graph(name, path)
+    with path_lock(graph_path):
+        graph_name, graph = load_graph(graph_path)
+        edge = graph.add_edge(Edge(edge_id(source, target, edge_type), edge_type, source, target))
+        save_graph(graph_path, graph_name, graph)
+    return edge
+
+
+def merge_graphs(
+    into: str,
+    source_name: str,
+    path: Path | None = None,
+) -> list[MergeConflict]:
+    """Copy nodes, edges, and missing payloads from source_name into into."""
+    registry = path or registry_path()
+    with path_lock(registry):
+        into_path = resolve_registered_graph(into, registry)
+        source_path = resolve_registered_graph(source_name, registry)
+    with path_lock(into_path, source_path):
+        into_name, destination = load_graph(into_path)
+        _source_name, source_graph = load_graph(source_path)
+        added = destination.merge(source_graph)
+        save_graph(into_path, into_name, destination)
+    return added
 
 
 def list_registered_graphs(
