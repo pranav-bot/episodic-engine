@@ -137,3 +137,16 @@ def test_nodes_are_ordered_by_depth_then_id():
     child_ids = [item.id for item in package.nodes if item.id != root.id]
     assert child_ids == [first.id, second.id]
     assert package.nodes[0].id == root.id
+
+
+def test_contains_cycle_fails_with_no_package():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    child = graph.add_node(node("child"))
+    link(graph, root, child, "contains")
+    link(graph, child, root, "contains")
+    graph.put_payload(root.id, b"keep")
+
+    with pytest.raises(ContextSearchError):
+        context_search(graph, root.id, "goal")
+    assert graph.get_payload(root.id) == b"keep"
