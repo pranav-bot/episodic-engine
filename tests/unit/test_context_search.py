@@ -105,3 +105,34 @@ def test_depth_cap_omits_the_sixth_step():
 
     assert last.id not in {item.id for item in package.nodes}
     assert max(edge.destination_depth for edge in package.interior_edges) == 5
+    assert package.model_call_count == 0
+
+
+def test_question_does_not_change_the_algorithmic_nodes():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    child = graph.add_node(node("child"))
+    link(graph, root, child, "contains")
+
+    first = context_search(graph, root.id, "alpha")
+    second = context_search(graph, root.id, "beta")
+
+    assert [item.id for item in first.nodes] == [item.id for item in second.nodes]
+    assert first.question == "alpha"
+    assert second.question == "beta"
+    assert first.model_call_count == 0
+
+
+def test_nodes_are_ordered_by_depth_then_id():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    later = graph.add_node(node("zzz"))
+    earlier = graph.add_node(node("aaa"))
+    link(graph, root, later, "contains")
+    link(graph, root, earlier, "contains")
+
+    package = context_search(graph, root.id, "goal")
+
+    child_ids = [item.id for item in package.nodes if item.id != root.id]
+    assert child_ids == sorted(child_ids)
+    assert package.nodes[0].id == root.id
