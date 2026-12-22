@@ -228,8 +228,6 @@ class _PathEscapeError(ValueError):
 
 def _http_workspace_path(path: str) -> Path:
     source = Path(path)
-    if not _HTTP_TRANSPORT.get():
-        return source
     workspace = _HTTP_WORKSPACE.get()
     if workspace is None:
         return source
@@ -320,11 +318,7 @@ def ingest_node_tool(
     source: Annotated[str, Field(description="File path to the Markdown file to ingest.")],
     edge_type: Annotated[
         EdgeType,
-        Field(
-            description=(
-                "Edge type from the parent directory to the document (default: contains)."
-            )
-        ),
+        Field(description="Heading chunks use this type unless the heading includes {type}."),
     ] = "contains",
 ) -> IngestNodeResult:
     """Ingest a local Markdown file as a document with heading chunks under its parent directory."""
@@ -389,7 +383,11 @@ def list_nodes_tool(
         raise ValueError(f"limit must be between 1 and {_MAX_LIST_NODES_LIMIT}")
     if isinstance(offset, bool) or offset < 0:
         raise ValueError("offset must be a non-negative integer")
-    _graph_name, graph = load_graph(graph_store.resolve_registered_graph(name), load_payloads=False)
+    _graph_name, graph = load_graph(
+        graph_store.resolve_registered_graph(name),
+        load_payloads=False,
+        load_edges=False,
+    )
     needle = query.casefold() if query else None
     matches: list[NodeRecord] = []
     total = 0
@@ -559,7 +557,7 @@ def _error_code(exc: Exception) -> str:
         return "ALREADY_EXISTS"
     if "graphs directory" in message or "unsafe graph directory" in message:
         return "PATH_ESCAPE"
-    if "cannot parse" in message:
+    if isinstance(exc, json.JSONDecodeError) or message.startswith("invalid graph.json"):
         return "PARSE_ERROR"
     return "VALIDATION_ERROR"
 
@@ -681,6 +679,13 @@ class _EpisodicMCPServer(MCPServer):
         app = super().sse_app(**kwargs)
         app.add_middleware(_HttpTransportMiddleware, workspace=self.workspace)
         return app
+
+    async def call_tool(self, name: str, arguments: dict[str, Any], context: Any = None):
+        token = _HTTP_WORKSPACE.set(self.workspace)
+        try:
+            return await super().call_tool(name, arguments, context=context)
+        finally:
+            _HTTP_WORKSPACE.reset(token)
 
 
 def build_server(
@@ -805,7 +810,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         server_kwargs["tool_profile"] = args.tool_profile
     server = build_server(**server_kwargs)
     if args.transport == "stdio":
-        server.run(transport="stdio")
+        workspace_token = _HTTP_WORKSPACE.set(getattr(server, "workspace", None))
+        try:
+            server.run(transport="stdio")
+        finally:
+            _HTTP_WORKSPACE.reset(workspace_token)
         return
 
     reset_token = _HTTP_TRANSPORT.set(True)
