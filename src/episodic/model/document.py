@@ -16,7 +16,7 @@ def empty_graph_text(name: str) -> str:
     return json.dumps(_document(name, MemoryGraph()), indent=2) + "\n"
 
 
-def load_graph(path: Path, load_payloads: bool = True) -> tuple[str, Any]:
+def load_graph(path: Path, load_payloads: bool = True, *, load_edges: bool = True) -> tuple[str, Any]:
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict) or not isinstance(data.get("nodes"), list):
         raise ValueError(f"invalid graph.json: {path}")
@@ -36,28 +36,29 @@ def load_graph(path: Path, load_payloads: bool = True) -> tuple[str, Any]:
             for node_id, payload in (data.get("payloads") or {}).items():
                 graph.put_payload(str(node_id), _decode_payload(payload))
             _load_payload_store(path, graph)
-        for raw in data.get("edges") or []:
-            kind = str(raw["type"])
-            if kind not in EDGE_TYPES:
-                raise ValueError(f"unknown edge type: {kind}")
-            source = str(raw["source"])
-            target = str(raw["target"])
-            graph.add_edge(
-                Edge(str(raw.get("id") or edge_id(source, target, kind)), kind, source, target)
-            )
-        for raw in data.get("conflicts") or []:
-            graph.conflicts.append(
-                MergeConflict(
-                    str(raw["node_id"]),
-                    str(raw["field"]),
-                    str(raw["destination"]),
-                    str(raw["source"]),
+        if load_edges:
+            for raw in data.get("edges") or []:
+                kind = str(raw["type"])
+                if kind not in EDGE_TYPES:
+                    raise ValueError(f"unknown edge type: {kind}")
+                source = str(raw["source"])
+                target = str(raw["target"])
+                graph.add_edge(
+                    Edge(str(raw.get("id") or edge_id(source, target, kind)), kind, source, target)
                 )
-            )
-        for node_id, refs in (data.get("extra_provenance") or {}).items():
-            graph.extra_provenance[str(node_id)] = [
-                Provenance(str(ref.get("source_path") or ""), ref.get("locator")) for ref in refs
-            ]
+            for raw in data.get("conflicts") or []:
+                graph.conflicts.append(
+                    MergeConflict(
+                        str(raw["node_id"]),
+                        str(raw["field"]),
+                        str(raw["destination"]),
+                        str(raw["source"]),
+                    )
+                )
+            for node_id, refs in (data.get("extra_provenance") or {}).items():
+                graph.extra_provenance[str(node_id)] = [
+                    Provenance(str(ref.get("source_path") or ""), ref.get("locator")) for ref in refs
+                ]
     except (KeyError, TypeError) as exc:
         raise ValueError(f"invalid graph.json: {path}") from exc
     name = data.get("name")

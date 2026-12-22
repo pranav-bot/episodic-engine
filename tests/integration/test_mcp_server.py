@@ -1801,7 +1801,7 @@ def test_get_payload_handles_missing_and_binary_payloads(monkeypatch, tmp_path):
     binary_payload = _call_tool(server, "get_payload", {"name": "Payloads", "node": file_node["id"]})
 
     assert load_options == [
-        {"load_payloads": False},
+        {"load_payloads": False, "load_edges": False},
         {"load_payloads": False},
         {"load_payloads": False},
     ]
@@ -3098,3 +3098,100 @@ def test_mcp_instructions_guide_domain_neutral_workflow_and_hot_cold_rules():
     assert all_lower.index("hot-only") < all_instructions.index("get_payload")
     assert all_instructions.index("list_nodes") < all_instructions.index("get_payload")
     assert all_instructions.index("neighbors") < all_instructions.index("get_payload")
+
+
+def test_ingest_node_edge_type_describes_chunks_and_keeps_parent_contains(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "note.md").write_text("# Title\n\n## Part\n\ntext\n", encoding="utf-8")
+    server = build_server()
+    description = _discover_mcp_tools(server)["ingest_node"].input_schema["properties"]["edge_type"]["description"]
+    assert "heading" in description.lower()
+    assert "parent directory to the document" not in description.lower()
+
+    summary = _call_tool(server, "create_context_graph", {"name": "Notes", "folder": str(repo)})
+    ingested = _call_tool(
+        server,
+        "ingest_node",
+        {"name": "Notes", "source": str(repo / "note.md"), "edge_type": "describes"},
+    )
+    children = _call_tool(
+        server,
+        "neighbors",
+        {"name": "Notes", "node": summary["root_id"], "edge_type": "contains"},
+    )
+    assert ingested["id"] in {item["id"] for item in children["neighbors"]}
+    described = _call_tool(
+        server,
+        "neighbors",
+        {"name": "Notes", "node": ingested["id"], "edge_type": "describes"},
+    )
+    assert any(item["label"] == "Part" for item in described["neighbors"])
+
+
+def test_workspace_confines_stdio_tool_calls(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    workspace = tmp_path / "workspace"
+    inside = workspace / "repo"
+    inside.mkdir(parents=True)
+    (inside / "note.md").write_text("# Inside\n\n## Bit\n\nok\n", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.md").write_text("# Secret\n", encoding="utf-8")
+    (outside / "code.py").write_text("x = 1\n", encoding="utf-8")
+    escaped = inside / "escape.md"
+    escaped.symlink_to(outside / "secret.md")
+
+    server = build_server(workspace=workspace)
+    with pytest.raises(ToolError, match=r"PATH_ESCAPE:"):
+        asyncio.run(server.call_tool("create_context_graph", {"name": "Out", "folder": str(outside)}))
+    with pytest.raises(ToolError, match=r"PATH_ESCAPE:"):
+        asyncio.run(server.call_tool("ingest_node", {"name": "In", "source": str(outside / "secret.md")}))
+    with pytest.raises(ToolError, match=r"PATH_ESCAPE:"):
+        asyncio.run(
+            server.call_tool(
+                "ingest_file",
+                {"name": "In", "source": str(outside / "code.py"), "markdown": "# Context\n"},
+            )
+        )
+    summary = _call_tool(server, "create_context_graph", {"name": "In", "folder": str(inside)})
+    assert summary["name"] == "In"
+    with pytest.raises(ToolError, match=r"PATH_ESCAPE:"):
+        asyncio.run(server.call_tool("ingest_node", {"name": "In", "source": str(escaped)}))
+
+    free = tmp_path / "free"
+    free.mkdir()
+    (free / "free.md").write_text("# Free\n", encoding="utf-8")
+    opened = _call_tool(build_server(), "create_context_graph", {"name": "Free", "folder": str(free)})
+    assert opened["name"] == "Free"
+
+
+def test_stdio_main_sets_workspace_while_running(monkeypatch, tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    import episodic.mcp_server as mcp_server
+
+    seen = {}
+
+    def run(self, **kwargs):
+        seen["transport"] = kwargs.get("transport")
+        seen["workspace"] = mcp_server._HTTP_WORKSPACE.get()
+
+    monkeypatch.setattr(mcp_server._EpisodicMCPServer, "run", run)
+    main(["--workspace", str(workspace)])
+    assert seen["transport"] == "stdio"
+    assert seen["workspace"] == workspace.resolve()
+
+
+def test_corrupt_graph_json_is_a_parse_error(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    server = build_server()
+    _call_tool(server, "create_graph", {"name": "Broken"})
+    broken = graph_store.resolve_registered_graph("Broken")
+    broken.write_text("{", encoding="utf-8")
+    with pytest.raises(ToolError, match=r"PARSE_ERROR:"):
+        asyncio.run(server.call_tool("list_nodes", {"name": "Broken"}))
+    broken.write_text("[]", encoding="utf-8")
+    with pytest.raises(ToolError, match=r"PARSE_ERROR:"):
+        asyncio.run(server.call_tool("list_nodes", {"name": "Broken"}))
