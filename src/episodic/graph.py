@@ -179,11 +179,11 @@ def _read_graph_name(graph_path: Path) -> str:
                 return candidate.strip()
         except (OSError, UnicodeDecodeError, json.JSONDecodeError, AttributeError):
             pass
-    return graph_name
+    return graph_name.strip()
 
 
 def _read_registry_entries(registry: Path) -> dict[str, str]:
-    if not registry.is_file():
+    if not registry.exists():
         return {}
     data = json.loads(registry.read_text(encoding="utf-8"))
     if isinstance(data, dict):
@@ -246,30 +246,38 @@ def register_graph(graph_path: Path, path: Path | None = None) -> None:
         entries = _read_registry_entries(registry)
         resolved_path = graph_path.resolve()
         resolved = str(resolved_path)
-        resolved_entries = {str(Path(item).resolve()) for item in entries.values()}
-        if resolved not in resolved_entries:
-            candidate_name = _read_graph_name(resolved_path)
-            if not candidate_name:
-                raise ValueError("graph name cannot be empty")
-            if candidate_name in entries:
-                raise ValueError(f"graph is already registered: {candidate_name}")
-            entries[candidate_name] = resolved
+        candidate_name = _read_graph_name(resolved_path)
+        if not candidate_name:
+            raise ValueError("graph name cannot be empty")
+        existing = entries.get(candidate_name)
+        if existing is not None and str(Path(existing).resolve()) != resolved:
+            raise ValueError(f"graph is already registered: {candidate_name}")
+        entries = {
+            key: item
+            for key, item in entries.items()
+            if str(Path(item).resolve()) != resolved
+        }
+        entries[candidate_name] = resolved
         _write_registry_entries(registry, entries)
+
+
+def _lookup_registered_path(entries: dict[str, str], name: str) -> tuple[str, Path]:
+    clean = name.strip()
+    target = entries.get(clean) if clean else None
+    if target is None:
+        raise GraphNotFoundError(f"graph is not registered: {name}")
+    return clean, Path(target)
 
 
 def resolve_registered_graph(name: str, path: Path | None = None) -> Path:
     """Resolve a unique graph path by its registered graph name."""
-    clean = name.strip()
     registry = path or registry_path()
     with path_lock(registry):
         if not registry.is_file():
             raise GraphNotFoundError(f"graph is not registered: {name}")
 
-        entries = _read_registry_entries(registry)
-        target = entries.get(clean) if clean else None
-        if target is None:
-            raise GraphNotFoundError(f"graph is not registered: {name}")
-        return Path(target)
+        _clean, graph_path = _lookup_registered_path(_read_registry_entries(registry), name)
+        return graph_path
 
 
 def delete_graph(name: str, path: Path | None = None) -> None:
@@ -280,12 +288,7 @@ def delete_graph(name: str, path: Path | None = None) -> None:
             raise GraphNotFoundError(f"graph is not registered: {name}")
 
         entries = _read_registry_entries(registry)
-        clean = name.strip()
-        target = entries.get(clean) if clean else None
-        if target is None:
-            raise GraphNotFoundError(f"graph is not registered: {name}")
-
-        graph_path = Path(target)
+        clean, graph_path = _lookup_registered_path(entries, name)
         resolved = str(graph_path.resolve())
 
         graph_directory = graph_path.resolve().parent
@@ -473,9 +476,9 @@ def merge_graphs(
     with path_lock(into_path, source_path):
         into_name, destination = load_graph(into_path)
         _source_name, source_graph = load_graph(source_path)
-        added = destination.merge(source_graph)
+        conflicts = destination.merge(source_graph)
         save_graph(into_path, into_name, destination)
-    return added
+    return conflicts
 
 
 def list_registered_graphs(

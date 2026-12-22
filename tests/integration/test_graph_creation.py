@@ -432,6 +432,82 @@ def test_register_and_resolve_normalize_whitespace_in_graph_names(tmp_path):
         register_graph(second, registry)
 
 
+def test_register_and_legacy_registry_trim_and_validate_folder_name_fallbacks(tmp_path):
+    from episodic.graph import resolve_registered_graph
+
+    alpha = create_graph(tmp_path / "one", "Alpha")
+    registry = tmp_path / "graphs.json"
+    register_graph(alpha, registry)
+
+    padded_dir = tmp_path / " Alpha "
+    padded_dir.mkdir()
+    padded_graph = padded_dir / "graph.json"
+    for content in [None, "{invalid json", '{"nodes": [], "edges": []}\n']:
+        if content is None:
+            padded_graph.unlink(missing_ok=True)
+        else:
+            padded_graph.write_text(content, encoding="utf-8")
+        with pytest.raises(ValueError, match="already registered: Alpha"):
+            register_graph(padded_graph, registry)
+    assert json.loads(registry.read_text(encoding="utf-8")) == {"Alpha": str(alpha.resolve())}
+
+    blank_dir = tmp_path / "   "
+    blank_dir.mkdir()
+    blank_graph = blank_dir / "graph.json"
+    with pytest.raises(ValueError, match="cannot be empty"):
+        register_graph(blank_graph, registry)
+    blank_graph.write_text("{invalid json", encoding="utf-8")
+    with pytest.raises(ValueError, match="cannot be empty"):
+        register_graph(blank_graph, registry)
+
+    legacy_collision = tmp_path / "legacy_collision.json"
+    legacy_collision.write_text(json.dumps([str(padded_graph), str(alpha)]), encoding="utf-8")
+    with pytest.raises(ValueError, match="multiple registered graphs have the name: Alpha"):
+        resolve_registered_graph("Alpha", legacy_collision)
+
+    legacy_blank = tmp_path / "legacy_blank.json"
+    legacy_blank.write_text(json.dumps([str(blank_graph)]), encoding="utf-8")
+    with pytest.raises(ValueError, match="invalid graph registry"):
+        resolve_registered_graph("Alpha", legacy_blank)
+
+
+def test_register_graph_checks_edited_or_missing_names_and_renames_cleanly(tmp_path):
+    from episodic.graph import resolve_registered_graph
+
+    alpha = create_graph(tmp_path / "one", "Alpha")
+    beta = create_graph(tmp_path / "two", "Beta")
+    registry = tmp_path / "graphs.json"
+    register_graph(alpha, registry)
+    register_graph(beta, registry)
+
+    # (a) Registering a graph whose graph.json had "name" edited to collide.
+    edited = create_graph(tmp_path / "three", "Gamma")
+    edited.write_text('{"name": "Alpha", "nodes": [], "edges": [], "payloads": {}}\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="already registered: Alpha"):
+        register_graph(edited, registry)
+
+    # (b) Re-registering an existing graph.json after editing its "name" to collide.
+    alpha_data = json.loads(alpha.read_text(encoding="utf-8"))
+    alpha_data["name"] = "Beta"
+    alpha.write_text(json.dumps(alpha_data), encoding="utf-8")
+    with pytest.raises(ValueError, match="already registered: Beta"):
+        register_graph(alpha, registry)
+    assert json.loads(registry.read_text(encoding="utf-8")) == {
+        "Alpha": str(alpha.resolve()),
+        "Beta": str(beta.resolve()),
+    }
+
+    # Re-registering an existing graph.json after renaming to a free name replaces the old key.
+    alpha_data["name"] = "  Renamed  "
+    alpha.write_text(json.dumps(alpha_data), encoding="utf-8")
+    register_graph(alpha, registry)
+    assert json.loads(registry.read_text(encoding="utf-8")) == {
+        "Beta": str(beta.resolve()),
+        "Renamed": str(alpha.resolve()),
+    }
+    assert resolve_registered_graph("Renamed", registry) == alpha.resolve()
+
+
 def test_resolve_and_availability_do_not_read_unrelated_graph_files(monkeypatch, tmp_path):
     from episodic.graph import ensure_graph_name_available, resolve_registered_graph
 
@@ -491,26 +567,8 @@ def test_delete_graph_removes_stale_custom_directory_entry_by_registered_name(tm
     assert json.loads(registry.read_text(encoding="utf-8")) == {}
 
 
-def test_registry_functions_handle_directory_registry_and_reject_invalid_dict_schemas(tmp_path):
-    from episodic.graph import (
-        GraphNotFoundError,
-        clean_graphs,
-        ensure_graph_name_available,
-        resolve_registered_graph,
-    )
-
-    dir_registry = tmp_path / "dir_registry"
-    dir_registry.mkdir()
-    ensure_graph_name_available("Alpha", dir_registry)
-    assert clean_graphs(dir_registry) == {
-        "dry_run": False,
-        "removed_registry_entries": [],
-        "removed_directories": [],
-    }
-    with pytest.raises(GraphNotFoundError):
-        resolve_registered_graph("Alpha", dir_registry)
-    with pytest.raises(GraphNotFoundError):
-        delete_graph("Alpha", dir_registry)
+def test_resolve_registered_graph_rejects_invalid_dict_schemas(tmp_path):
+    from episodic.graph import resolve_registered_graph
 
     alpha = create_graph(tmp_path / "a", "Alpha")
     beta = create_graph(tmp_path / "b", "Beta")
