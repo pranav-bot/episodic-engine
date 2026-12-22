@@ -126,13 +126,14 @@ def test_question_does_not_change_the_algorithmic_nodes():
 def test_nodes_are_ordered_by_depth_then_id():
     graph = MemoryGraph()
     root = graph.add_node(node("root"))
-    later = graph.add_node(node("zzz"))
-    earlier = graph.add_node(node("aaa"))
-    link(graph, root, later, "contains")
-    link(graph, root, earlier, "contains")
+    # b's id sorts after a's. Link the later id first so an unsorted walk fails.
+    second = graph.add_node(node("b"))
+    first = graph.add_node(node("a"))
+    link(graph, root, second, "contains")
+    link(graph, root, first, "contains")
 
     package = context_search(graph, root.id, "goal")
 
     child_ids = [item.id for item in package.nodes if item.id != root.id]
-    assert child_ids == sorted(child_ids)
+    assert child_ids == [first.id, second.id]
     assert package.nodes[0].id == root.id
