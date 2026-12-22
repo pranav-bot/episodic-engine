@@ -988,7 +988,7 @@ def test_mcp_delete_node_and_clean_graphs_remove_owned_artifacts(monkeypatch, tm
     cleaned = _call_tool(server, "clean_graphs", {})
     assert cleaned == {**preview, "dry_run": False}
     assert not orphan.exists()
-    assert [str(stale.resolve())] not in json.loads(registry.read_text(encoding="utf-8"))
+    assert json.loads(registry.read_text(encoding="utf-8")) == {"Managed": str(graph_path.resolve())}
     assert graph_path.is_file()
     extra_source = tmp_path / "repository" / "extra.ts"
     extra_source.write_text("export const extra = true;\n", encoding="utf-8")
@@ -1024,7 +1024,7 @@ def test_clean_graphs_tool_omitted_dry_run_removes_stale_entry_and_orphan(monkey
     )
     assert not orphan.exists()
     assert not stale.parent.exists()
-    assert str(stale.resolve()) not in json.loads(registry.read_text(encoding="utf-8"))
+    assert json.loads(registry.read_text(encoding="utf-8")) == {}
 
 
 def test_delete_node_tool_omitted_cascade_removes_document_and_chunks(monkeypatch, tmp_path):

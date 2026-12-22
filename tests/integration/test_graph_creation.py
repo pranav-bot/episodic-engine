@@ -172,9 +172,10 @@ def test_clean_graphs_dry_run_reports_exact_registry_and_managed_directory_candi
     cleaned = clean_graphs(registry)
 
     assert cleaned == {**result, "dry_run": False}
-    assert json.loads(registry.read_text(encoding="utf-8")) == sorted(
-        [str(external.resolve()), str(valid.resolve())]
-    )
+    assert json.loads(registry.read_text(encoding="utf-8")) == {
+        "external": str(external.resolve()),
+        "valid": str(valid.resolve()),
+    }
     assert not orphan.exists()
     assert valid.is_file() and external.is_file()
 
@@ -357,7 +358,7 @@ def test_register_graph_leaves_no_temporary_file(tmp_path):
     register_graph(graph, registry)
 
     assert list(tmp_path.glob(".graphs.json.*.tmp")) == []
-    assert json.loads(registry.read_text(encoding="utf-8")) == [str(graph.resolve())]
+    assert json.loads(registry.read_text(encoding="utf-8")) == {"Knowledge": str(graph.resolve())}
 
 
 def test_concurrent_write_text_atomic_and_register_graph(tmp_path):
@@ -377,7 +378,9 @@ def test_concurrent_write_text_atomic_and_register_graph(tmp_path):
     with ThreadPoolExecutor(max_workers=8) as pool:
         list(pool.map(lambda g: register_graph(g, registry), graphs))
 
-    assert len(json.loads(registry.read_text(encoding="utf-8"))) == 12
+    assert json.loads(registry.read_text(encoding="utf-8")) == {
+        f"Graph {i}": str(graph.resolve()) for i, graph in enumerate(graphs)
+    }
     assert list(tmp_path.glob(".graphs.json.*.tmp")) == []
 
 
@@ -390,10 +393,10 @@ def test_register_graph_rejects_duplicate_graph_name_without_corrupting_registry
     with pytest.raises(ValueError, match="already registered"):
         register_graph(second, registry)
 
-    assert json.loads(registry.read_text(encoding="utf-8")) == [str(first.resolve())]
+    assert json.loads(registry.read_text(encoding="utf-8")) == {"Duplicate": str(first.resolve())}
     # Re-registering the exact same graph path remains idempotent.
     register_graph(first, registry)
-    assert json.loads(registry.read_text(encoding="utf-8")) == [str(first.resolve())]
+    assert json.loads(registry.read_text(encoding="utf-8")) == {"Duplicate": str(first.resolve())}
 
 
 @pytest.mark.parametrize("bad_name", [".", "..", "../../outside", "/tmp/outside", "a/../../outside"])
@@ -427,4 +430,175 @@ def test_register_and_resolve_normalize_whitespace_in_graph_names(tmp_path):
     assert list_registered_graphs(registry)[0][0] == "Trimmed"
     with pytest.raises(ValueError, match="already registered"):
         register_graph(second, registry)
+
+
+def test_resolve_and_availability_do_not_read_unrelated_graph_files(monkeypatch, tmp_path):
+    from episodic.graph import ensure_graph_name_available, resolve_registered_graph
+
+    alpha = create_graph(tmp_path / "dir_a", "Alpha")
+    beta = create_graph(tmp_path / "dir_b", "Beta")
+    gamma = create_graph(tmp_path / "dir_c", "Gamma")
+    registry = tmp_path / "graphs.json"
+    register_graph(alpha, registry)
+    register_graph(beta, registry)
+
+    reads: list[Path] = []
+    original_read_text = Path.read_text
+
+    def spy_read_text(self: Path, *args, **kwargs):
+        reads.append(self.resolve())
+        if self.resolve() == beta.resolve():
+            raise AssertionError("unrelated graph.json should not be read")
+        return original_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", spy_read_text)
+
+    assert resolve_registered_graph("Alpha", registry) == alpha.resolve()
+    ensure_graph_name_available("Gamma", registry)
+    with pytest.raises(ValueError, match="already registered"):
+        ensure_graph_name_available("Alpha", registry)
+    register_graph(gamma, registry)
+
+    assert alpha.resolve() not in reads
+    assert beta.resolve() not in reads
+    assert gamma.resolve() in reads
+
+
+def test_delete_graph_removes_stale_custom_directory_entry_by_registered_name(tmp_path):
+    registry = tmp_path / "home" / ".episodic" / "graphs.json"
+
+    keep_dir = tmp_path / "custom_dir_with_notes"
+    stale_with_notes = create_graph(keep_dir, "My Project")
+    notes = keep_dir / "notes.txt"
+    notes.write_text("keep\n", encoding="utf-8")
+    register_graph(stale_with_notes, registry)
+    stale_with_notes.unlink()
+
+    delete_graph("My Project", registry)
+
+    assert notes.is_file()
+    assert list_registered_graphs(registry) == []
+    assert json.loads(registry.read_text(encoding="utf-8")) == {}
+
+    empty_dir = tmp_path / "custom_empty_dir"
+    stale_empty = create_graph(empty_dir, "Another Project")
+    register_graph(stale_empty, registry)
+    stale_empty.unlink()
+
+    delete_graph("Another Project", registry)
+
+    assert not empty_dir.exists()
+    assert json.loads(registry.read_text(encoding="utf-8")) == {}
+
+
+def test_registry_functions_handle_directory_registry_and_reject_invalid_dict_schemas(tmp_path):
+    from episodic.graph import (
+        GraphNotFoundError,
+        clean_graphs,
+        ensure_graph_name_available,
+        resolve_registered_graph,
+    )
+
+    dir_registry = tmp_path / "dir_registry"
+    dir_registry.mkdir()
+    ensure_graph_name_available("Alpha", dir_registry)
+    assert clean_graphs(dir_registry) == {
+        "dry_run": False,
+        "removed_registry_entries": [],
+        "removed_directories": [],
+    }
+    with pytest.raises(GraphNotFoundError):
+        resolve_registered_graph("Alpha", dir_registry)
+    with pytest.raises(GraphNotFoundError):
+        delete_graph("Alpha", dir_registry)
+
+    alpha = create_graph(tmp_path / "a", "Alpha")
+    beta = create_graph(tmp_path / "b", "Beta")
+    registry = tmp_path / "graphs.json"
+
+    for payload in [
+        {"": str(alpha)},
+        {"   ": str(alpha)},
+        {"Alpha": ""},
+        {"Alpha": "   "},
+        {"Alpha": 123},
+        {" Alpha ": str(alpha), "Alpha": str(beta)},
+    ]:
+        registry.write_text(json.dumps(payload), encoding="utf-8")
+        with pytest.raises(ValueError, match="invalid graph registry"):
+            resolve_registered_graph("Alpha", registry)
+
+    registry.write_text(
+        json.dumps({" Alpha ": str(alpha), "Alpha": str(alpha)}),
+        encoding="utf-8",
+    )
+    assert resolve_registered_graph("Alpha", registry) == alpha.resolve()
+
+
+def test_legacy_list_registry_resolves_lists_cleans_and_migrates_on_write(tmp_path):
+    from episodic.graph import (
+        clean_graphs,
+        ensure_graph_name_available,
+        resolve_registered_graph,
+    )
+
+    alpha = create_graph(tmp_path / "dir_a", "Alpha")
+    beta = create_graph(tmp_path / "dir_b", "Beta")
+    gamma = create_graph(tmp_path / "dir_c", "Gamma")
+    stale = tmp_path / "stale_dir" / "graph.json"
+
+    clean_registry = tmp_path / "clean_graphs.json"
+    legacy_payload = json.dumps([str(alpha), str(beta), str(stale)])
+    clean_registry.write_text(legacy_payload, encoding="utf-8")
+
+    assert resolve_registered_graph("Alpha", clean_registry) == alpha.resolve()
+    with pytest.raises(ValueError, match="already registered"):
+        ensure_graph_name_available("Alpha", clean_registry)
+    assert [row[0] for row in list_registered_graphs(clean_registry)] == [
+        "Alpha",
+        "Beta",
+        "stale_dir",
+    ]
+    preview = clean_graphs(clean_registry, dry_run=True)
+    assert preview["removed_registry_entries"] == [str(stale)]
+    assert clean_registry.read_text(encoding="utf-8") == legacy_payload
+
+    cleaned = clean_graphs(clean_registry)
+    assert cleaned["removed_registry_entries"] == [str(stale)]
+    assert json.loads(clean_registry.read_text(encoding="utf-8")) == {
+        "Alpha": str(alpha.resolve()),
+        "Beta": str(beta.resolve()),
+    }
+
+    reg_registry = tmp_path / "register_graphs.json"
+    reg_registry.write_text(json.dumps([str(alpha), str(alpha)]), encoding="utf-8")
+    register_graph(alpha, reg_registry)
+    assert json.loads(reg_registry.read_text(encoding="utf-8")) == {"Alpha": str(alpha.resolve())}
+    register_graph(gamma, reg_registry)
+    assert json.loads(reg_registry.read_text(encoding="utf-8")) == {
+        "Alpha": str(alpha.resolve()),
+        "Gamma": str(gamma.resolve()),
+    }
+
+    del_registry = tmp_path / "delete_graphs.json"
+    del_registry.write_text(json.dumps([str(alpha), str(beta)]), encoding="utf-8")
+    delete_graph("Alpha", del_registry)
+    assert json.loads(del_registry.read_text(encoding="utf-8")) == {"Beta": str(beta.resolve())}
+
+
+def test_legacy_list_registry_rejects_duplicate_names_and_bad_items(tmp_path):
+    from episodic.graph import resolve_registered_graph
+
+    first = create_graph(tmp_path / "one", "Dup")
+    second = create_graph(tmp_path / "two", "Dup")
+    registry = tmp_path / "graphs.json"
+
+    registry.write_text(json.dumps([str(first), str(second)]), encoding="utf-8")
+    with pytest.raises(ValueError, match="multiple registered graphs have the name: Dup"):
+        resolve_registered_graph("Dup", registry)
+
+    for bad_list in [[123], [""], ["  "]]:
+        registry.write_text(json.dumps(bad_list), encoding="utf-8")
+        with pytest.raises(ValueError, match="invalid graph registry"):
+            resolve_registered_graph("Dup", registry)
 
