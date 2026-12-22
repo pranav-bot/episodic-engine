@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -75,6 +76,7 @@ def context_search(
     *,
     strategy: str | None = None,
     adapter: SystemOneAdapter | None = None,
+    clock: Callable[[], float] | None = None,
 ) -> ContextPackage:
     if graph is None:
         raise ContextSearchError("context graph is missing")
@@ -86,6 +88,8 @@ def context_search(
         raise ContextSearchError("strategy is unknown")
     if strategy == SYSTEM_ONE_HOP_CHOICE and adapter is None:
         raise ContextSearchError("system one hop choice needs a model")
+    now = clock or time.perf_counter
+    started = now()
     members = _subtree(graph, root_id)
     if strategy == SYSTEM_ONE_HOP_CHOICE or (strategy is None and adapter is not None):
         nodes, interior, boundary, calls = _system_one_walk(graph, root_id, question, adapter, members)
@@ -94,7 +98,6 @@ def context_search(
         nodes, interior, boundary = _algorithmic_walk(graph, root_id, members)
         calls = 0
         strategy_name = ALGORITHMIC_WALK
-    # shortcut: latency_class is always on_target, upgrade when the clock lands (issue 85)
     return ContextPackage(
         nodes=nodes,
         interior_edges=interior,
@@ -102,8 +105,16 @@ def context_search(
         question=question,
         strategy=strategy_name,
         model_call_count=calls,
-        latency_class="on_target",
+        latency_class=_latency_class(now() - started),
     )
+
+
+def _latency_class(elapsed: float) -> str:
+    if elapsed > 5:
+        raise ContextSearchError("search exceeded 5 seconds")
+    if elapsed >= 1:
+        return "missed_target"
+    return "on_target"
 
 
 def _subtree(graph: MemoryGraph, root_id: str) -> set[str]:

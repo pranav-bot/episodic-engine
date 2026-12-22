@@ -290,3 +290,23 @@ def test_system_one_records_a_boundary_once_when_a_hop_returns():
 
     assert len(exits) == 1
     assert package.model_call_count == 2
+
+
+def clock_at(*samples: float):
+    pending = iter(samples)
+    return lambda: next(pending)
+
+
+def test_between_one_and_five_seconds_is_a_missed_target():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    package = context_search(graph, root.id, "goal", clock=clock_at(0.0, 1.5))
+    assert package.latency_class == "missed_target"
+    assert package.nodes[0].id == root.id
+
+
+def test_over_five_seconds_fails_with_no_package():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    with pytest.raises(ContextSearchError):
+        context_search(graph, root.id, "goal", clock=clock_at(0.0, 5.01))
