@@ -3188,6 +3188,10 @@ def test_corrupt_graph_json_is_a_parse_error(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     server = build_server()
     _call_tool(server, "create_graph", {"name": "Broken"})
-    graph_store.resolve_registered_graph("Broken").write_text("{", encoding="utf-8")
+    broken = graph_store.resolve_registered_graph("Broken")
+    broken.write_text("{", encoding="utf-8")
+    with pytest.raises(ToolError, match=r"PARSE_ERROR:"):
+        asyncio.run(server.call_tool("list_nodes", {"name": "Broken"}))
+    broken.write_text("[]", encoding="utf-8")
     with pytest.raises(ToolError, match=r"PARSE_ERROR:"):
         asyncio.run(server.call_tool("list_nodes", {"name": "Broken"}))
