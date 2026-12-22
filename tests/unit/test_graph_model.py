@@ -269,6 +269,72 @@ def test_merge_keeps_destination_label_and_records_the_clash():
     assert len(into.extra_provenance[kept.id]) == 1
 
 
+def test_merge_records_distinct_label_clashes_from_three_sources(tmp_path):
+    into = memory_graph()
+    b = memory_graph()
+    c = memory_graph()
+    node = into.add_node(hot_node("login", "login"))
+    b.add_node(HotNode(node.id, "symbol", "signin", Provenance("b.md", None)))
+    c.add_node(HotNode(node.id, "file", "auth", Provenance("c.md", None)))
+
+    into.merge(b)
+    into.merge(c)
+
+    label_clashes = [item for item in into.conflicts if item.field == "label"]
+    type_clashes = [item for item in into.conflicts if item.field == "type"]
+    assert into.nodes[node.id].label == "login"
+    assert {item.source for item in label_clashes} == {"signin", "auth"}
+    assert len(type_clashes) == 1
+    assert {ref.source_path for ref in into.extra_provenance[node.id]} == {"b.md", "c.md"}
+
+    path = tmp_path / "graph.json"
+    save_graph(path, "Code", into)
+    _, loaded = load_graph(path)
+    assert loaded.conflicts == into.conflicts
+    assert loaded.extra_provenance == into.extra_provenance
+
+    assert into.merge(b) == []
+    assert into.merge(c) == []
+
+
+def test_merge_appends_provenance_for_same_conflicting_value(tmp_path):
+    into = memory_graph()
+    b = memory_graph()
+    c = memory_graph()
+    node = into.add_node(hot_node("login", "login"))
+    b.add_node(HotNode(node.id, "symbol", "signin", Provenance("b.md", None)))
+    c.add_node(HotNode(node.id, "symbol", "signin", Provenance("c.md", None)))
+
+    into.merge(b)
+    into.merge(c)
+
+    label_clashes = [item for item in into.conflicts if item.field == "label"]
+    assert len(label_clashes) == 1
+    assert label_clashes[0].source == "signin"
+    assert {ref.source_path for ref in into.extra_provenance[node.id]} == {"b.md", "c.md"}
+
+
+def test_merge_handles_many_clashing_nodes_in_linear_time():
+    into = memory_graph()
+    source = memory_graph()
+    for index in range(3000):
+        symbol = f"node-{index}"
+        into.add_node(hot_node("login", symbol))
+        source.add_node(
+            HotNode(
+                node_id("symbol", "src/auth.py", symbol),
+                "symbol",
+                "clash",
+                Provenance(f"docs/{symbol}.md", None),
+            )
+        )
+
+    added = into.merge(source)
+
+    assert len(added) == 3000
+    assert len(into.conflicts) == 3000
+
+
 def test_merge_copies_payload_for_a_source_only_node():
     into = memory_graph()
     source = memory_graph()
