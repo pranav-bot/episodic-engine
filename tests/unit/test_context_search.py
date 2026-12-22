@@ -69,3 +69,22 @@ def test_walk_stays_inside_the_subtree_and_names_the_exit():
     assert parent.id not in {item.id for item in package.nodes}
     assert graph.get_payload(child.id) == b"body"
     assert "body" not in repr(package)
+
+
+def test_calls_inside_the_subtree_stay_on_the_package():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    left = graph.add_node(node("left"))
+    right = graph.add_node(node("right"))
+    grandchild = graph.add_node(node("grandchild"))
+    link(graph, root, left, "contains")
+    link(graph, root, right, "contains")
+    link(graph, left, right, "calls")
+    link(graph, left, grandchild, "contains")
+
+    package = context_search(graph, root.id, "goal")
+
+    assert {item.id for item in package.nodes} == {root.id, left.id, right.id, grandchild.id}
+    assert ("calls", left.id, right.id) in {
+        (edge.type, edge.source_id, edge.target_id) for edge in package.interior_edges
+    }

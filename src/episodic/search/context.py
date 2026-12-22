@@ -98,6 +98,7 @@ def _algorithmic_walk(graph: MemoryGraph, root_id: str, members: set[str]):
     depth_of = {root_id: 0}
     interior: list[InteriorEdge] = []
     boundary: list[BoundaryEdge] = []
+    seen: set[tuple[str, str, str]] = set()
     queue = [root_id]
     while queue:
         current = queue.pop(0)
@@ -107,12 +108,17 @@ def _algorithmic_walk(graph: MemoryGraph, root_id: str, members: set[str]):
             if not inside:
                 boundary.append(BoundaryEdge(kind, current, other_id))
                 continue
-            if other_id in depth_of or depth + 1 > DEPTH_CAP or len(nodes) >= NODE_CAP:
+            if other_id not in depth_of:
+                if depth + 1 > DEPTH_CAP or len(nodes) >= NODE_CAP:
+                    continue
+                depth_of[other_id] = depth + 1
+                nodes.append(graph.nodes[other_id])
+                queue.append(other_id)
+            key = (kind, source_id, target_id)
+            if key in seen:
                 continue
-            depth_of[other_id] = depth + 1
-            nodes.append(graph.nodes[other_id])
-            interior.append(InteriorEdge(kind, source_id, target_id, depth + 1))
-            queue.append(other_id)
+            seen.add(key)
+            interior.append(InteriorEdge(kind, source_id, target_id, depth_of[target_id]))
     nodes.sort(key=lambda item: (depth_of[item.id], item.id))
     interior.sort(key=lambda edge: (edge.destination_depth, edge.source_id, edge.type, edge.target_id))
     boundary.sort(key=lambda edge: (edge.inside_id, edge.type, edge.outside_id))
