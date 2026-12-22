@@ -88,3 +88,20 @@ def test_calls_inside_the_subtree_stay_on_the_package():
     assert ("calls", left.id, right.id) in {
         (edge.type, edge.source_id, edge.target_id) for edge in package.interior_edges
     }
+
+
+def test_depth_cap_omits_the_sixth_step():
+    graph = MemoryGraph()
+    current = graph.add_node(node("n0"))
+    root = current
+    last = current
+    for index in range(1, 7):
+        nxt = graph.add_node(node(f"n{index}"))
+        link(graph, current, nxt, "contains")
+        current = nxt
+        last = nxt
+
+    package = context_search(graph, root.id, "goal")
+
+    assert last.id not in {item.id for item in package.nodes}
+    assert max(edge.destination_depth for edge in package.interior_edges) == 5
