@@ -1,6 +1,6 @@
 import pytest
 
-from episodic.model import HotNode, MemoryGraph, Provenance, node_id
+from episodic.model import Edge, HotNode, MemoryGraph, Provenance, edge_id, node_id
 from episodic.search.context import ContextSearchError, context_search
 
 
@@ -40,3 +40,68 @@ def test_one_node_subtree_returns_the_root():
     assert package.latency_class == "on_target"
     assert not hasattr(package, "body")
     assert graph.get_payload(root.id) == b"secret"
+
+
+def link(graph, source, target, kind):
+    graph.add_edge(Edge(edge_id(source.id, target.id, kind), kind, source.id, target.id))
+
+
+def test_walk_stays_inside_the_subtree_and_names_the_exit():
+    graph = MemoryGraph()
+    parent = graph.add_node(node("parent"))
+    root = graph.add_node(node("root"))
+    child = graph.add_node(node("child"))
+    outside = graph.add_node(node("outside"))
+    link(graph, parent, root, "contains")
+    link(graph, root, child, "contains")
+    link(graph, root, outside, "calls")
+    graph.put_payload(child.id, b"body")
+
+    package = context_search(graph, root.id, "goal")
+
+    assert [item.label for item in package.nodes] == ["root", "child"]
+    assert [(edge.type, edge.target_id) for edge in package.interior_edges] == [("contains", child.id)]
+    assert {(edge.type, edge.outside_id) for edge in package.boundary_edges} == {
+        ("contains", parent.id),
+        ("calls", outside.id),
+    }
+    assert outside.id not in {item.id for item in package.nodes}
+    assert parent.id not in {item.id for item in package.nodes}
+    assert graph.get_payload(child.id) == b"body"
+    assert "body" not in repr(package)
+
+
+def test_calls_inside_the_subtree_stay_on_the_package():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    left = graph.add_node(node("left"))
+    right = graph.add_node(node("right"))
+    grandchild = graph.add_node(node("grandchild"))
+    link(graph, root, left, "contains")
+    link(graph, root, right, "contains")
+    link(graph, left, right, "calls")
+    link(graph, left, grandchild, "contains")
+
+    package = context_search(graph, root.id, "goal")
+
+    assert {item.id for item in package.nodes} == {root.id, left.id, right.id, grandchild.id}
+    assert ("calls", left.id, right.id) in {
+        (edge.type, edge.source_id, edge.target_id) for edge in package.interior_edges
+    }
+
+
+def test_depth_cap_omits_the_sixth_step():
+    graph = MemoryGraph()
+    current = graph.add_node(node("n0"))
+    root = current
+    last = current
+    for index in range(1, 7):
+        nxt = graph.add_node(node(f"n{index}"))
+        link(graph, current, nxt, "contains")
+        current = nxt
+        last = nxt
+
+    package = context_search(graph, root.id, "goal")
+
+    assert last.id not in {item.id for item in package.nodes}
+    assert max(edge.destination_depth for edge in package.interior_edges) == 5
