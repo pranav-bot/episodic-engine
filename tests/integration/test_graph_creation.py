@@ -90,6 +90,44 @@ def test_delete_graph_refuses_to_remove_the_managed_graph_root(tmp_path):
     assert root.is_dir()
 
 
+def test_delete_graph_refuses_to_remove_symlinked_home_directory(monkeypatch, tmp_path):
+    real_home = tmp_path / "real-home"
+    real_home.mkdir()
+    home_link = tmp_path / "home-link"
+    home_link.symlink_to(real_home, target_is_directory=True)
+    monkeypatch.setenv("HOME", str(home_link))
+
+    registry = tmp_path / "registry" / "graphs.json"
+    graph = create_graph(Path.home(), "Knowledge")
+    register_graph(graph, registry)
+
+    with pytest.raises(ValueError, match="unsafe graph directory"):
+        delete_graph("Knowledge", registry)
+
+    assert graph.is_file()
+    assert real_home.is_dir()
+    assert home_link.is_symlink()
+
+
+def test_delete_graph_refuses_to_remove_symlinked_working_directory(monkeypatch, tmp_path):
+    real_cwd = tmp_path / "real-cwd"
+    real_cwd.mkdir()
+    cwd_link = tmp_path / "cwd-link"
+    cwd_link.symlink_to(real_cwd, target_is_directory=True)
+    monkeypatch.chdir(cwd_link)
+
+    registry = tmp_path / "registry" / "graphs.json"
+    graph = create_graph(Path("."), "Knowledge")
+    register_graph(graph, registry)
+
+    with pytest.raises(ValueError, match="unsafe graph directory"):
+        delete_graph("Knowledge", registry)
+
+    assert graph.is_file()
+    assert real_cwd.is_dir()
+    assert cwd_link.is_symlink()
+
+
 def test_delete_graph_keeps_a_directory_that_holds_other_files(tmp_path):
     graph = create_graph(tmp_path / "knowledge", "Knowledge")
     extra = graph.parent / "notes.txt"
@@ -255,6 +293,61 @@ def test_missing_graph_file_is_listed_by_folder_name(tmp_path):
 
     assert listed[0][0] == "knowledge"
     assert listed[0][2] is None
+
+
+def test_list_registered_graphs_counts_legacy_inline_payloads_without_decoding(
+    monkeypatch, tmp_path
+):
+    import base64
+
+    import episodic.model.document as document
+    from episodic.model import node_id
+
+    legacy_dir = tmp_path / "legacy"
+    legacy_dir.mkdir()
+    legacy_graph = legacy_dir / "graph.json"
+    binary_id = node_id("file", "diagram.bin", "diagram.bin")
+    note_id = node_id("file", "note.txt", "note.txt")
+    legacy_graph.write_text(
+        json.dumps(
+            {
+                "name": "Legacy",
+                "nodes": [
+                    {
+                        "id": binary_id,
+                        "type": "file",
+                        "label": "diagram.bin",
+                        "provenance": {"source_path": "diagram.bin", "locator": None},
+                    },
+                    {
+                        "id": note_id,
+                        "type": "file",
+                        "label": "note.txt",
+                        "provenance": {"source_path": "note.txt", "locator": None},
+                    },
+                ],
+                "edges": [],
+                "payloads": {
+                    binary_id: {
+                        "base64": base64.b64encode(b"\x89PNG\r\n\x1a\n").decode("ascii")
+                    },
+                    note_id: {"text": '{"payloads": {"text": "brace }"}}'},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    registry = tmp_path / "graphs.json"
+    register_graph(legacy_graph, registry)
+
+    def fail_decode(_payload):
+        raise AssertionError("payload decoded")
+
+    monkeypatch.setattr(document, "_decode_payload", fail_decode)
+    listed = list_registered_graphs(registry)
+
+    assert listed[0][:3] == ("Legacy", legacy_graph.resolve(), 2)
+    assert listed[0][3]
 
 
 def test_register_graph_leaves_no_temporary_file(tmp_path):
