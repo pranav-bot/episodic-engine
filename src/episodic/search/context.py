@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Protocol
 
 from episodic.model.adjacency import MemoryGraph
+from episodic.model.identity import edge_id
 from episodic.model.types import EDGE_TYPES, HotNode
 
 ALGORITHMIC_WALK = "algorithmic_walk"
+SYSTEM_ONE_HOP_CHOICE = "system_one_hop_choice"
 DEPTH_CAP = 5
 NODE_CAP = 2000
+BEAM_WIDTH = 3
+CALL_BUDGET = 8
 
 
 class ContextSearchError(ValueError):
@@ -32,6 +38,26 @@ class InteriorEdge:
 
 
 @dataclass(frozen=True)
+class IncidentChoice:
+    edge_id: str
+    edge_type: str
+    direction: str
+    other_id: str
+    inside: bool
+
+
+@dataclass(frozen=True)
+class HopDecision:
+    probabilities: Mapping[str, float]
+    stop_score: float
+
+
+class SystemOneAdapter(Protocol):
+    def choose(self, node_id: str, question: str, choices: tuple[IncidentChoice, ...]) -> HopDecision:
+        """One non-generative call. Probabilities are keyed by edge id."""
+
+
+@dataclass(frozen=True)
 class ContextPackage:
     nodes: tuple[HotNode, ...]
     interior_edges: tuple[InteriorEdge, ...]
@@ -48,6 +74,7 @@ def context_search(
     question: str,
     *,
     strategy: str | None = None,
+    adapter: SystemOneAdapter | None = None,
 ) -> ContextPackage:
     if graph is None:
         raise ContextSearchError("context graph is missing")
@@ -55,18 +82,26 @@ def context_search(
         raise ContextSearchError("subtree root is unknown")
     if question.strip() == "":
         raise ContextSearchError("question is empty")
-    if strategy not in (None, ALGORITHMIC_WALK):
+    if strategy not in (None, ALGORITHMIC_WALK, SYSTEM_ONE_HOP_CHOICE):
         raise ContextSearchError("strategy is unknown")
+    if strategy == SYSTEM_ONE_HOP_CHOICE and adapter is None:
+        raise ContextSearchError("system one hop choice needs a model")
     members = _subtree(graph, root_id)
-    nodes, interior, boundary = _algorithmic_walk(graph, root_id, members)
+    if strategy == SYSTEM_ONE_HOP_CHOICE or (strategy is None and adapter is not None):
+        nodes, interior, boundary, calls = _system_one_walk(graph, root_id, question, adapter, members)
+        strategy_name = SYSTEM_ONE_HOP_CHOICE
+    else:
+        nodes, interior, boundary = _algorithmic_walk(graph, root_id, members)
+        calls = 0
+        strategy_name = ALGORITHMIC_WALK
     # shortcut: latency_class is always on_target, upgrade when the clock lands (issue 85)
     return ContextPackage(
         nodes=nodes,
         interior_edges=interior,
         boundary_edges=boundary,
         question=question,
-        strategy=ALGORITHMIC_WALK,
-        model_call_count=0,
+        strategy=strategy_name,
+        model_call_count=calls,
         latency_class="on_target",
     )
 
@@ -123,3 +158,78 @@ def _algorithmic_walk(graph: MemoryGraph, root_id: str, members: set[str]):
     interior.sort(key=lambda edge: (edge.destination_depth, edge.source_id, edge.type, edge.target_id))
     boundary.sort(key=lambda edge: (edge.inside_id, edge.type, edge.outside_id))
     return tuple(nodes), tuple(interior), tuple(boundary)
+
+
+def _choices(graph: MemoryGraph, node_id: str, members: set[str]) -> tuple[IncidentChoice, ...]:
+    choices = []
+    for kind, other_id, direction, inside in _incident(graph, node_id, members):
+        source_id, target_id = (node_id, other_id) if direction == "out" else (other_id, node_id)
+        choices.append(IncidentChoice(edge_id(source_id, target_id, kind), kind, direction, other_id, inside))
+    return tuple(choices)
+
+
+def _taken(decision: HopDecision, choices: tuple[IncidentChoice, ...]) -> list[IncidentChoice]:
+    viable = [
+        choice
+        for choice in choices
+        if choice.inside and decision.probabilities.get(choice.edge_id, 0.0) > decision.stop_score
+    ]
+    viable.sort(key=lambda choice: (-decision.probabilities[choice.edge_id], choice.edge_id))
+    return viable
+
+
+def _system_one_walk(graph: MemoryGraph, root_id: str, question: str, adapter: SystemOneAdapter, members: set[str]):
+    nodes = [graph.nodes[root_id]]
+    depth_of = {root_id: 0}
+    interior: list[InteriorEdge] = []
+    boundary: list[BoundaryEdge] = []
+    seen: set[tuple[str, str, str]] = set()
+    branches = [(root_id, 0, 0.0)]
+    calls = 0
+    while calls < CALL_BUDGET:
+        expandable = [branch for branch in branches if branch[1] < DEPTH_CAP]
+        if not expandable:
+            break
+        candidates: list[tuple[float, str, IncidentChoice, str, int]] = []
+        for node_id, depth, score in expandable:
+            if calls >= CALL_BUDGET:
+                break
+            choices = _choices(graph, node_id, members)
+            try:
+                decision = adapter.choose(node_id, question, choices)
+            except ContextSearchError:
+                raise
+            except Exception as exc:
+                raise ContextSearchError("model call failed") from exc
+            calls += 1
+            for choice in choices:
+                if not choice.inside:
+                    boundary.append(BoundaryEdge(choice.edge_type, node_id, choice.other_id))
+            for choice in _taken(decision, choices):
+                probability = decision.probabilities.get(choice.edge_id, 0.0)
+                candidates.append((score + probability, choice.edge_id, choice, node_id, depth))
+        if not candidates:
+            break
+        candidates.sort(key=lambda item: (-item[0], item[1]))
+        next_branches = []
+        for new_score, _edge_key, choice, current, depth in candidates[:BEAM_WIDTH]:
+            other_id = choice.other_id
+            if other_id not in depth_of:
+                if len(nodes) >= NODE_CAP:
+                    continue
+                depth_of[other_id] = depth + 1
+                nodes.append(graph.nodes[other_id])
+            if choice.direction == "out":
+                source_id, target_id = current, other_id
+            else:
+                source_id, target_id = other_id, current
+            key = (choice.edge_type, source_id, target_id)
+            if key not in seen and target_id in depth_of:
+                seen.add(key)
+                interior.append(InteriorEdge(choice.edge_type, source_id, target_id, depth_of[target_id]))
+            next_branches.append((other_id, depth_of[other_id], new_score))
+        branches = next_branches
+    nodes.sort(key=lambda item: (depth_of[item.id], item.id))
+    interior.sort(key=lambda edge: (edge.destination_depth, edge.source_id, edge.type, edge.target_id))
+    boundary.sort(key=lambda edge: (edge.inside_id, edge.type, edge.outside_id))
+    return tuple(nodes), tuple(interior), tuple(boundary), calls

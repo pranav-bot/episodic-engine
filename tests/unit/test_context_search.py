@@ -1,7 +1,7 @@
 import pytest
 
 from episodic.model import Edge, HotNode, MemoryGraph, Provenance, edge_id, node_id
-from episodic.search.context import ContextSearchError, context_search
+from episodic.search.context import ContextSearchError, HopDecision, context_search
 
 
 def node(name: str) -> HotNode:
@@ -150,3 +150,123 @@ def test_contains_cycle_fails_with_no_package():
     with pytest.raises(ContextSearchError):
         context_search(graph, root.id, "goal")
     assert graph.get_payload(root.id) == b"keep"
+
+
+class FakeAdapter:
+    def __init__(self, decisions, fail=False):
+        self.decisions = decisions
+        self.fail = fail
+        self.calls = []
+
+    def choose(self, node_id, question, choices):
+        self.calls.append((node_id, question, choices))
+        if self.fail:
+            raise RuntimeError("adapter down")
+        return self.decisions.get(node_id, HopDecision(probabilities={}, stop_score=1.0))
+
+
+def test_system_one_follows_an_inside_edge_and_names_the_exit():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    child = graph.add_node(node("child"))
+    outside = graph.add_node(node("outside"))
+    link(graph, root, child, "contains")
+    link(graph, root, outside, "calls")
+    contains_edge = edge_id(root.id, child.id, "contains")
+    adapter = FakeAdapter({root.id: HopDecision(probabilities={contains_edge: 0.9}, stop_score=0.2)})
+
+    package = context_search(graph, root.id, "find the child", adapter=adapter)
+
+    assert package.strategy == "system_one_hop_choice"
+    assert {item.id for item in package.nodes} == {root.id, child.id}
+    assert ("calls", outside.id) in {(edge.type, edge.outside_id) for edge in package.boundary_edges}
+    assert outside.id not in {item.id for item in package.nodes}
+    assert package.model_call_count == len(adapter.calls)
+    assert adapter.calls[0][1] == "find the child"
+    assert all(choice.other_id != "invented" for choice in adapter.calls[0][2])
+
+
+def test_system_one_without_an_adapter_fails():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    with pytest.raises(ContextSearchError):
+        context_search(graph, root.id, "goal", strategy="system_one_hop_choice")
+
+
+def test_adapter_failure_does_not_fall_back():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    child = graph.add_node(node("child"))
+    link(graph, root, child, "contains")
+    adapter = FakeAdapter({}, fail=True)
+    with pytest.raises(ContextSearchError):
+        context_search(graph, root.id, "goal", adapter=adapter)
+
+
+def test_named_algorithmic_walk_skips_the_adapter():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    adapter = FakeAdapter({})
+    package = context_search(graph, root.id, "goal", strategy="algorithmic_walk", adapter=adapter)
+    assert package.strategy == "algorithmic_walk"
+    assert package.model_call_count == 0
+    assert adapter.calls == []
+
+
+def test_beam_keeps_three_children_and_the_call_budget():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    children = [graph.add_node(node(f"child-{index}")) for index in range(4)]
+    for child in children:
+        link(graph, root, child, "contains")
+    edge_ids = sorted(edge_id(root.id, child.id, "contains") for child in children)
+    kept = set(edge_ids[:3])
+
+    class WideAdapter:
+        def __init__(self):
+            self.calls = 0
+
+        def choose(self, node_id, question, choices):
+            self.calls += 1
+            probabilities = {choice.edge_id: 0.9 for choice in choices if choice.inside}
+            return HopDecision(probabilities=probabilities, stop_score=0.1)
+
+    adapter = WideAdapter()
+    package = context_search(graph, root.id, "goal", adapter=adapter)
+    child_ids = {item.id for item in package.nodes if item.id != root.id}
+    expected = {child.id for child in children if edge_id(root.id, child.id, "contains") in kept}
+
+    assert child_ids == expected
+    assert adapter.calls <= 8
+    assert package.model_call_count <= 8
+
+
+def test_system_one_depth_cap_omits_depth_six():
+    graph = MemoryGraph()
+    current = graph.add_node(node("hop-0"))
+    root = current
+    last = current
+    for index in range(1, 7):
+        nxt = graph.add_node(node(f"hop-{index}"))
+        link(graph, current, nxt, "contains")
+        current = nxt
+        last = nxt
+
+    class ChainAdapter:
+        def __init__(self):
+            self.calls = 0
+
+        def choose(self, node_id, question, choices):
+            self.calls += 1
+            probabilities = {
+                choice.edge_id: 0.9
+                for choice in choices
+                if choice.inside and choice.direction == "out" and choice.edge_type == "contains"
+            }
+            return HopDecision(probabilities=probabilities, stop_score=0.1)
+
+    adapter = ChainAdapter()
+    package = context_search(graph, root.id, "goal", adapter=adapter)
+
+    assert last.id not in {item.id for item in package.nodes}
+    assert adapter.calls <= 8
