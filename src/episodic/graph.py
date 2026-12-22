@@ -13,7 +13,9 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import IO
+from typing import IO, Any
+
+from episodic.model.types import HotNode
 
 from episodic.model.document import empty_graph_text, load_graph, save_graph
 from episodic.model.identity import edge_id
@@ -121,6 +123,41 @@ def write_text_atomic(path: Path, text: str) -> None:
 def registry_path() -> Path:
     """Return the central graph registry path."""
     return Path.home() / ".episodic" / "graphs.json"
+
+
+def owned_context_markdown_path(graph_path: Path, node: HotNode) -> Path | None:
+    """Resolve an owned context Markdown file for a document node, if eligible."""
+    if node.type != "document":
+        return None
+    context_root = graph_path.parent / "context"
+    source = Path(node.provenance_ref.source_path)
+    try:
+        resolved_graph_directory = graph_path.parent.resolve(strict=True)
+        resolved_context = context_root.resolve(strict=True)
+        resolved_source = source.resolve(strict=True)
+        if (
+            not context_root.is_symlink()
+            and resolved_context.is_dir()
+            and resolved_context.is_relative_to(resolved_graph_directory)
+            and resolved_source.is_file()
+            and resolved_source.suffix.lower() == ".md"
+            and resolved_source.is_relative_to(resolved_context)
+        ):
+            return resolved_source
+    except (OSError, RuntimeError):
+        pass
+    return None
+
+
+def iter_owned_context_markdown_paths(graph_path: Path, graph: Any) -> list[Path]:
+    paths: list[Path] = []
+    seen: set[Path] = set()
+    for node in graph.nodes.values():
+        candidate = owned_context_markdown_path(graph_path, node)
+        if candidate is not None and candidate not in seen:
+            seen.add(candidate)
+            paths.append(candidate)
+    return paths
 
 
 def managed_graph_directory(name: str, registry: Path | None = None) -> Path:
@@ -403,25 +440,7 @@ def delete_node(
                 if not outside_edges:
                     cascade_ids.append(candidate_id)
 
-        context_file: Path | None = None
-        if node.type == "document":
-            context_root = graph_path.parent / "context"
-            source = Path(node.provenance_ref.source_path)
-            try:
-                resolved_graph_directory = graph_path.parent.resolve(strict=True)
-                resolved_context = context_root.resolve(strict=True)
-                resolved_source = source.resolve(strict=True)
-                if (
-                    not context_root.is_symlink()
-                    and resolved_context.is_dir()
-                    and resolved_context.is_relative_to(resolved_graph_directory)
-                    and resolved_source.is_file()
-                    and resolved_source.suffix.lower() == ".md"
-                    and resolved_source.is_relative_to(resolved_context)
-                ):
-                    context_file = resolved_source
-            except (OSError, RuntimeError):
-                pass
+        context_file = owned_context_markdown_path(graph_path, node)
 
         before_edges = len(graph.edges)
         graph.remove_node(node_id)

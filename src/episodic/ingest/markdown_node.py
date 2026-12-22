@@ -37,14 +37,15 @@ def add_markdown_file(
     markdown_path: Path,
     *,
     edge_type: str = "contains",
+    text: str | None = None,
 ) -> str:
     """Add one Markdown file to an in-memory graph, pruning obsolete chunks on re-ingest."""
     if edge_type not in EDGE_TYPES:
         raise ValueError(f"unknown edge type: {edge_type}")
     resolved = _markdown_file(markdown_path)
-    return _add_markdown_text(
-        graph, resolved, resolved.read_text(encoding="utf-8"), edge_type=edge_type
-    )
+    if text is None:
+        text = resolved.read_text(encoding="utf-8")
+    return _add_markdown_text(graph, resolved, text, edge_type=edge_type)
 
 
 def _add_markdown_text(
@@ -68,7 +69,12 @@ def _add_markdown_text(
         Provenance(source_path, None),
     )
     prior_chunks = (
-        [nid for nid in graph.neighbors(document.id) if graph.nodes[nid].type == "chunk"]
+        [
+            nid
+            for nid in graph.neighbors(document.id)
+            if graph.nodes[nid].type == "chunk"
+            and graph.nodes[nid].provenance_ref.source_path == source_path
+        ]
         if document.id in graph.nodes
         else []
     )
@@ -136,12 +142,13 @@ def ingest_markdown_node(
         if not graph_path.is_file():
             raise FileNotFoundError(f"graph.json not found: {graph_path}")
         name, graph = load_graph(graph_path)
-        document = parse_markdown_node(resolved)
-        created = document.id not in graph.nodes
-        add_markdown_file(graph, resolved, edge_type=edge_type)
-        _attach_to_folder(graph, resolved, document.id)
+        text = resolved.read_text(encoding="utf-8")
+        document_id = node_id("document", str(resolved), resolved.name)
+        created = document_id not in graph.nodes
+        add_markdown_file(graph, resolved, edge_type=edge_type, text=text)
+        _attach_to_folder(graph, resolved, document_id)
         save_graph(graph_path, name, graph)
-        return {"id": document.id, "label": graph.nodes[document.id].label, "created": created}
+        return {"id": document_id, "label": graph.nodes[document_id].label, "created": created}
 
 
 def ingest_file_context(
@@ -332,5 +339,5 @@ def _sections(text: str) -> list[tuple[str, str]]:
     sections: list[tuple[str, str]] = []
     for index, (_heading_start, start, heading) in enumerate(matches):
         end = matches[index + 1][0] if index + 1 < len(matches) else len(text)
-        sections.append((heading, text[start:end].strip("\n")))
+        sections.append((heading, text[start:end].strip("\r\n")))
     return sections

@@ -121,6 +121,75 @@ def test_ingest_markdown_node_prunes_stale_chunks_and_updates_label(tmp_path):
     assert {updated.nodes[nid].label for nid in updated.neighbors(doc_id)} == {"New Auth", "Tokens"}
 
 
+def test_ingest_markdown_node_preserves_cross_document_chunk_links(tmp_path):
+    from episodic.model.document import save_graph
+    from episodic.model.identity import edge_id
+    from episodic.model.types import Edge
+
+    first_md = tmp_path / "first.md"
+    second_md = tmp_path / "second.md"
+    first_md.write_text("# First\n\nIntro\n\n## Section\n\nOne\n", encoding="utf-8")
+    second_md.write_text("# Second\n\nOther doc\n\n## Peer\n\nPeer body\n", encoding="utf-8")
+    graph = tmp_path / "graph.json"
+    graph.write_text(
+        '{"name": "notes", "nodes": [], "edges": [], "payloads": {}}\n',
+        encoding="utf-8",
+    )
+
+    first_doc = ingest_markdown_node(first_md, graph)
+    second_doc = ingest_markdown_node(second_md, graph)
+    gname, loaded = load_graph(graph)
+    peer_chunk = next(
+        cid
+        for cid in loaded.neighbors(second_doc["id"])
+        if loaded.nodes[cid].label == "Peer"
+    )
+    own_section = next(
+        cid
+        for cid in loaded.neighbors(first_doc["id"])
+        if loaded.nodes[cid].label == "Section"
+    )
+    loaded.add_edge(
+        Edge(edge_id(first_doc["id"], peer_chunk, "references"), "references", first_doc["id"], peer_chunk)
+    )
+    save_graph(graph, gname, loaded)
+
+    first_md.write_text("# First\n\nIntro\n\n## Replacement\n\nTwo\n", encoding="utf-8")
+    ingest_markdown_node(first_md, graph)
+
+    _, updated = load_graph(graph)
+    assert own_section not in updated.nodes
+    assert peer_chunk in updated.nodes
+    assert peer_chunk in {
+        edge.target if edge.source == first_doc["id"] else edge.source
+        for edge in updated.edges.values()
+        if first_doc["id"] in {edge.source, edge.target}
+        and edge.type == "references"
+    }
+
+
+def test_ingest_markdown_node_strips_crlf_from_chunk_payloads(tmp_path):
+    markdown = tmp_path / "note.md"
+    markdown.write_bytes(b"# Title\r\n\r\nBody line\r\n\r\n# Next\r\n\r\nMore\r\n")
+    graph = tmp_path / "graph.json"
+    graph.write_text(
+        '{"name": "notes", "nodes": [], "edges": [], "payloads": {}}\n',
+        encoding="utf-8",
+    )
+
+    result = ingest_markdown_node(markdown, graph)
+
+    _, loaded = load_graph(graph)
+    doc_payload = read_payload(graph, result["id"]).decode("utf-8")
+    assert "\r" not in doc_payload
+    chunk_ids = [nid for nid in loaded.neighbors(result["id"]) if loaded.nodes[nid].type == "chunk"]
+    for chunk_id in chunk_ids:
+        payload = read_payload(graph, chunk_id)
+        assert payload is not None
+        assert b"\r" not in payload
+    assert loaded.nodes[result["id"]].label == "Title"
+
+
 def test_load_graph_rejects_a_legacy_node(tmp_path):
     graph = tmp_path / "graph.json"
     graph.write_text(

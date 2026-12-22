@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 from episodic.graph import (
     GraphNotFoundError,
-    create_graph,
+    iter_owned_context_markdown_paths,
     managed_graph_directory,
     path_lock,
     register_graph,
@@ -52,18 +52,32 @@ def create_context_graph(
         existing_path = _find_registered_graph(name, registry)
         if existing_path is not None and on_exists == "error":
             raise FileExistsError(f"graph already exists: {name}")
+        owned_context_files: list[Path] = []
         if existing_path is None:
-            graph_path = create_graph(managed_graph_directory(name, registry), name)
+            graph_dir = managed_graph_directory(name, registry)
+            graph_dir.mkdir(parents=True, exist_ok=True)
+            graph_path = graph_dir / "graph.json"
+            with path_lock(graph_path):
+                if graph_path.is_file():
+                    raise FileExistsError(f"graph already exists: {graph_path}")
+                save_graph(graph_path, name, fresh)
             register_graph(graph_path, registry)
+            target = fresh
         else:
             graph_path = existing_path
-        with path_lock(graph_path):
-            if existing_path is not None and on_exists == "refresh":
-                _existing_name, target = load_graph(graph_path)
-                _refresh_folder_graph(target, fresh, folder)
-            else:
-                target = fresh
-            save_graph(graph_path, name, target)
+            with path_lock(graph_path):
+                graph_name, loaded = load_graph(graph_path)
+                if on_exists == "overwrite":
+                    owned_context_files = iter_owned_context_markdown_paths(graph_path, loaded)
+                    target = fresh
+                elif on_exists == "refresh":
+                    target = loaded
+                    _refresh_folder_graph(target, fresh, folder)
+                else:
+                    target = fresh
+                save_graph(graph_path, graph_name, target)
+            for owned_path in owned_context_files:
+                owned_path.unlink(missing_ok=True)
 
     root_id = _resolved_directory_id(folder)
     top_level_nodes = [
@@ -116,25 +130,38 @@ def ingest_folder_markdown(
         existing_path = _find_registered_graph(name, registry)
         if existing_path is not None and on_exists == "error":
             raise FileExistsError(f"graph already exists: {name}")
+        owned_context_files: list[Path] = []
         if existing_path is None:
-            graph_path = create_graph(managed_graph_directory(name, registry), name)
+            graph_dir = managed_graph_directory(name, registry)
+            graph_dir.mkdir(parents=True, exist_ok=True)
+            graph_path = graph_dir / "graph.json"
+            with path_lock(graph_path):
+                if graph_path.is_file():
+                    raise FileExistsError(f"graph already exists: {graph_path}")
+                target: Any = fresh
+                for md_path in markdown_paths:
+                    add_markdown_file(target, md_path, edge_type=edge_type)
+                    document_id = node_id("document", str(md_path), md_path.name)
+                    _attach_to_folder(target, md_path, document_id)
+                save_graph(graph_path, name, target)
             register_graph(graph_path, registry)
-            target: Any = fresh
             graph_name = name
         else:
             graph_path = existing_path
-        with path_lock(graph_path):
-            if existing_path is not None:
+            with path_lock(graph_path):
                 graph_name, target = load_graph(graph_path)
                 if on_exists == "overwrite":
+                    owned_context_files = iter_owned_context_markdown_paths(graph_path, target)
                     target = fresh
                 elif on_exists == "refresh":
                     _refresh_folder_graph(target, fresh, folder)
-            for md_path in markdown_paths:
-                add_markdown_file(target, md_path, edge_type=edge_type)
-                document_id = node_id("document", str(md_path), md_path.name)
-                _attach_to_folder(target, md_path, document_id)
-            save_graph(graph_path, graph_name, target)
+                for md_path in markdown_paths:
+                    add_markdown_file(target, md_path, edge_type=edge_type)
+                    document_id = node_id("document", str(md_path), md_path.name)
+                    _attach_to_folder(target, md_path, document_id)
+                save_graph(graph_path, graph_name, target)
+            for owned_path in owned_context_files:
+                owned_path.unlink(missing_ok=True)
 
     documents = [
         node
