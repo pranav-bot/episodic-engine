@@ -27,9 +27,8 @@ from starlette.responses import JSONResponse
 import episodic.graph as graph_store
 from episodic.ingest.folder import OnExistsMode, create_context_graph, ingest_folder_markdown
 from episodic.ingest.markdown_node import ingest_file_context, ingest_markdown_node
-from episodic.model.document import _encode_payload, load_graph, read_payload, save_graph
-from episodic.model.identity import edge_id
-from episodic.model.types import EDGE_TYPES, Edge
+from episodic.model.document import _encode_payload, load_graph, read_payload
+from episodic.model.types import EDGE_TYPES
 
 _HTTP_TRANSPORT: contextvars.ContextVar[bool] = contextvars.ContextVar("_HTTP_TRANSPORT", default=False)
 _HTTP_WORKSPACE: contextvars.ContextVar[Path | None] = contextvars.ContextVar("_HTTP_WORKSPACE", default=None)
@@ -312,10 +311,7 @@ def create_graph_tool(
             raise ValueError(f"graph directory must stay inside the graphs directory: {directory}")
     else:
         target = Path(directory)
-    with graph_store.path_lock(registry):
-        graph_store.ensure_graph_name_available(clean, registry)
-        graph_path = graph_store.create_graph(target, clean)
-        graph_store.register_graph(graph_path, registry)
+    graph_path = graph_store.create_registered_graph(clean, target, registry)
     return {"name": clean, "path": str(graph_path)}
 
 
@@ -433,13 +429,7 @@ def link_tool(
     ],
 ) -> LinkResult:
     """Add one verified typed edge between two existing nodes in a registered graph."""
-    if edge_type not in EDGE_TYPES:
-        raise ValueError(f"unknown edge type: {edge_type}")
-    graph_path = graph_store.resolve_registered_graph(name)
-    with graph_store.path_lock(graph_path):
-        graph_name, graph = load_graph(graph_path)
-        edge = graph.add_edge(Edge(edge_id(source, target, edge_type), edge_type, source, target))
-        save_graph(graph_path, graph_name, graph)
+    edge = graph_store.link_nodes(name, source, target, edge_type)
     return {"id": edge.id, "type": edge.type, "source": edge.source, "target": edge.target}
 
 
@@ -511,13 +501,7 @@ def merge_graphs_tool(
 
     Keeps destination values on conflict and reports conflicts.
     """
-    into_path = graph_store.resolve_registered_graph(into)
-    source_path = graph_store.resolve_registered_graph(source)
-    with graph_store.path_lock(into_path, source_path):
-        into_name, destination = load_graph(into_path)
-        _source_name, source_graph = load_graph(source_path)
-        added = destination.merge(source_graph)
-        save_graph(into_path, into_name, destination)
+    added = graph_store.merge_graphs(into, source)
     return {
         "into": into,
         "source": source,

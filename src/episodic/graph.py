@@ -15,6 +15,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import IO
 
+from episodic.model.document import empty_graph_text, load_graph, save_graph
+from episodic.model.identity import edge_id
+from episodic.model.types import EDGE_TYPES, Edge, MergeConflict
+
 
 _LOCKS_GUARD = threading.Lock()
 _PATH_LOCKS: dict[Path, threading.RLock] = {}
@@ -146,9 +150,18 @@ def create_graph(directory: Path, name: str) -> Path:
     with path_lock(graph_path):
         if graph_path.exists():
             raise FileExistsError(f"graph already exists: {graph_path}")
-        from episodic.model.document import empty_graph_text
-
         write_text_atomic(graph_path, empty_graph_text(name))
+        return graph_path
+
+
+def create_registered_graph(name: str, directory: Path, path: Path | None = None) -> Path:
+    """Create a graph in directory and register it atomically under the registry lock."""
+    clean = name.strip()
+    registry = path or registry_path()
+    with path_lock(registry):
+        ensure_graph_name_available(clean, registry)
+        graph_path = create_graph(directory, clean)
+        register_graph(graph_path, registry)
         return graph_path
 
 
@@ -166,16 +179,51 @@ def _read_graph_name(graph_path: Path) -> str:
                 return candidate.strip()
         except (OSError, UnicodeDecodeError, json.JSONDecodeError, AttributeError):
             pass
-    return graph_name
+    return graph_name.strip()
 
 
-def _read_registry_entries(registry: Path) -> list[str]:
+def _read_registry_entries(registry: Path) -> dict[str, str]:
     if not registry.exists():
-        return []
+        return {}
     data = json.loads(registry.read_text(encoding="utf-8"))
-    if not isinstance(data, list) or not all(isinstance(item, str) for item in data):
-        raise ValueError(f"invalid graph registry: {registry}")
-    return data
+    if isinstance(data, dict):
+        entries: dict[str, str] = {}
+        for raw_name, raw_path in data.items():
+            if (
+                not isinstance(raw_name, str)
+                or not raw_name.strip()
+                or not isinstance(raw_path, str)
+                or not raw_path.strip()
+            ):
+                raise ValueError(f"invalid graph registry: {registry}")
+            clean_name = raw_name.strip()
+            existing = entries.get(clean_name)
+            if existing is not None and str(Path(existing).resolve()) != str(Path(raw_path).resolve()):
+                raise ValueError(f"invalid graph registry: {registry}")
+            entries[clean_name] = raw_path
+        return entries
+    if isinstance(data, list) and all(isinstance(item, str) and item.strip() for item in data):
+        entries = {}
+        for item in data:
+            graph_name = _read_graph_name(Path(item))
+            if not graph_name:
+                raise ValueError(f"invalid graph registry: {registry}")
+            existing = entries.get(graph_name)
+            if existing is not None:
+                if str(Path(existing).resolve()) != str(Path(item).resolve()):
+                    raise ValueError(f"multiple registered graphs have the name: {graph_name}")
+                continue
+            entries[graph_name] = item
+        return entries
+    raise ValueError(f"invalid graph registry: {registry}")
+
+
+def _write_registry_entries(registry: Path, entries: dict[str, str]) -> None:
+    normalized = {
+        name.strip(): str(Path(item).resolve())
+        for name, item in sorted(entries.items(), key=lambda pair: pair[0].strip())
+    }
+    write_text_atomic(registry, json.dumps(normalized, indent=2) + "\n")
 
 
 def ensure_graph_name_available(name: str, path: Path | None = None) -> None:
@@ -186,9 +234,8 @@ def ensure_graph_name_available(name: str, path: Path | None = None) -> None:
     registry = path or registry_path()
     with path_lock(registry):
         entries = _read_registry_entries(registry)
-        for item in entries:
-            if _read_graph_name(Path(item)) == clean:
-                raise ValueError(f"graph is already registered: {clean}")
+        if clean in entries:
+            raise ValueError(f"graph is already registered: {clean}")
 
 
 def register_graph(graph_path: Path, path: Path | None = None) -> None:
@@ -197,37 +244,40 @@ def register_graph(graph_path: Path, path: Path | None = None) -> None:
     registry.parent.mkdir(parents=True, exist_ok=True)
     with path_lock(registry):
         entries = _read_registry_entries(registry)
-        resolved = str(graph_path.resolve())
-        resolved_entries = {str(Path(item).resolve()) for item in entries}
-        if resolved not in resolved_entries:
-            candidate_name = _read_graph_name(graph_path.resolve())
-            for item in entries:
-                if _read_graph_name(Path(item)) == candidate_name:
-                    raise ValueError(f"graph is already registered: {candidate_name}")
-            entries.append(resolved)
-        write_text_atomic(registry, json.dumps(sorted(entries), indent=2) + "\n")
+        resolved_path = graph_path.resolve()
+        resolved = str(resolved_path)
+        candidate_name = _read_graph_name(resolved_path)
+        if not candidate_name:
+            raise ValueError("graph name cannot be empty")
+        existing = entries.get(candidate_name)
+        if existing is not None and str(Path(existing).resolve()) != resolved:
+            raise ValueError(f"graph is already registered: {candidate_name}")
+        entries = {
+            key: item
+            for key, item in entries.items()
+            if str(Path(item).resolve()) != resolved
+        }
+        entries[candidate_name] = resolved
+        _write_registry_entries(registry, entries)
+
+
+def _lookup_registered_path(entries: dict[str, str], name: str) -> tuple[str, Path]:
+    clean = name.strip()
+    target = entries.get(clean) if clean else None
+    if target is None:
+        raise GraphNotFoundError(f"graph is not registered: {name}")
+    return clean, Path(target)
 
 
 def resolve_registered_graph(name: str, path: Path | None = None) -> Path:
     """Resolve a unique graph path by its registered graph name."""
-    clean = name.strip()
     registry = path or registry_path()
     with path_lock(registry):
         if not registry.is_file():
             raise GraphNotFoundError(f"graph is not registered: {name}")
 
-        data = _read_registry_entries(registry)
-
-        matches: list[Path] = []
-        for item in data:
-            graph_path = Path(item)
-            if clean and _read_graph_name(graph_path) == clean:
-                matches.append(graph_path)
-        if not matches:
-            raise GraphNotFoundError(f"graph is not registered: {name}")
-        if len(matches) > 1:
-            raise ValueError(f"multiple registered graphs have the name: {name}")
-        return matches[0]
+        _clean, graph_path = _lookup_registered_path(_read_registry_entries(registry), name)
+        return graph_path
 
 
 def delete_graph(name: str, path: Path | None = None) -> None:
@@ -237,14 +287,13 @@ def delete_graph(name: str, path: Path | None = None) -> None:
         if not registry.is_file():
             raise GraphNotFoundError(f"graph is not registered: {name}")
 
-        data = _read_registry_entries(registry)
-
-        graph_path = resolve_registered_graph(name, registry)
+        entries = _read_registry_entries(registry)
+        clean, graph_path = _lookup_registered_path(entries, name)
         resolved = str(graph_path.resolve())
 
         graph_directory = graph_path.resolve().parent
         managed_root = (registry.parent / "graphs").resolve()
-        if graph_directory in {Path("/"), Path.home(), Path.cwd(), managed_root}:
+        if graph_directory in {Path("/"), Path.home().resolve(), Path.cwd().resolve(), managed_root}:
             raise ValueError(f"refusing to delete unsafe graph directory: {graph_directory}")
 
         with path_lock(graph_path):
@@ -264,8 +313,12 @@ def delete_graph(name: str, path: Path | None = None) -> None:
                     shutil.rmtree(graph_directory)
                 elif graph_path.is_file():
                     graph_path.unlink()
-            updated = [item for item in data if str(Path(item).resolve()) != resolved]
-            write_text_atomic(registry, json.dumps(sorted(updated), indent=2) + "\n")
+            updated = {
+                key: item
+                for key, item in entries.items()
+                if key != clean and str(Path(item).resolve()) != resolved
+            }
+            _write_registry_entries(registry, updated)
 
 
 def clean_graphs(
@@ -277,12 +330,12 @@ def clean_graphs(
     registry = path or registry_path()
     with path_lock(registry):
         entries = _read_registry_entries(registry)
-        existing = [item for item in entries if Path(item).is_file()]
-        stale = sorted(item for item in entries if not Path(item).is_file())
+        existing = {name: item for name, item in entries.items() if Path(item).is_file()}
+        stale = sorted(item for item in entries.values() if not Path(item).is_file())
 
         managed_root = (registry.parent / "graphs").resolve()
         registered_directories: set[Path] = set()
-        for item in existing:
+        for item in existing.values():
             graph_path = Path(item).resolve()
             try:
                 relative = graph_path.relative_to(managed_root)
@@ -307,7 +360,7 @@ def clean_graphs(
         removed_directories = [str(directory) for directory in directories] if dry_run else []
         if not dry_run:
             if stale:
-                write_text_atomic(registry, json.dumps(sorted(existing), indent=2) + "\n")
+                _write_registry_entries(registry, existing)
             for directory in directories:
                 graph_path = directory / "graph.json"
                 with path_lock(graph_path):
@@ -330,8 +383,6 @@ def delete_node(
     path: Path | None = None,
 ) -> dict[str, object]:
     """Delete a graph node, its edges and payload, and eligible owned artifacts."""
-    from episodic.model.document import load_graph, save_graph
-
     graph_path = resolve_registered_graph(name, path)
     with path_lock(graph_path):
         graph_name, graph = load_graph(graph_path)
@@ -394,74 +445,40 @@ def delete_node(
         }
 
 
-def _json_string_end(text: str, start: int) -> int | None:
-    index = start + 1
-    limit = len(text)
-    while index < limit:
-        if text[index] == "\\":
-            index += 2
-            continue
-        if text[index] == '"':
-            return index + 1
-        index += 1
-    return None
+def link_nodes(
+    name: str,
+    source: str,
+    target: str,
+    edge_type: str,
+    path: Path | None = None,
+) -> Edge:
+    """Add one typed edge between two existing nodes in a registered graph."""
+    if edge_type not in EDGE_TYPES:
+        raise ValueError(f"unknown edge type: {edge_type}")
+    graph_path = resolve_registered_graph(name, path)
+    with path_lock(graph_path):
+        graph_name, graph = load_graph(graph_path)
+        edge = graph.add_edge(Edge(edge_id(source, target, edge_type), edge_type, source, target))
+        save_graph(graph_path, graph_name, graph)
+    return edge
 
 
-def _json_container_end(text: str, start: int) -> int | None:
-    depth = 0
-    index = start
-    limit = len(text)
-    while index < limit:
-        char = text[index]
-        if char == '"':
-            end = _json_string_end(text, index)
-            if end is None:
-                return None
-            index = end
-            continue
-        if char in "{[":
-            depth += 1
-        elif char in "}]":
-            depth -= 1
-            if depth == 0:
-                return index + 1
-        index += 1
-    return None
-
-
-def _without_payload_bodies(text: str) -> str:
-    """Blank the top-level payloads object so a node count does not build bodies."""
-    depth = 0
-    index = 0
-    limit = len(text)
-    while index < limit:
-        char = text[index]
-        if char == '"':
-            end = _json_string_end(text, index)
-            if end is None:
-                return text
-            cursor = end
-            while cursor < limit and text[cursor] in " \t\r\n":
-                cursor += 1
-            is_key = cursor < limit and text[cursor] == ":"
-            if depth == 1 and is_key and text[index + 1 : end - 1] == "payloads":
-                cursor += 1
-                while cursor < limit and text[cursor] in " \t\r\n":
-                    cursor += 1
-                if cursor >= limit or text[cursor] != "{":
-                    return text
-                stop = _json_container_end(text, cursor)
-                if stop is None:
-                    return text
-                return f"{text[:cursor]}{{}}{text[stop:]}"
-            index = end
-            continue
-        if char in "{[":
-            depth += 1
-        elif char in "}]":
-            depth -= 1
-        index += 1
-    return text
+def merge_graphs(
+    into: str,
+    source_name: str,
+    path: Path | None = None,
+) -> list[MergeConflict]:
+    """Copy nodes, edges, and missing payloads from source_name into into."""
+    registry = path or registry_path()
+    with path_lock(registry):
+        into_path = resolve_registered_graph(into, registry)
+        source_path = resolve_registered_graph(source_name, registry)
+    with path_lock(into_path, source_path):
+        into_name, destination = load_graph(into_path)
+        _source_name, source_graph = load_graph(source_path)
+        conflicts = destination.merge(source_graph)
+        save_graph(into_path, into_name, destination)
+    return conflicts
 
 
 def list_registered_graphs(
@@ -475,13 +492,13 @@ def list_registered_graphs(
         data = _read_registry_entries(registry)
 
         graphs: list[tuple[str, Path, int | None, str | None]] = []
-        for item in data:
+        for item in data.values():
             graph = Path(item)
             if not graph.is_file():
                 graphs.append((graph.parent.name, graph, None, None))
                 continue
             try:
-                content = json.loads(_without_payload_bodies(graph.read_text(encoding="utf-8")))
+                content = json.loads(graph.read_text(encoding="utf-8"))
                 if not isinstance(content, dict):
                     raise ValueError
                 name = content.get("name", graph.parent.name)

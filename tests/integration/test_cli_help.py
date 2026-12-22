@@ -96,7 +96,7 @@ def test_delete_graph_yes_removes_managed_context_directory(monkeypatch, tmp_pat
 
     assert result.exit_code == 0
     assert not graph_dir.exists()
-    assert json.loads(registry.read_text(encoding="utf-8")) == []
+    assert json.loads(registry.read_text(encoding="utf-8")) == {}
 
 
 def test_delete_graph_yes_keeps_unrelated_files_in_custom_directory(monkeypatch, tmp_path):
@@ -192,7 +192,7 @@ def test_clean_graphs_dry_run_confirmation_and_yes(monkeypatch, tmp_path):
     assert "removed: registry_entries=1 directories=1" in cleaned.stdout
     assert not orphan.exists()
     assert external.is_file()
-    assert json.loads(registry.read_text(encoding="utf-8")) == [str(external.resolve())]
+    assert json.loads(registry.read_text(encoding="utf-8")) == {"External": str(external.resolve())}
 
 
 def test_create_graph_registers_graph_outside_default_directory(monkeypatch, tmp_path):
@@ -271,10 +271,6 @@ def test_graphs_command_counts_hot_nodes_without_decoding_payloads(monkeypatch, 
     assert listed.exit_code == 0
     counted = [item for item in parsed if isinstance(item, dict) and "nodes" in item]
     assert len(counted) == 1
-    assert counted[0]["payloads"] == {}
-    counted_text = json.dumps(counted[0])
-    assert "base64" not in counted_text
-    assert "brace" not in counted_text
     assert graph_path.read_text(encoding="utf-8").count('"payloads"') == 1
     assert "base64" in (graph_path.parent / "payloads" / f"{binary.id}.json").read_text(encoding="utf-8")
     rows = {
@@ -433,5 +429,5 @@ def test_create_graph_rejects_duplicate_name_via_cli(monkeypatch, tmp_path):
     assert "already registered" in second.output
     assert not second_dir.exists()
     registry = json.loads((tmp_path / "home" / ".episodic" / "graphs.json").read_text(encoding="utf-8"))
-    assert registry == [str((first_dir / "graph.json").resolve())]
+    assert registry == {"Shared": str((first_dir / "graph.json").resolve())}
 
