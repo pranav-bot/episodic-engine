@@ -1,9 +1,11 @@
 import json
+import shutil
 from pathlib import Path
 
 import pytest
 
-from episodic.ingest.folder import create_context_graph
+from episodic.graph import resolve_registered_graph
+from episodic.ingest.folder import create_context_graph, ingest_folder_markdown
 from episodic.ingest.markdown_node import ingest_file_context
 from episodic.model.document import load_graph, save_graph
 from episodic.model.identity import edge_id, node_id
@@ -88,10 +90,73 @@ def test_refresh_preserves_enriched_and_manually_linked_stale_nodes(tmp_path):
     assert node_id("file", str(added.resolve()), added.name) in graph.nodes
     assert refreshed["node_count"] == len(graph.nodes)
 
+    context_path = Path(context["context_path"])
+    assert context_path.is_file()
     overwritten = create_context_graph(folder, "App", registry=registry, on_exists="overwrite")
     _, clean = load_graph(Path(overwritten["path"]))
     assert context["document_id"] not in clean.nodes
     assert linked_id not in clean.nodes
+    assert not context_path.exists()
+
+
+def test_create_context_graph_does_not_register_when_initial_save_fails(monkeypatch, tmp_path):
+    folder = tmp_path / "repo"
+    folder.mkdir()
+    registry = tmp_path / "home" / "graphs.json"
+
+    def failing_save(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("episodic.ingest.folder.save_graph", failing_save)
+
+    with pytest.raises(OSError, match="disk full"):
+        create_context_graph(folder, "App", registry=registry)
+
+    graph_json = registry.parent / "graphs" / "App" / "graph.json"
+    assert not graph_json.exists()
+    assert not registry.exists()
+
+
+def test_overwrite_removes_owned_context_files_but_skips_symlinked_context_dir(tmp_path):
+    folder = tmp_path / "repo"
+    folder.mkdir()
+    source = folder / "app.py"
+    source.write_text("pass\n", encoding="utf-8")
+    registry = tmp_path / "home" / "graphs.json"
+    outside = tmp_path / "outside-context"
+    outside.mkdir()
+
+    summary = create_context_graph(folder, "App", registry=registry)
+    graph_path = Path(summary["path"])
+    context = ingest_file_context(source, graph_path, "# Context\n\nBody.\n")
+    context_path = Path(context["context_path"])
+    assert context_path.is_file()
+
+    kept = context_path.read_text(encoding="utf-8")
+    context_dir = graph_path.parent / "context"
+    shutil.rmtree(context_dir)
+    context_dir.symlink_to(outside)
+    preserved = outside / context_path.name
+    preserved.write_text(kept, encoding="utf-8")
+
+    create_context_graph(folder, "App", registry=registry, on_exists="overwrite")
+    assert preserved.is_file()
+
+
+def test_ingest_folder_markdown_overwrite_removes_owned_context_files(tmp_path):
+    folder = tmp_path / "repo"
+    folder.mkdir()
+    source = folder / "app.py"
+    source.write_text("pass\n", encoding="utf-8")
+    registry = tmp_path / "home" / "graphs.json"
+
+    ingest_folder_markdown(folder, "App", registry=registry)
+    graph_path = resolve_registered_graph("App", registry)
+    context = ingest_file_context(source, graph_path, "# Context\n\nBody.\n")
+    context_path = Path(context["context_path"])
+
+    ingest_folder_markdown(folder, "App", registry=registry, on_exists="overwrite")
+    assert not context_path.exists()
 
 
 def test_create_context_graph_rejects_bad_names_modes_and_registry(tmp_path):
