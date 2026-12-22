@@ -270,3 +270,23 @@ def test_system_one_depth_cap_omits_depth_six():
 
     assert last.id not in {item.id for item in package.nodes}
     assert adapter.calls <= 8
+
+
+def test_system_one_records_a_boundary_once_when_a_hop_returns():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    child = graph.add_node(node("child"))
+    outside = graph.add_node(node("outside"))
+    link(graph, root, child, "contains")
+    link(graph, root, outside, "calls")
+
+    class LoopAdapter:
+        def choose(self, node_id, question, choices):
+            probabilities = {choice.edge_id: 0.9 for choice in choices if choice.inside}
+            return HopDecision(probabilities=probabilities, stop_score=0.1)
+
+    package = context_search(graph, root.id, "goal", adapter=LoopAdapter())
+    exits = [edge for edge in package.boundary_edges if edge.outside_id == outside.id]
+
+    assert len(exits) == 1
+    assert package.model_call_count == 2

@@ -184,16 +184,18 @@ def _system_one_walk(graph: MemoryGraph, root_id: str, question: str, adapter: S
     interior: list[InteriorEdge] = []
     boundary: list[BoundaryEdge] = []
     seen: set[tuple[str, str, str]] = set()
+    expanded: set[str] = set()
     branches = [(root_id, 0, 0.0)]
     calls = 0
     while calls < CALL_BUDGET:
-        expandable = [branch for branch in branches if branch[1] < DEPTH_CAP]
+        expandable = [branch for branch in branches if branch[1] < DEPTH_CAP and branch[0] not in expanded]
         if not expandable:
             break
         candidates: list[tuple[float, str, IncidentChoice, str, int]] = []
         for node_id, depth, score in expandable:
-            if calls >= CALL_BUDGET:
-                break
+            if node_id in expanded or calls >= CALL_BUDGET:
+                continue
+            expanded.add(node_id)
             choices = _choices(graph, node_id, members)
             try:
                 decision = adapter.choose(node_id, question, choices)
