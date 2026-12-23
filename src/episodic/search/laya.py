@@ -42,6 +42,7 @@ class LayaSystemOneAdapter:
         task: str | None = None,
         lang: str | None = None,
         lang_guess: str | None = None,
+        halt_on_model_abstain: bool = False,
     ) -> None:
         self._conn: http.client.HTTPConnection | None = None
         if not isinstance(base_url, str):
@@ -91,6 +92,7 @@ class LayaSystemOneAdapter:
         self._api_key = cleaned_key
         self._graph = graph
         self._controls = controls
+        self._halt_on_model_abstain = halt_on_model_abstain
         self._lock = threading.Lock()
 
     @classmethod
@@ -108,6 +110,7 @@ class LayaSystemOneAdapter:
         task: str | None = None,
         lang: str | None = None,
         lang_guess: str | None = None,
+        halt_on_model_abstain: bool = False,
     ) -> LayaSystemOneAdapter:
         if timeout is None:
             raw_timeout = os.environ.get("EPISODIC_LAYA_TIMEOUT")
@@ -133,6 +136,7 @@ class LayaSystemOneAdapter:
             task=task,
             lang=lang,
             lang_guess=lang_guess,
+            halt_on_model_abstain=halt_on_model_abstain,
         )
 
     def choose(
@@ -145,6 +149,9 @@ class LayaSystemOneAdapter:
         if not inside_choices:
             return HopDecision(probabilities={}, stop_score=1.0)
 
+        alias_to_edge = {
+            str(index): choice.edge_id for index, choice in enumerate(inside_choices, start=1)
+        }
         body = _build_payload(
             node_id,
             question,
@@ -153,7 +160,11 @@ class LayaSystemOneAdapter:
             controls=self._controls,
         )
         data = self._post_json(body)
-        return _parse_response(data, {choice.edge_id for choice in inside_choices})
+        return _parse_response(
+            data,
+            alias_to_edge,
+            halt_on_model_abstain=self._halt_on_model_abstain,
+        )
 
     def _open_connection(self) -> http.client.HTTPConnection:
         if self._scheme == "https":
@@ -295,12 +306,15 @@ def _format_choice(choice: IncidentChoice, graph: MemoryGraph | None) -> str:
 
 
 def _build_state(node_id: str, question: str, graph: MemoryGraph | None) -> dict[str, object]:
-    current_node: dict[str, object] = {"id": node_id}
     node = graph.nodes.get(node_id) if graph is not None else None
-    if node is not None:
-        current_node["type"] = _clip(node.type, _MAX_TYPE_CHARS)
-        current_node["label"] = _clip(node.label, _MAX_LABEL_CHARS)
-        current_node["source_path"] = _clip(node.provenance_ref.source_path, _MAX_PATH_CHARS)
+    if node is None:
+        current_node: dict[str, object] = {"id": node_id}
+    else:
+        current_node = {
+            "type": _clip(node.type, _MAX_TYPE_CHARS),
+            "label": _clip(node.label, _MAX_LABEL_CHARS),
+            "source_path": _clip(node.provenance_ref.source_path, _MAX_PATH_CHARS),
+        }
         if node.provenance_ref.locator:
             current_node["locator"] = _clip(node.provenance_ref.locator, _MAX_LOCATOR_CHARS)
     return {
@@ -331,7 +345,7 @@ def _build_payload(
     controls: dict[str, object] | None = None,
 ) -> bytes:
     criteria = _bound_criteria(
-        {choice.edge_id: _format_choice(choice, graph) for choice in inside_choices}
+        {str(index): _format_choice(choice, graph) for index, choice in enumerate(inside_choices, start=1)}
     )
     payload: dict[str, object] = {
         "state": _build_state(node_id, question, graph),
@@ -352,7 +366,12 @@ def _build_payload(
     return json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
 
-def _parse_response(data: object, offered_ids: set[str]) -> HopDecision:
+def _parse_response(
+    data: object,
+    alias_to_edge: dict[str, str],
+    *,
+    halt_on_model_abstain: bool,
+) -> HopDecision:
     if not isinstance(data, dict):
         raise ContextSearchError("laya-router response must be a JSON object")
     answers = data.get("answers")
@@ -361,7 +380,9 @@ def _parse_response(data: object, offered_ids: set[str]) -> HopDecision:
     next_hop = answers.get("next_hop")
     if not isinstance(next_hop, dict):
         raise ContextSearchError("laya-router response missing answers.next_hop object")
-    if next_hop.get("abstain") is True or next_hop.get("abstention") == "abstained":
+    if next_hop.get("abstention") == "abstained" or (
+        halt_on_model_abstain and next_hop.get("abstain") is True
+    ):
         return HopDecision(probabilities={}, stop_score=1.0)
     stop_answer = answers.get("stop")
     if not isinstance(stop_answer, dict):
@@ -370,15 +391,16 @@ def _parse_response(data: object, offered_ids: set[str]) -> HopDecision:
     raw_probs = next_hop.get("probabilities")
     if not isinstance(raw_probs, dict):
         raise ContextSearchError("laya-router answers.next_hop missing probabilities object")
-    probabilities = {
-        edge_key: _finite_number(
+    probabilities = {}
+    for edge_key, prob in raw_probs.items():
+        real_edge_id = alias_to_edge.get(edge_key)
+        if real_edge_id is None:
+            continue
+        probabilities[real_edge_id] = _finite_number(
             prob,
             f"answers.next_hop.probabilities[{edge_key!r}]",
             error_type=ContextSearchError,
         )
-        for edge_key, prob in raw_probs.items()
-        if edge_key in offered_ids
-    }
 
     if "noul" in stop_answer and stop_answer["noul"] is not None:
         stop_score = _finite_number(stop_answer["noul"], "answers.stop.noul", error_type=ContextSearchError)
