@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import http.client
 import json
+import os
 import socket
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -515,3 +517,390 @@ def test_unreachable_port_raises_context_search_error():
     with LayaSystemOneAdapter(f"http://127.0.0.1:{closed_port}") as adapter:
         with pytest.raises(ContextSearchError):
             context_search(graph, root.id, "goal", adapter=adapter)
+
+
+def test_graph_enrichment_uses_hot_fields_only_and_never_reads_payloads(monkeypatch):
+    graph = MemoryGraph()
+    root = graph.add_node(
+        HotNode(
+            node_id("symbol", "src/auth.py", "verify_token"),
+            "symbol",
+            "verify_token",
+            Provenance("src/auth.py", "L10-L20"),
+        )
+    )
+    child = graph.add_node(
+        HotNode(
+            node_id("file", "src/tokens.py", "tokens.py"),
+            "file",
+            "tokens.py",
+            Provenance("src/tokens.py", None),
+        )
+    )
+    eid = link(graph, root, child, "contains")
+    graph.put_payload(root.id, b"SECRET_COLD_ROOT_BODY")
+    graph.put_payload(child.id, b"SECRET_COLD_CHILD_BODY")
+
+    def fail_get_payload(_node_id: str) -> bytes:
+        raise AssertionError("get_payload must not be called")
+
+    monkeypatch.setattr(graph, "get_payload", fail_get_payload)
+
+    def respond(req, handler):
+        node = req["body"]["state"]["current_node"]["id"]
+        if node == root.id:
+            return (
+                200,
+                {"answers": {"next_hop": {"probabilities": {eid: 0.9}}, "stop": {"noul": 0.1}}},
+                False,
+            )
+        return (
+            200,
+            {"answers": {"next_hop": {"probabilities": {eid: 0.05}}, "stop": {"noul": 0.95}}},
+            False,
+        )
+
+    with RecordingLayaServer(respond) as server:
+        with LayaSystemOneAdapter(server.base_url, graph=graph) as adapter:
+            package = context_search(graph, root.id, "find token logic", adapter=adapter)
+
+    assert {n.id for n in package.nodes} == {root.id, child.id}
+    assert len(server.requests) == 2
+
+    first_body = server.requests[0]["body"]
+    assert first_body["state"]["current_node"] == {
+        "id": root.id,
+        "type": "symbol",
+        "label": "verify_token",
+        "source_path": "src/auth.py",
+        "locator": "L10-L20",
+    }
+    assert first_body["questions"]["next_hop"]["criteria"] == {
+        eid: "out contains -> file tokens.py (src/tokens.py)",
+    }
+
+    second_body = server.requests[1]["body"]
+    assert second_body["state"]["current_node"] == {
+        "id": child.id,
+        "type": "file",
+        "label": "tokens.py",
+        "source_path": "src/tokens.py",
+    }
+    assert second_body["questions"]["next_hop"]["criteria"] == {
+        eid: "in contains -> symbol verify_token (src/auth.py)",
+    }
+
+    serialized_requests = json.dumps([req["body"] for req in server.requests])
+    assert "SECRET_COLD" not in serialized_requests
+
+
+def test_graph_enrichment_falls_back_when_node_missing_from_graph():
+    search_graph = MemoryGraph()
+    root = search_graph.add_node(make_node("root"))
+    child = search_graph.add_node(make_node("child"))
+    eid = link(search_graph, root, child, "contains")
+
+    partial_graph = MemoryGraph()
+    partial_graph.add_node(root)
+
+    def respond(req, handler):
+        return (
+            200,
+            {"answers": {"next_hop": {"probabilities": {eid: 0.1}}, "stop": {"noul": 0.9}}},
+            False,
+        )
+
+    with RecordingLayaServer(respond) as server:
+        with LayaSystemOneAdapter(server.base_url, graph=partial_graph) as adapter:
+            context_search(search_graph, root.id, "goal", adapter=adapter)
+
+    body = server.requests[0]["body"]
+    assert body["state"]["current_node"]["id"] == root.id
+    assert body["state"]["current_node"]["label"] == "root"
+    assert body["questions"]["next_hop"]["criteria"] == {eid: f"out contains -> {child.id}"}
+
+
+@pytest.mark.parametrize("fill", ["x", "😀"])
+def test_huge_hot_fields_and_question_bound_serialized_state_below_50000_chars(fill):
+    huge = fill * 65_000
+    graph = MemoryGraph()
+    root = graph.add_node(
+        HotNode(
+            node_id("symbol", huge, "root"),
+            "symbol",
+            huge,
+            Provenance(huge, huge),
+        )
+    )
+    child = graph.add_node(
+        HotNode(
+            node_id("file", huge, "child"),
+            "file",
+            huge,
+            Provenance(huge, None),
+        )
+    )
+    eid = link(graph, root, child, "contains")
+
+    def respond(req, handler):
+        return (
+            200,
+            {"answers": {"next_hop": {"probabilities": {eid: 0.1}}, "stop": {"noul": 0.9}}},
+            False,
+        )
+
+    with RecordingLayaServer(respond) as server:
+        with LayaSystemOneAdapter(server.base_url, graph=graph) as adapter:
+            context_search(graph, root.id, huge, adapter=adapter)
+
+    body = server.requests[0]["body"]
+    state = body["state"]
+    assert len(json.dumps(state)) < 50_000
+    assert len(json.dumps(state, ensure_ascii=False)) < 50_000
+    assert len(state["question"]) < len(huge)
+    assert len(state["current_node"]["label"]) < len(huge)
+    assert len(state["current_node"]["source_path"]) < len(huge)
+    assert len(state["current_node"]["locator"]) < len(huge)
+    assert len(body["questions"]["next_hop"]["criteria"][eid]) < 2_000
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"min_confidence": -0.1},
+        {"min_confidence": 1.5},
+        {"min_confidence": float("nan")},
+        {"min_confidence": float("inf")},
+        {"min_confidence": float("-inf")},
+        {"min_confidence": True},
+        {"min_confidence": False},
+        {"min_confidence": "0.5"},
+        {"max_len": 0},
+        {"max_len": -1},
+        {"max_len": True},
+        {"max_len": False},
+        {"max_len": 1.5},
+        {"head_max_len": 0},
+        {"head_max_len": -5},
+        {"head_max_len": True},
+        {"head_max_len": 2.0},
+        {"model": 123},
+        {"task": 123},
+        {"lang": 123},
+        {"lang_guess": 123},
+    ],
+)
+def test_init_rejects_invalid_optional_controls(kwargs):
+    with pytest.raises(ValueError):
+        LayaSystemOneAdapter("http://127.0.0.1:8000", **kwargs)
+
+
+def test_optional_controls_forwarded_when_set_and_omitted_when_none_or_blank():
+    graph = MemoryGraph()
+    root = graph.add_node(make_node("root"))
+    child = graph.add_node(make_node("child"))
+    eid = link(graph, root, child, "contains")
+
+    def respond(req, handler):
+        return (
+            200,
+            {"answers": {"next_hop": {"probabilities": {eid: 0.1}}, "stop": {"noul": 0.9}}},
+            False,
+        )
+
+    with RecordingLayaServer(respond) as server:
+        with LayaSystemOneAdapter(
+            server.base_url,
+            model="  vega-v2  ",
+            min_confidence=0.25,
+            max_len=1024,
+            head_max_len=256,
+            task=" systemone ",
+            lang="en",
+            lang_guess=" python ",
+        ) as configured:
+            context_search(graph, root.id, "goal", adapter=configured)
+
+        with LayaSystemOneAdapter(
+            server.base_url,
+            model="   ",
+            min_confidence=0,
+            max_len=1,
+            head_max_len=None,
+            task="",
+            lang=None,
+            lang_guess="  ",
+        ) as minimal:
+            context_search(graph, root.id, "goal", adapter=minimal)
+
+    first_body = server.requests[0]["body"]
+    assert first_body["model"] == "vega-v2"
+    assert first_body["min_confidence"] == 0.25
+    assert isinstance(first_body["min_confidence"], float)
+    assert first_body["max_len"] == 1024
+    assert first_body["head_max_len"] == 256
+    assert first_body["task"] == "systemone"
+    assert first_body["lang"] == "en"
+    assert first_body["lang_guess"] == "python"
+
+    second_body = server.requests[1]["body"]
+    assert set(second_body) == {"state", "questions", "min_confidence", "max_len"}
+    assert second_body["min_confidence"] == 0.0
+    assert second_body["max_len"] == 1
+
+
+def test_from_env_defaults_when_env_unset(monkeypatch):
+    for var in ("EPISODIC_LAYA_URL", "EPISODIC_LAYA_API_KEY", "EPISODIC_LAYA_MODEL", "EPISODIC_LAYA_TIMEOUT"):
+        monkeypatch.delenv(var, raising=False)
+
+    graph = MemoryGraph()
+    root = graph.add_node(make_node("root"))
+    child = graph.add_node(make_node("child"))
+    eid = link(graph, root, child, "contains")
+    captured: list[dict] = []
+
+    class FakeResponse:
+        status = 200
+        reason = "OK"
+        will_close = True
+
+        def read(self) -> bytes:
+            return json.dumps(
+                {"answers": {"next_hop": {"probabilities": {eid: 0.1}}, "stop": {"noul": 0.9}}}
+            ).encode("utf-8")
+
+    class FakeConn:
+        def __init__(self, host, port, timeout=None):
+            self._init = {"host": host, "port": port, "timeout": timeout}
+
+        def request(self, method, path, body=None, headers=None):
+            captured.append(
+                {
+                    **self._init,
+                    "method": method,
+                    "path": path,
+                    "headers": {k.lower(): v for k, v in (headers or {}).items()},
+                    "body": json.loads(body.decode("utf-8")),
+                }
+            )
+
+        def getresponse(self):
+            return FakeResponse()
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr(http.client, "HTTPConnection", FakeConn)
+
+    with LayaSystemOneAdapter.from_env() as adapter:
+        context_search(graph, root.id, "goal", adapter=adapter)
+
+    assert len(captured) == 1
+    assert captured[0]["host"] == "127.0.0.1"
+    assert captured[0]["port"] == 8000
+    assert captured[0]["timeout"] == 5.0
+    assert captured[0]["path"] == "/v1/systemone"
+    assert "authorization" not in captured[0]["headers"]
+    assert "model" not in captured[0]["body"]
+
+
+def test_from_env_reads_env_and_applies_kwarg_overrides(monkeypatch):
+    graph = MemoryGraph()
+    root = graph.add_node(make_node("root"))
+    child = graph.add_node(make_node("child"))
+    eid = link(graph, root, child, "contains")
+
+    def respond(req, handler):
+        if req["call_index"] == 0:
+            time.sleep(0.15)
+        return (
+            200,
+            {"answers": {"next_hop": {"probabilities": {eid: 0.1}}, "stop": {"noul": 0.9}}},
+            False,
+        )
+
+    with RecordingLayaServer(respond) as server:
+        monkeypatch.setenv("EPISODIC_LAYA_URL", server.base_url)
+        monkeypatch.setenv("EPISODIC_LAYA_API_KEY", "env-secret")
+        monkeypatch.setenv("EPISODIC_LAYA_MODEL", "env-model")
+        monkeypatch.setenv("EPISODIC_LAYA_TIMEOUT", "0.05")
+
+        with LayaSystemOneAdapter.from_env() as timed_out_adapter:
+            with pytest.raises(ContextSearchError):
+                context_search(graph, root.id, "goal", adapter=timed_out_adapter)
+
+        monkeypatch.setenv("EPISODIC_LAYA_TIMEOUT", "2.0")
+        with LayaSystemOneAdapter.from_env(graph=graph) as env_adapter:
+            context_search(graph, root.id, "goal", adapter=env_adapter)
+
+        with LayaSystemOneAdapter.from_env(
+            graph=graph,
+            api_key="override-secret",
+            model=None,
+            min_confidence=0.6,
+            timeout=1.5,
+        ) as override_adapter:
+            context_search(graph, root.id, "goal", adapter=override_adapter)
+
+        monkeypatch.setenv("EPISODIC_LAYA_URL", "ftp://bad.example.com")
+        monkeypatch.setenv("EPISODIC_LAYA_TIMEOUT", "not-a-float")
+        with LayaSystemOneAdapter.from_env(base_url=server.base_url, timeout=1.0) as superseded_adapter:
+            context_search(graph, root.id, "goal", adapter=superseded_adapter)
+
+    env_req = server.requests[1]
+    assert env_req["headers"].get("authorization") == "Bearer env-secret"
+    assert env_req["body"]["model"] == "env-model"
+    assert env_req["body"]["state"]["current_node"]["label"] == "root"
+
+    override_req = server.requests[2]
+    assert override_req["headers"].get("authorization") == "Bearer override-secret"
+    assert "model" not in override_req["body"]
+    assert override_req["body"]["min_confidence"] == 0.6
+
+    superseded_req = server.requests[3]
+    assert superseded_req["body"]["state"]["current_node"] == {"id": root.id}
+
+
+@pytest.mark.parametrize("bad_url", ["", "   ", "not-a-url", "ftp://127.0.0.1:8000"])
+def test_from_env_rejects_invalid_url(monkeypatch, bad_url):
+    monkeypatch.setenv("EPISODIC_LAYA_URL", bad_url)
+    with pytest.raises(ValueError):
+        LayaSystemOneAdapter.from_env()
+
+
+@pytest.mark.parametrize("bad_timeout", ["", "   ", "abc", "0", "-1.5", "nan", "inf", "-inf"])
+def test_from_env_rejects_invalid_timeout(monkeypatch, bad_timeout):
+    monkeypatch.setenv("EPISODIC_LAYA_URL", "http://127.0.0.1:8000")
+    monkeypatch.setenv("EPISODIC_LAYA_TIMEOUT", bad_timeout)
+    with pytest.raises(ValueError):
+        LayaSystemOneAdapter.from_env()
+
+
+@pytest.mark.skipif(
+    os.environ.get("EPISODIC_LAYA_LIVE_TEST") != "1",
+    reason="set EPISODIC_LAYA_LIVE_TEST=1 to run live laya-router smoke test",
+)
+def test_live_laya_router_smoke():
+    graph = MemoryGraph()
+    root = graph.add_node(
+        HotNode(node_id("directory", "src", "src"), "directory", "src", Provenance("src", None))
+    )
+    auth = graph.add_node(
+        HotNode(node_id("file", "src/auth.py", "auth.py"), "file", "auth.py", Provenance("src/auth.py", None))
+    )
+    readme = graph.add_node(
+        HotNode(node_id("file", "README.md", "README.md"), "file", "README.md", Provenance("README.md", None))
+    )
+    link(graph, root, auth, "contains")
+    link(graph, root, readme, "contains")
+
+    with LayaSystemOneAdapter.from_env(graph=graph) as adapter:
+        package = context_search(graph, root.id, "where is authentication implemented?", adapter=adapter)
+
+    assert package.strategy == "system_one_hop_choice"
+    assert package.model_call_count >= 1
+    assert root in package.nodes
+
+
+
+

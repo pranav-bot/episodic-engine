@@ -5,12 +5,22 @@ from __future__ import annotations
 import http.client
 import json
 import math
+import os
+from typing import Any
 from urllib.parse import urlsplit
 
+from episodic.model.adjacency import MemoryGraph
 from episodic.search.context import ContextSearchError, HopDecision, IncidentChoice
 
 _NEXT_HOP_INSTRUCTIONS = "Select the most relevant incident edge to traverse next for the question."
 _STOP_INSTRUCTIONS = "Is the context gathered at this node already sufficient to stop traversing?"
+_MAX_STATE_CHARS = 45_000
+_MAX_QUESTION_CHARS = 2_000
+_MAX_TYPE_CHARS = 128
+_MAX_LABEL_CHARS = 512
+_MAX_PATH_CHARS = 512
+_MAX_LOCATOR_CHARS = 512
+_MAX_CRITERION_CHARS = 1_024
 
 
 class LayaSystemOneAdapter:
@@ -21,7 +31,15 @@ class LayaSystemOneAdapter:
         base_url: str = "http://127.0.0.1:8000",
         *,
         api_key: str | None = None,
+        graph: MemoryGraph | None = None,
         timeout: float = 5.0,
+        model: str | None = None,
+        min_confidence: float | None = None,
+        max_len: int | None = None,
+        head_max_len: int | None = None,
+        task: str | None = None,
+        lang: str | None = None,
+        lang_guess: str | None = None,
     ) -> None:
         if not isinstance(base_url, str):
             raise ValueError("base_url must be a string")
@@ -33,19 +51,57 @@ class LayaSystemOneAdapter:
         port = parsed.port
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("timeout must be a finite positive number")
-        if api_key is not None and not isinstance(api_key, str):
-            raise ValueError("api_key must be a string or None")
+        cleaned_key = _optional_str(api_key, "api_key")
+        if cleaned_key is not None and any(ch in cleaned_key for ch in ("\r", "\n")):
+            raise ValueError("api_key must not contain newlines")
+
+        controls: dict[str, object] = {}
+        for key, normalized in (
+            ("model", _optional_str(model, "model")),
+            ("min_confidence", _optional_confidence(min_confidence)),
+            ("max_len", _optional_positive_int(max_len, "max_len")),
+            ("head_max_len", _optional_positive_int(head_max_len, "head_max_len")),
+            ("task", _optional_str(task, "task")),
+            ("lang", _optional_str(lang, "lang")),
+            ("lang_guess", _optional_str(lang_guess, "lang_guess")),
+        ):
+            if normalized is not None:
+                controls[key] = normalized
 
         self._scheme = parsed.scheme
         self._host = parsed.hostname
         self._port = port
         self._path = f"{parsed.path.rstrip('/')}/v1/systemone"
         self._timeout = float(timeout)
-        stripped_key = api_key.strip() if api_key is not None else ""
-        if any(ch in stripped_key for ch in ("\r", "\n")):
-            raise ValueError("api_key must not contain newlines")
-        self._api_key = stripped_key or None
+        self._api_key = cleaned_key
+        self._graph = graph
+        self._controls = controls
         self._conn: http.client.HTTPConnection | None = None
+
+    @classmethod
+    def from_env(
+        cls,
+        *,
+        graph: MemoryGraph | None = None,
+        **overrides: Any,
+    ) -> LayaSystemOneAdapter:
+        kwargs: dict[str, Any] = {
+            "base_url": os.environ.get("EPISODIC_LAYA_URL", "http://127.0.0.1:8000"),
+            "api_key": os.environ.get("EPISODIC_LAYA_API_KEY"),
+            "model": os.environ.get("EPISODIC_LAYA_MODEL"),
+            "graph": graph,
+        }
+        if "timeout" not in overrides:
+            raw_timeout = os.environ.get("EPISODIC_LAYA_TIMEOUT")
+            if raw_timeout is None:
+                kwargs["timeout"] = 5.0
+            else:
+                try:
+                    kwargs["timeout"] = float(raw_timeout)
+                except ValueError as exc:
+                    raise ValueError("EPISODIC_LAYA_TIMEOUT must be a finite positive float") from exc
+        kwargs.update(overrides)
+        return cls(**kwargs)
 
     def choose(
         self,
@@ -57,7 +113,13 @@ class LayaSystemOneAdapter:
         if not inside_choices:
             return HopDecision(probabilities={}, stop_score=1.0)
 
-        body = _build_payload(node_id, question, inside_choices)
+        body = _build_payload(
+            node_id,
+            question,
+            inside_choices,
+            graph=self._graph,
+            controls=self._controls,
+        )
         data = self._post_json(body)
         return _parse_response(data, {choice.edge_id for choice in inside_choices})
 
@@ -120,20 +182,92 @@ class LayaSystemOneAdapter:
         self.close()
 
 
-def _build_payload(node_id: str, question: str, inside_choices: list[IncidentChoice]) -> bytes:
-    payload = {
-        "state": {
-            "question": question,
-            "current_node": {"id": node_id},
-        },
+def _optional_str(value: str | None, field: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"{field} must be a string or None")
+    return value.strip() or None
+
+
+def _optional_confidence(value: float | None) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("min_confidence must be a finite number in [0.0, 1.0]")
+    number = float(value)
+    if not math.isfinite(number) or not (0.0 <= number <= 1.0):
+        raise ValueError("min_confidence must be a finite number in [0.0, 1.0]")
+    return number
+
+
+def _optional_positive_int(value: int | None, field: str) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{field} must be a positive integer")
+    return value
+
+
+def _clip(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    return text[:limit] if limit <= 3 else f"{text[: limit - 3]}..."
+
+
+def _format_choice(choice: IncidentChoice, graph: MemoryGraph | None) -> str:
+    other = graph.nodes.get(choice.other_id) if graph is not None else None
+    if other is None:
+        return _clip(f"{choice.direction} {choice.edge_type} -> {choice.other_id}", _MAX_CRITERION_CHARS)
+    other_type = _clip(other.type, _MAX_TYPE_CHARS)
+    other_label = _clip(other.label, _MAX_LABEL_CHARS)
+    other_path = _clip(other.provenance_ref.source_path, _MAX_PATH_CHARS)
+    suffix = f" ({other_path})" if other_path else ""
+    return _clip(f"{choice.direction} {choice.edge_type} -> {other_type} {other_label}{suffix}", _MAX_CRITERION_CHARS)
+
+
+def _build_state(node_id: str, question: str, graph: MemoryGraph | None) -> dict[str, object]:
+    current_node: dict[str, object] = {"id": node_id}
+    node = graph.nodes.get(node_id) if graph is not None else None
+    if node is not None:
+        current_node["type"] = _clip(node.type, _MAX_TYPE_CHARS)
+        current_node["label"] = _clip(node.label, _MAX_LABEL_CHARS)
+        current_node["source_path"] = _clip(node.provenance_ref.source_path, _MAX_PATH_CHARS)
+        if node.provenance_ref.locator:
+            current_node["locator"] = _clip(node.provenance_ref.locator, _MAX_LOCATOR_CHARS)
+    state: dict[str, object] = {
+        "question": _clip(question, _MAX_QUESTION_CHARS),
+        "current_node": current_node,
+    }
+    while len(json.dumps(state)) > _MAX_STATE_CHARS:
+        candidates: list[tuple[dict[str, object], str, str]] = [
+            (state, "question", str(state["question"])),
+        ]
+        for key, value in current_node.items():
+            if isinstance(value, str):
+                candidates.append((current_node, key, value))
+        target, key, longest = max(candidates, key=lambda item: len(item[2]))
+        if len(longest) <= 16:
+            break
+        target[key] = _clip(longest, max(16, len(longest) // 2))
+    return state
+
+
+def _build_payload(
+    node_id: str,
+    question: str,
+    inside_choices: list[IncidentChoice],
+    *,
+    graph: MemoryGraph | None = None,
+    controls: dict[str, object] | None = None,
+) -> bytes:
+    payload: dict[str, object] = {
+        "state": _build_state(node_id, question, graph),
         "questions": {
             "next_hop": {
                 "type": "choice",
                 "instructions": _NEXT_HOP_INSTRUCTIONS,
-                "criteria": {
-                    choice.edge_id: f"{choice.direction} {choice.edge_type} -> {choice.other_id}"
-                    for choice in inside_choices
-                },
+                "criteria": {choice.edge_id: _format_choice(choice, graph) for choice in inside_choices},
             },
             "stop": {
                 "type": "noul",
@@ -141,6 +275,8 @@ def _build_payload(node_id: str, question: str, inside_choices: list[IncidentCho
             },
         },
     }
+    if controls:
+        payload.update(controls)
     return json.dumps(payload).encode("utf-8")
 
 
