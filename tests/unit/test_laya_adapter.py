@@ -35,10 +35,12 @@ def make_two_node_graph() -> tuple[MemoryGraph, HotNode, HotNode, str]:
 
 
 def stop_response(eid: str, *, edge_prob: float = 0.1, stop_noul: float = 0.9):
-    def respond(_req, _handler):
+    def respond(req, _handler):
+        criteria = req["body"]["questions"]["next_hop"]["criteria"]
+        key = next(iter(criteria), eid)
         return (
             200,
-            {"answers": {"next_hop": {"probabilities": {eid: edge_prob}}, "stop": {"noul": stop_noul}}},
+            {"answers": {"next_hop": {"probabilities": {key: edge_prob}}, "stop": {"noul": stop_noul}}},
             False,
         )
 
@@ -200,14 +202,18 @@ def test_hop_selection_request_contract_keepalive_and_close():
     def respond(req, handler):
         node = req["body"]["state"]["current_node"]["id"]
         criteria = req["body"]["questions"]["next_hop"]["criteria"]
+
+        def score(preferred: str) -> dict[str, float]:
+            return {key: (0.9 if preferred in text else 0.05) for key, text in criteria.items()}
+
         if node == root.id:
-            probs = {eid: (0.9 if eid == root_to_child else 0.05) for eid in criteria}
+            probs = score(child.id)
             stop = 0.2
         elif node == child.id:
-            probs = {eid: (0.95 if eid == child_to_grandchild else 0.05) for eid in criteria}
+            probs = score(grandchild.id)
             stop = 0.2
         else:
-            probs = {eid: 0.1 for eid in criteria}
+            probs = {key: 0.1 for key in criteria}
             stop = 0.8
         return (
             200,
@@ -244,14 +250,12 @@ def test_hop_selection_request_contract_keepalive_and_close():
     assert first["headers"]["content-type"] == "application/json"
     assert set(first["body"]) == {"state", "questions"}
     assert first["body"]["state"] == {"question": "find grandchild", "current_node": {"id": root.id}}
-    assert first["body"]["questions"]["next_hop"] == {
-        "type": "choice",
-        "instructions": "Select the most relevant incident edge to traverse next for the question.",
-        "criteria": {
-            root_to_child: f"out contains -> {child.id}",
-            root_to_distractor: f"out contains -> {distractor.id}",
-        },
-    }
+    assert first["body"]["questions"]["next_hop"]["type"] == "choice"
+    assert first["body"]["questions"]["next_hop"]["instructions"].startswith("Select the most relevant")
+    assert first["body"]["questions"]["next_hop"]["criteria"].keys() == {"1", "2"}
+    assert root_to_child not in first["body"]["questions"]["next_hop"]["criteria"]
+    assert child.id in "".join(first["body"]["questions"]["next_hop"]["criteria"].values())
+    assert distractor.id in "".join(first["body"]["questions"]["next_hop"]["criteria"].values())
     assert first["body"]["questions"]["stop"] == {
         "type": "noul",
         "instructions": "Is the context gathered at this node already sufficient to stop traversing?",
@@ -283,28 +287,61 @@ def test_authorization_header_handling(api_key, expected_auth):
 @pytest.mark.parametrize(
     "next_hop_payload",
     [
-        {"abstain": True, "probabilities": {}},
         {"abstention": "abstained", "probabilities": {}},
-        {"abstain": True},
         {"abstention": "abstained"},
     ],
 )
-def test_next_hop_abstention_halts_branch_expansion(next_hop_payload):
-    graph, root, _child, eid = make_two_node_graph()
-    payload = dict(next_hop_payload)
-    if "probabilities" in payload:
-        payload["probabilities"] = {eid: 0.99}
+def test_confidence_gate_abstention_halts_branch_expansion(next_hop_payload):
+    graph, root, child, _eid = make_two_node_graph()
 
     def respond(req, handler):
-        return (200, {"answers": {"next_hop": payload, "stop": {"noul": 0.0}}}, False)
+        alias = next(iter(req["body"]["questions"]["next_hop"]["criteria"]))
+        hop = dict(next_hop_payload)
+        hop["probabilities"] = {alias: 0.99}
+        return (200, {"answers": {"next_hop": hop, "stop": {"noul": 0.0}}}, False)
 
     with RecordingLayaServer(respond) as server:
         with LayaSystemOneAdapter(server.base_url) as adapter:
             package = context_search(graph, root.id, "goal", adapter=adapter)
 
     assert [n.id for n in package.nodes] == [root.id]
+    assert child.id not in {n.id for n in package.nodes}
     assert package.interior_edges == ()
     assert package.model_call_count == 1
+
+
+def test_conformal_abstain_continues_unless_opted_in():
+    graph, root, child, _eid = make_two_node_graph()
+
+    def respond(req, handler):
+        criteria = req["body"]["questions"]["next_hop"]["criteria"]
+        alias = next(iter(criteria))
+        node = req["body"]["state"]["current_node"].get("id")
+        if node == root.id:
+            return (
+                200,
+                {
+                    "answers": {
+                        "next_hop": {"probabilities": {alias: 0.9}, "abstain": True},
+                        "stop": {"noul": 0.1},
+                    }
+                },
+                False,
+            )
+        return (
+            200,
+            {"answers": {"next_hop": {"probabilities": {alias: 0.05}}, "stop": {"noul": 0.95}}},
+            False,
+        )
+
+    with RecordingLayaServer(respond) as server:
+        with LayaSystemOneAdapter(server.base_url) as adapter:
+            continued = context_search(graph, root.id, "goal", adapter=adapter)
+        with LayaSystemOneAdapter(server.base_url, halt_on_model_abstain=True) as strict:
+            halted = context_search(graph, root.id, "goal", adapter=strict)
+
+    assert {n.id for n in continued.nodes} == {root.id, child.id}
+    assert [n.id for n in halted.nodes] == [root.id]
 
 
 def test_stop_abstain_true_with_valid_noul_does_not_block_traversal():
@@ -313,11 +350,13 @@ def test_stop_abstain_true_with_valid_noul_does_not_block_traversal():
     def respond(req, handler):
         node = req["body"]["state"]["current_node"]["id"]
         if node == root.id:
+            criteria = req["body"]["questions"]["next_hop"]["criteria"]
+            alias = next(iter(criteria))
             return (
                 200,
                 {
                     "answers": {
-                        "next_hop": {"probabilities": {eid: 0.8}, "abstain": False, "abstention": "none"},
+                        "next_hop": {"probabilities": {alias: 0.8}, "abstain": False, "abstention": "none"},
                         "stop": {"noul": 0.1, "abstain": True, "abstention": "abstained"},
                     }
                 },
@@ -327,7 +366,11 @@ def test_stop_abstain_true_with_valid_noul_does_not_block_traversal():
             200,
             {
                 "answers": {
-                    "next_hop": {"probabilities": {eid: 0.1}},
+                    "next_hop": {
+                        "probabilities": {
+                            next(iter(req["body"]["questions"]["next_hop"]["criteria"])): 0.1
+                        }
+                    },
                     "stop": {"noul": 0.9, "abstain": True},
                 }
             },
@@ -356,11 +399,13 @@ def test_strict_and_fallback_stop_shapes_and_unoffered_edge_filtering(stop_paylo
     def respond(req, handler):
         node = req["body"]["state"]["current_node"]["id"]
         if node == root.id:
+            criteria = req["body"]["questions"]["next_hop"]["criteria"]
+            alias = next(iter(criteria))
             return (
                 200,
                 {
                     "answers": {
-                        "next_hop": {"probabilities": {eid: 0.9, "invented_edge": 0.99}},
+                        "next_hop": {"probabilities": {alias: 0.9, "invented_edge": 0.99}},
                         "stop": stop_payload,
                     }
                 },
@@ -484,8 +529,8 @@ def test_http_error_statuses_raise_without_retry_or_fallback(status):
     ],
 )
 def test_malformed_json_and_invalid_fields_raise_context_search_error(raw_payload):
-    graph, root, _child, eid = make_two_node_graph()
-    body = raw_payload.replace("__eid__", eid)
+    graph, root, _child, _eid = make_two_node_graph()
+    body = raw_payload.replace("__eid__", "1")
 
     with RecordingLayaServer(lambda req, handler: (200, body, False)) as server:
         with LayaSystemOneAdapter(server.base_url) as adapter:
@@ -549,16 +594,17 @@ def test_graph_enrichment_uses_hot_fields_only_and_never_reads_payloads(monkeypa
     monkeypatch.setattr(graph, "get_payload", fail_get_payload)
 
     def respond(req, handler):
-        node = req["body"]["state"]["current_node"]["id"]
-        if node == root.id:
+        label = req["body"]["state"]["current_node"]["label"]
+        alias = next(iter(req["body"]["questions"]["next_hop"]["criteria"]))
+        if label == "verify_token":
             return (
                 200,
-                {"answers": {"next_hop": {"probabilities": {eid: 0.9}}, "stop": {"noul": 0.1}}},
+                {"answers": {"next_hop": {"probabilities": {alias: 0.9}}, "stop": {"noul": 0.1}}},
                 False,
             )
         return (
             200,
-            {"answers": {"next_hop": {"probabilities": {eid: 0.05}}, "stop": {"noul": 0.95}}},
+            {"answers": {"next_hop": {"probabilities": {alias: 0.05}}, "stop": {"noul": 0.95}}},
             False,
         )
 
@@ -570,26 +616,26 @@ def test_graph_enrichment_uses_hot_fields_only_and_never_reads_payloads(monkeypa
     assert len(server.requests) == 2
 
     first_body = server.requests[0]["body"]
+    assert "id" not in first_body["state"]["current_node"]
     assert first_body["state"]["current_node"] == {
-        "id": root.id,
         "type": "symbol",
         "label": "verify_token",
         "source_path": "src/auth.py",
         "locator": "L10-L20",
     }
     assert first_body["questions"]["next_hop"]["criteria"] == {
-        eid: "out contains -> file tokens.py (src/tokens.py)",
+        "1": "out contains -> file tokens.py (src/tokens.py)",
     }
 
     second_body = server.requests[1]["body"]
+    assert "id" not in second_body["state"]["current_node"]
     assert second_body["state"]["current_node"] == {
-        "id": child.id,
         "type": "file",
         "label": "tokens.py",
         "source_path": "src/tokens.py",
     }
     assert second_body["questions"]["next_hop"]["criteria"] == {
-        eid: "in contains -> symbol verify_token (src/auth.py)",
+        "1": "in contains -> symbol verify_token (src/auth.py)",
     }
 
     serialized_requests = json.dumps([req["body"] for req in server.requests])
@@ -606,9 +652,10 @@ def test_graph_enrichment_falls_back_when_node_missing_from_graph():
     partial_graph.add_node(root)
 
     def respond(req, handler):
+        alias = next(iter(req["body"]["questions"]["next_hop"]["criteria"]))
         return (
             200,
-            {"answers": {"next_hop": {"probabilities": {eid: 0.1}}, "stop": {"noul": 0.9}}},
+            {"answers": {"next_hop": {"probabilities": {alias: 0.1}}, "stop": {"noul": 0.9}}},
             False,
         )
 
@@ -617,9 +664,9 @@ def test_graph_enrichment_falls_back_when_node_missing_from_graph():
             context_search(search_graph, root.id, "goal", adapter=adapter)
 
     body = server.requests[0]["body"]
-    assert body["state"]["current_node"]["id"] == root.id
+    assert "id" not in body["state"]["current_node"]
     assert body["state"]["current_node"]["label"] == "root"
-    assert body["questions"]["next_hop"]["criteria"] == {eid: f"out contains -> {child.id}"}
+    assert body["questions"]["next_hop"]["criteria"] == {"1": f"out contains -> {child.id}"}
 
 
 @pytest.mark.parametrize("fill", ["x", "😀"])
@@ -645,9 +692,10 @@ def test_huge_hot_fields_and_question_bound_serialized_state_below_50000_chars(f
     eid = link(graph, root, child, "contains")
 
     def respond(req, handler):
+        alias = next(iter(req["body"]["questions"]["next_hop"]["criteria"]))
         return (
             200,
-            {"answers": {"next_hop": {"probabilities": {eid: 0.1}}, "stop": {"noul": 0.9}}},
+            {"answers": {"next_hop": {"probabilities": {alias: 0.1}}, "stop": {"noul": 0.9}}},
             False,
         )
 
@@ -663,7 +711,7 @@ def test_huge_hot_fields_and_question_bound_serialized_state_below_50000_chars(f
     assert len(state["current_node"]["label"]) < len(huge)
     assert len(state["current_node"]["source_path"]) < len(huge)
     assert len(state["current_node"]["locator"]) < len(huge)
-    assert len(body["questions"]["next_hop"]["criteria"][eid]) < 2_000
+    assert len(body["questions"]["next_hop"]["criteria"]["1"]) < 2_000
 
 
 def test_high_fanout_node_bounds_serialized_state_and_criteria_below_50000_chars():
@@ -700,7 +748,8 @@ def test_high_fanout_node_bounds_serialized_state_and_criteria_below_50000_chars
     req = server.requests[0]
     state = req["body"]["state"]
     criteria = req["body"]["questions"]["next_hop"]["criteria"]
-    assert set(criteria) == set(edge_ids)
+    assert set(criteria) == {str(index) for index in range(1, 71)}
+    assert edge_ids[0] not in criteria
     assert len(json.dumps(state, ensure_ascii=False)) < 50_000
     assert len(json.dumps(criteria, ensure_ascii=False)) < 50_000
     assert "😀" in req["raw_text"]
@@ -896,18 +945,26 @@ def test_live_laya_router_smoke():
     auth = graph.add_node(
         HotNode(node_id("file", "src/auth.py", "auth.py"), "file", "auth.py", Provenance("src/auth.py", None))
     )
+    billing = graph.add_node(
+        HotNode(node_id("file", "src/billing.py", "billing.py"), "file", "billing.py", Provenance("src/billing.py", None))
+    )
     readme = graph.add_node(
         HotNode(node_id("file", "README.md", "README.md"), "file", "README.md", Provenance("README.md", None))
     )
+    login = graph.add_node(
+        HotNode(node_id("symbol", "src/auth.py", "login"), "symbol", "login", Provenance("src/auth.py", "login"))
+    )
     link(graph, root, auth, "contains")
+    link(graph, root, billing, "contains")
     link(graph, root, readme, "contains")
+    link(graph, auth, login, "contains")
 
     with LayaSystemOneAdapter.from_env(graph=graph) as adapter:
-        package = context_search(graph, root.id, "where is authentication implemented?", adapter=adapter)
+        package = context_search(graph, root.id, "where is authentication login implemented?", adapter=adapter)
 
     assert package.strategy == "system_one_hop_choice"
-    assert package.model_call_count >= 1
-    assert root in package.nodes
+    assert package.model_call_count >= 2
+    assert auth in package.nodes
 
 
 
