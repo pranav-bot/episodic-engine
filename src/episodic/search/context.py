@@ -87,13 +87,12 @@ def context_search(
 ) -> ContextPackage:
     if graph is None:
         raise ContextSearchError("context graph is missing")
-    if not isinstance(question, str) or question.strip() == "":
-        raise ContextSearchError("question is empty")
+    question = _require_non_empty_text(question, "question is empty")
     if strategy not in (None, ALGORITHMIC_WALK, SYSTEM_ONE_HOP_CHOICE):
         raise ContextSearchError("strategy is unknown")
     if strategy == SYSTEM_ONE_HOP_CHOICE and adapter is None:
         raise ContextSearchError("system one hop choice needs a model")
-    allowed_edges = _allowed_edge_types(edge_types)
+    allowed_edge_types = _allowed_edge_types(edge_types)
     now = clock or time.perf_counter
     started = now()
     search_question = question
@@ -106,11 +105,11 @@ def context_search(
     members = _subtree(graph, root_id)
     if strategy == SYSTEM_ONE_HOP_CHOICE or (strategy is None and adapter is not None):
         nodes, interior, boundary, calls = _system_one_walk(
-            graph, root_id, search_question, adapter, members, allowed_edges
+            graph, root_id, search_question, adapter, members, allowed_edge_types
         )
         strategy_name = SYSTEM_ONE_HOP_CHOICE
     else:
-        nodes, interior, boundary = _algorithmic_walk(graph, root_id, members, allowed_edges)
+        nodes, interior, boundary = _algorithmic_walk(graph, root_id, members, allowed_edge_types)
         calls = 0
         strategy_name = ALGORITHMIC_WALK
     return ContextPackage(
@@ -124,6 +123,12 @@ def context_search(
     )
 
 
+def _require_non_empty_text(value: object, message: str) -> str:
+    if not isinstance(value, str) or value.strip() == "":
+        raise ContextSearchError(message)
+    return value
+
+
 def _interpret_question(interpreter: QuestionInterpreter, question: str, root_id: str) -> str:
     try:
         interpreted = interpreter.interpret(question, root_id)
@@ -131,9 +136,7 @@ def _interpret_question(interpreter: QuestionInterpreter, question: str, root_id
         raise
     except Exception as exc:
         raise ContextSearchError("question interpretation failed") from exc
-    if not isinstance(interpreted, str) or interpreted.strip() == "":
-        raise ContextSearchError("interpreted question is empty")
-    return interpreted
+    return _require_non_empty_text(interpreted, "interpreted question is empty")
 
 
 def _allowed_edge_types(edge_types: Iterable[str] | None) -> frozenset[str]:

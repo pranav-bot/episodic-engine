@@ -352,7 +352,7 @@ def test_invalid_edge_types_fail_before_walking_or_calling_adapter(bad_edge_type
     assert graph.get_payload(root.id) == b"secret"
 
 
-def test_algorithmic_walk_filters_by_edge_types_and_stays_deterministic():
+def _edge_filter_graph() -> tuple[MemoryGraph, HotNode, HotNode, HotNode, HotNode]:
     graph = MemoryGraph()
     parent = graph.add_node(node("parent"))
     root = graph.add_node(node("root"))
@@ -367,6 +367,11 @@ def test_algorithmic_walk_filters_by_edge_types_and_stays_deterministic():
     link(graph, child, grandchild, "contains")
     link(graph, root, outside_call, "calls")
     link(graph, root, outside_import, "imports")
+    return graph, root, child, outside_call, outside_import
+
+
+def test_algorithmic_walk_filters_by_edge_types_and_stays_deterministic():
+    graph, root, child, outside_call, outside_import = _edge_filter_graph()
 
     calls_only = context_search(graph, root.id, "goal", edge_types=["calls"])
 
@@ -415,20 +420,7 @@ def test_contains_cycle_fails_even_when_edge_types_omits_contains():
 
 
 def test_system_one_filters_choices_interior_and_boundary_by_edge_types():
-    graph = MemoryGraph()
-    parent = graph.add_node(node("parent"))
-    root = graph.add_node(node("root"))
-    child = graph.add_node(node("child"))
-    grandchild = graph.add_node(node("grandchild"))
-    outside_call = graph.add_node(node("outside_call"))
-    outside_import = graph.add_node(node("outside_import"))
-    link(graph, parent, root, "contains")
-    link(graph, root, child, "contains")
-    link(graph, root, child, "calls")
-    link(graph, root, child, "imports")
-    link(graph, child, grandchild, "contains")
-    link(graph, root, outside_call, "calls")
-    link(graph, root, outside_import, "imports")
+    graph, root, child, outside_call, outside_import = _edge_filter_graph()
 
     class GreedyAdapter:
         def __init__(self):
@@ -502,7 +494,7 @@ class FakeInterpreter:
         return self.rewritten  # type: ignore[return-value]
 
 
-def test_interpreter_runs_once_passes_prompt_to_hops_and_preserves_question():
+def test_interpreter_runs_once_passes_question_to_hops_and_preserves_original():
     graph = MemoryGraph()
     root = graph.add_node(node("root"))
     child = graph.add_node(node("child"))
