@@ -292,19 +292,20 @@ def test_authorization_header_handling(api_key, expected_auth):
     ],
 )
 def test_confidence_gate_abstention_halts_branch_expansion(next_hop_payload):
-    graph, root, _child, eid = make_two_node_graph()
-    payload = dict(next_hop_payload)
-    if "probabilities" in payload:
-        payload["probabilities"] = {eid: 0.99}
+    graph, root, child, _eid = make_two_node_graph()
 
     def respond(req, handler):
-        return (200, {"answers": {"next_hop": payload, "stop": {"noul": 0.0}}}, False)
+        alias = next(iter(req["body"]["questions"]["next_hop"]["criteria"]))
+        hop = dict(next_hop_payload)
+        hop["probabilities"] = {alias: 0.99}
+        return (200, {"answers": {"next_hop": hop, "stop": {"noul": 0.0}}}, False)
 
     with RecordingLayaServer(respond) as server:
         with LayaSystemOneAdapter(server.base_url) as adapter:
             package = context_search(graph, root.id, "goal", adapter=adapter)
 
     assert [n.id for n in package.nodes] == [root.id]
+    assert child.id not in {n.id for n in package.nodes}
     assert package.interior_edges == ()
     assert package.model_call_count == 1
 
