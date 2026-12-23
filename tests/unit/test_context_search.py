@@ -310,3 +310,171 @@ def test_over_five_seconds_fails_with_no_package():
     root = graph.add_node(node("root"))
     with pytest.raises(ContextSearchError):
         context_search(graph, root.id, "goal", clock=clock_at(0.0, 5.01))
+
+
+@pytest.mark.parametrize(
+    "bad_edge_types",
+    [
+        "calls",
+        b"calls",
+        "",
+        42,
+        [],
+        set(),
+        (),
+        (kind for kind in ()),
+        ["unknown"],
+        ["calls", "unknown"],
+        ["CALLS"],
+    ],
+)
+def test_invalid_edge_types_fail_before_walking_or_calling_adapter(bad_edge_types):
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    child = graph.add_node(node("child"))
+    link(graph, root, child, "contains")
+    graph.put_payload(root.id, b"secret")
+    adapter = FakeAdapter({})
+
+    with pytest.raises(ContextSearchError):
+        context_search(graph, root.id, "goal", adapter=adapter, edge_types=bad_edge_types)
+
+    assert adapter.calls == []
+    assert graph.get_payload(root.id) == b"secret"
+
+
+def test_algorithmic_walk_filters_by_edge_types_and_stays_deterministic():
+    graph = MemoryGraph()
+    parent = graph.add_node(node("parent"))
+    root = graph.add_node(node("root"))
+    child = graph.add_node(node("child"))
+    grandchild = graph.add_node(node("grandchild"))
+    outside_call = graph.add_node(node("outside_call"))
+    outside_import = graph.add_node(node("outside_import"))
+    link(graph, parent, root, "contains")
+    link(graph, root, child, "contains")
+    link(graph, root, child, "calls")
+    link(graph, root, child, "imports")
+    link(graph, child, grandchild, "contains")
+    link(graph, root, outside_call, "calls")
+    link(graph, root, outside_import, "imports")
+
+    calls_only = context_search(graph, root.id, "goal", edge_types=["calls"])
+
+    assert [item.id for item in calls_only.nodes] == [root.id, child.id]
+    assert [(edge.type, edge.source_id, edge.target_id, edge.destination_depth) for edge in calls_only.interior_edges] == [
+        ("calls", root.id, child.id, 1)
+    ]
+    assert [(edge.type, edge.inside_id, edge.outside_id) for edge in calls_only.boundary_edges] == [
+        ("calls", root.id, outside_call.id)
+    ]
+    assert calls_only.model_call_count == 0
+
+    from_generator = context_search(
+        graph,
+        root.id,
+        "goal",
+        edge_types=(kind for kind in ("imports", "calls")),
+    )
+    from_list = context_search(graph, root.id, "goal", edge_types=["calls", "imports"])
+
+    assert from_generator == from_list
+    assert [(edge.type, edge.target_id) for edge in from_list.interior_edges] == [
+        ("calls", child.id),
+        ("imports", child.id),
+    ]
+    assert [(edge.type, edge.outside_id) for edge in from_list.boundary_edges] == [
+        ("calls", outside_call.id),
+        ("imports", outside_import.id),
+    ]
+
+
+def test_contains_cycle_fails_even_when_edge_types_omits_contains():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    child = graph.add_node(node("child"))
+    link(graph, root, child, "contains")
+    link(graph, child, root, "contains")
+    link(graph, root, child, "calls")
+    adapter = FakeAdapter({})
+
+    with pytest.raises(ContextSearchError):
+        context_search(graph, root.id, "goal", edge_types=["calls"])
+    with pytest.raises(ContextSearchError):
+        context_search(graph, root.id, "goal", adapter=adapter, edge_types=["calls"])
+    assert adapter.calls == []
+
+
+def test_system_one_filters_choices_interior_and_boundary_by_edge_types():
+    graph = MemoryGraph()
+    parent = graph.add_node(node("parent"))
+    root = graph.add_node(node("root"))
+    child = graph.add_node(node("child"))
+    grandchild = graph.add_node(node("grandchild"))
+    outside_call = graph.add_node(node("outside_call"))
+    outside_import = graph.add_node(node("outside_import"))
+    link(graph, parent, root, "contains")
+    link(graph, root, child, "contains")
+    link(graph, root, child, "calls")
+    link(graph, root, child, "imports")
+    link(graph, child, grandchild, "contains")
+    link(graph, root, outside_call, "calls")
+    link(graph, root, outside_import, "imports")
+
+    class GreedyAdapter:
+        def __init__(self):
+            self.calls = []
+
+        def choose(self, node_id, question, choices):
+            self.calls.append((node_id, question, choices))
+            return HopDecision(
+                probabilities={choice.edge_id: 0.9 for choice in choices if choice.inside},
+                stop_score=0.1,
+            )
+
+    adapter = GreedyAdapter()
+    package = context_search(graph, root.id, "goal", adapter=adapter, edge_types=["calls"])
+
+    assert [item.id for item in package.nodes] == [root.id, child.id]
+    assert [(edge.type, edge.source_id, edge.target_id, edge.destination_depth) for edge in package.interior_edges] == [
+        ("calls", root.id, child.id, 1)
+    ]
+    assert [(edge.type, edge.inside_id, edge.outside_id) for edge in package.boundary_edges] == [
+        ("calls", root.id, outside_call.id)
+    ]
+    assert {(choice.edge_type, choice.other_id, choice.inside) for choice in adapter.calls[0][2]} == {
+        ("calls", child.id, True),
+        ("calls", outside_call.id, False),
+    }
+    assert [(choice.edge_type, choice.direction, choice.other_id) for choice in adapter.calls[1][2]] == [
+        ("calls", "in", root.id),
+    ]
+
+    first = GreedyAdapter()
+    second = GreedyAdapter()
+    pkg_a = context_search(graph, root.id, "goal", adapter=first, edge_types={"imports", "calls"})
+    pkg_b = context_search(graph, root.id, "goal", adapter=second, edge_types=["calls", "imports"])
+    assert pkg_a == pkg_b
+    assert first.calls == second.calls
+
+
+def test_edge_types_none_defaults_to_all_locked_edge_types():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    for kind in ("contains", "imports", "calls", "references", "describes"):
+        target = graph.add_node(node(kind))
+        link(graph, root, target, "contains")
+        if kind != "contains":
+            link(graph, root, target, kind)
+
+    omitted = context_search(graph, root.id, "goal")
+    explicit_none = context_search(graph, root.id, "goal", edge_types=None)
+
+    assert omitted == explicit_none
+    assert {edge.type for edge in omitted.interior_edges} == {
+        "contains",
+        "imports",
+        "calls",
+        "references",
+        "describes",
+    }

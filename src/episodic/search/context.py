@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -76,6 +76,7 @@ def context_search(
     *,
     strategy: str | None = None,
     adapter: SystemOneAdapter | None = None,
+    edge_types: Iterable[str] | None = None,
     clock: Callable[[], float] | None = None,
 ) -> ContextPackage:
     if graph is None:
@@ -88,14 +89,17 @@ def context_search(
         raise ContextSearchError("strategy is unknown")
     if strategy == SYSTEM_ONE_HOP_CHOICE and adapter is None:
         raise ContextSearchError("system one hop choice needs a model")
+    allowed_edges = _allowed_edge_types(edge_types)
     now = clock or time.perf_counter
     started = now()
     members = _subtree(graph, root_id)
     if strategy == SYSTEM_ONE_HOP_CHOICE or (strategy is None and adapter is not None):
-        nodes, interior, boundary, calls = _system_one_walk(graph, root_id, question, adapter, members)
+        nodes, interior, boundary, calls = _system_one_walk(
+            graph, root_id, question, adapter, members, allowed_edges
+        )
         strategy_name = SYSTEM_ONE_HOP_CHOICE
     else:
-        nodes, interior, boundary = _algorithmic_walk(graph, root_id, members)
+        nodes, interior, boundary = _algorithmic_walk(graph, root_id, members, allowed_edges)
         calls = 0
         strategy_name = ALGORITHMIC_WALK
     return ContextPackage(
@@ -107,6 +111,22 @@ def context_search(
         model_call_count=calls,
         latency_class=_latency_class(now() - started),
     )
+
+
+def _allowed_edge_types(edge_types: Iterable[str] | None) -> frozenset[str]:
+    if edge_types is None:
+        return EDGE_TYPES
+    if isinstance(edge_types, (str, bytes)):
+        raise ContextSearchError("edge_types must be an iterable of edge type names")
+    try:
+        allowed = frozenset(edge_types)
+    except TypeError as exc:
+        raise ContextSearchError("edge_types must be an iterable of edge type names") from exc
+    if not allowed:
+        raise ContextSearchError("edge_types must not be empty")
+    if not allowed.issubset(EDGE_TYPES):
+        raise ContextSearchError("edge_types contains unknown edge type")
+    return allowed
 
 
 def _latency_class(elapsed: float) -> str:
@@ -130,16 +150,21 @@ def _subtree(graph: MemoryGraph, root_id: str) -> set[str]:
     return members
 
 
-def _incident(graph: MemoryGraph, node_id: str, members: set[str]) -> list[tuple[str, str, str, bool]]:
+def _incident(
+    graph: MemoryGraph,
+    node_id: str,
+    members: set[str],
+    edge_types: frozenset[str],
+) -> list[tuple[str, str, str, bool]]:
     found = []
-    for kind in sorted(EDGE_TYPES):
+    for kind in sorted(edge_types):
         for direction in ("out", "in"):
             for other_id in graph.neighbors(node_id, edge_type=kind, direction=direction):
                 found.append((kind, other_id, direction, other_id in members))
     return found
 
 
-def _algorithmic_walk(graph: MemoryGraph, root_id: str, members: set[str]):
+def _algorithmic_walk(graph: MemoryGraph, root_id: str, members: set[str], edge_types: frozenset[str]):
     nodes = [graph.nodes[root_id]]
     depth_of = {root_id: 0}
     interior: list[InteriorEdge] = []
@@ -149,7 +174,7 @@ def _algorithmic_walk(graph: MemoryGraph, root_id: str, members: set[str]):
     while queue:
         current = queue.pop(0)
         depth = depth_of[current]
-        for kind, other_id, direction, inside in _incident(graph, current, members):
+        for kind, other_id, direction, inside in _incident(graph, current, members, edge_types):
             source_id, target_id = (current, other_id) if direction == "out" else (other_id, current)
             if not inside:
                 boundary.append(BoundaryEdge(kind, current, other_id))
@@ -171,9 +196,14 @@ def _algorithmic_walk(graph: MemoryGraph, root_id: str, members: set[str]):
     return tuple(nodes), tuple(interior), tuple(boundary)
 
 
-def _choices(graph: MemoryGraph, node_id: str, members: set[str]) -> tuple[IncidentChoice, ...]:
+def _choices(
+    graph: MemoryGraph,
+    node_id: str,
+    members: set[str],
+    edge_types: frozenset[str],
+) -> tuple[IncidentChoice, ...]:
     choices = []
-    for kind, other_id, direction, inside in _incident(graph, node_id, members):
+    for kind, other_id, direction, inside in _incident(graph, node_id, members, edge_types):
         source_id, target_id = (node_id, other_id) if direction == "out" else (other_id, node_id)
         choices.append(IncidentChoice(edge_id(source_id, target_id, kind), kind, direction, other_id, inside))
     return tuple(choices)
@@ -189,7 +219,14 @@ def _taken(decision: HopDecision, choices: tuple[IncidentChoice, ...]) -> list[I
     return viable
 
 
-def _system_one_walk(graph: MemoryGraph, root_id: str, question: str, adapter: SystemOneAdapter, members: set[str]):
+def _system_one_walk(
+    graph: MemoryGraph,
+    root_id: str,
+    question: str,
+    adapter: SystemOneAdapter,
+    members: set[str],
+    edge_types: frozenset[str],
+):
     nodes = [graph.nodes[root_id]]
     depth_of = {root_id: 0}
     interior: list[InteriorEdge] = []
@@ -207,7 +244,7 @@ def _system_one_walk(graph: MemoryGraph, root_id: str, question: str, adapter: S
             if node_id in expanded or calls >= CALL_BUDGET:
                 continue
             expanded.add(node_id)
-            choices = _choices(graph, node_id, members)
+            choices = _choices(graph, node_id, members, edge_types)
             try:
                 decision = adapter.choose(node_id, question, choices)
             except ContextSearchError:
