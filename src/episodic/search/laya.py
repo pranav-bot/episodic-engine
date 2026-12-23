@@ -6,15 +6,16 @@ import http.client
 import json
 import math
 import os
-from typing import Any
 from urllib.parse import urlsplit
 
-from episodic.model.adjacency import MemoryGraph
+from episodic.model import MemoryGraph
 from episodic.search.context import ContextSearchError, HopDecision, IncidentChoice
 
+_DEFAULT_BASE_URL = "http://127.0.0.1:8000"
+_DEFAULT_TIMEOUT = 4.0
 _NEXT_HOP_INSTRUCTIONS = "Select the most relevant incident edge to traverse next for the question."
 _STOP_INSTRUCTIONS = "Is the context gathered at this node already sufficient to stop traversing?"
-_MAX_STATE_CHARS = 45_000
+_MAX_CRITERIA_CHARS = 45_000
 _MAX_QUESTION_CHARS = 2_000
 _MAX_TYPE_CHARS = 128
 _MAX_LABEL_CHARS = 512
@@ -28,11 +29,11 @@ class LayaSystemOneAdapter:
 
     def __init__(
         self,
-        base_url: str = "http://127.0.0.1:8000",
+        base_url: str = _DEFAULT_BASE_URL,
         *,
         api_key: str | None = None,
         graph: MemoryGraph | None = None,
-        timeout: float = 5.0,
+        timeout: float = _DEFAULT_TIMEOUT,
         model: str | None = None,
         min_confidence: float | None = None,
         max_len: int | None = None,
@@ -49,7 +50,8 @@ class LayaSystemOneAdapter:
         if parsed.query or parsed.fragment:
             raise ValueError("base_url must not include query parameters or fragments")
         port = parsed.port
-        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
+        timeout_val = _finite_number(timeout, "timeout")
+        if timeout_val <= 0:
             raise ValueError("timeout must be a finite positive number")
         cleaned_key = _optional_str(api_key, "api_key")
         if cleaned_key is not None and any(ch in cleaned_key for ch in ("\r", "\n")):
@@ -72,7 +74,7 @@ class LayaSystemOneAdapter:
         self._host = parsed.hostname
         self._port = port
         self._path = f"{parsed.path.rstrip('/')}/v1/systemone"
-        self._timeout = float(timeout)
+        self._timeout = timeout_val
         self._api_key = cleaned_key
         self._graph = graph
         self._controls = controls
@@ -82,26 +84,43 @@ class LayaSystemOneAdapter:
     def from_env(
         cls,
         *,
+        base_url: str | None = None,
+        api_key: str | None = None,
         graph: MemoryGraph | None = None,
-        **overrides: Any,
+        timeout: float | None = None,
+        model: str | None = None,
+        min_confidence: float | None = None,
+        max_len: int | None = None,
+        head_max_len: int | None = None,
+        task: str | None = None,
+        lang: str | None = None,
+        lang_guess: str | None = None,
     ) -> LayaSystemOneAdapter:
-        kwargs: dict[str, Any] = {
-            "base_url": os.environ.get("EPISODIC_LAYA_URL", "http://127.0.0.1:8000"),
-            "api_key": os.environ.get("EPISODIC_LAYA_API_KEY"),
-            "model": os.environ.get("EPISODIC_LAYA_MODEL"),
-            "graph": graph,
-        }
-        if "timeout" not in overrides:
+        if timeout is None:
             raw_timeout = os.environ.get("EPISODIC_LAYA_TIMEOUT")
             if raw_timeout is None:
-                kwargs["timeout"] = 5.0
+                resolved_timeout: float = _DEFAULT_TIMEOUT
             else:
                 try:
-                    kwargs["timeout"] = float(raw_timeout)
+                    resolved_timeout = float(raw_timeout)
                 except ValueError as exc:
                     raise ValueError("EPISODIC_LAYA_TIMEOUT must be a finite positive float") from exc
-        kwargs.update(overrides)
-        return cls(**kwargs)
+        else:
+            resolved_timeout = timeout
+
+        return cls(
+            base_url=os.environ.get("EPISODIC_LAYA_URL", _DEFAULT_BASE_URL) if base_url is None else base_url,
+            api_key=os.environ.get("EPISODIC_LAYA_API_KEY") if api_key is None else api_key,
+            graph=graph,
+            timeout=resolved_timeout,
+            model=os.environ.get("EPISODIC_LAYA_MODEL") if model is None else model,
+            min_confidence=min_confidence,
+            max_len=max_len,
+            head_max_len=head_max_len,
+            task=task,
+            lang=lang,
+            lang_guess=lang_guess,
+        )
 
     def choose(
         self,
@@ -190,14 +209,26 @@ def _optional_str(value: str | None, field: str) -> str | None:
     return value.strip() or None
 
 
+def _finite_number(
+    value: object,
+    field: str,
+    *,
+    error_type: type[Exception] = ValueError,
+) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise error_type(f"{field} must be numeric")
+    number = float(value)
+    if not math.isfinite(number):
+        raise error_type(f"{field} must be finite")
+    return number
+
+
 def _optional_confidence(value: float | None) -> float | None:
     if value is None:
         return None
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError("min_confidence must be a finite number in [0.0, 1.0]")
-    number = float(value)
-    if not math.isfinite(number) or not (0.0 <= number <= 1.0):
-        raise ValueError("min_confidence must be a finite number in [0.0, 1.0]")
+    number = _finite_number(value, "min_confidence")
+    if not (0.0 <= number <= 1.0):
+        raise ValueError("min_confidence must be in [0.0, 1.0]")
     return number
 
 
@@ -235,22 +266,23 @@ def _build_state(node_id: str, question: str, graph: MemoryGraph | None) -> dict
         current_node["source_path"] = _clip(node.provenance_ref.source_path, _MAX_PATH_CHARS)
         if node.provenance_ref.locator:
             current_node["locator"] = _clip(node.provenance_ref.locator, _MAX_LOCATOR_CHARS)
-    state: dict[str, object] = {
+    return {
         "question": _clip(question, _MAX_QUESTION_CHARS),
         "current_node": current_node,
     }
-    while len(json.dumps(state)) > _MAX_STATE_CHARS:
-        candidates: list[tuple[dict[str, object], str, str]] = [
-            (state, "question", str(state["question"])),
-        ]
-        for key, value in current_node.items():
-            if isinstance(value, str):
-                candidates.append((current_node, key, value))
-        target, key, longest = max(candidates, key=lambda item: len(item[2]))
-        if len(longest) <= 16:
-            break
-        target[key] = _clip(longest, max(16, len(longest) // 2))
-    return state
+
+
+def _bound_criteria(criteria: dict[str, str], limit: int = _MAX_CRITERIA_CHARS) -> dict[str, str]:
+    if not criteria or len(json.dumps(criteria, ensure_ascii=False)) <= limit:
+        return criteria
+    overhead = len(json.dumps({key: "" for key in criteria}, ensure_ascii=False))
+    available = max(0, limit - overhead)
+    per_entry = available // len(criteria)
+    bounded = {key: _clip(text, per_entry) for key, text in criteria.items()}
+    while per_entry > 0 and len(json.dumps(bounded, ensure_ascii=False)) > limit:
+        per_entry = max(0, per_entry // 2 if per_entry > 16 else per_entry - 1)
+        bounded = {key: _clip(text, per_entry) for key, text in criteria.items()}
+    return bounded
 
 
 def _build_payload(
@@ -261,13 +293,16 @@ def _build_payload(
     graph: MemoryGraph | None = None,
     controls: dict[str, object] | None = None,
 ) -> bytes:
+    criteria = _bound_criteria(
+        {choice.edge_id: _format_choice(choice, graph) for choice in inside_choices}
+    )
     payload: dict[str, object] = {
         "state": _build_state(node_id, question, graph),
         "questions": {
             "next_hop": {
                 "type": "choice",
                 "instructions": _NEXT_HOP_INSTRUCTIONS,
-                "criteria": {choice.edge_id: _format_choice(choice, graph) for choice in inside_choices},
+                "criteria": criteria,
             },
             "stop": {
                 "type": "noul",
@@ -277,16 +312,7 @@ def _build_payload(
     }
     if controls:
         payload.update(controls)
-    return json.dumps(payload).encode("utf-8")
-
-
-def _finite_float(value: object, field: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ContextSearchError(f"laya-router field {field} must be numeric")
-    number = float(value)
-    if not math.isfinite(number):
-        raise ContextSearchError(f"laya-router field {field} must be finite")
-    return number
+    return json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
 
 def _parse_response(data: object, offered_ids: set[str]) -> HopDecision:
@@ -308,17 +334,25 @@ def _parse_response(data: object, offered_ids: set[str]) -> HopDecision:
     if not isinstance(raw_probs, dict):
         raise ContextSearchError("laya-router answers.next_hop missing probabilities object")
     probabilities = {
-        edge_key: _finite_float(prob, f"answers.next_hop.probabilities[{edge_key!r}]")
+        edge_key: _finite_number(
+            prob,
+            f"answers.next_hop.probabilities[{edge_key!r}]",
+            error_type=ContextSearchError,
+        )
         for edge_key, prob in raw_probs.items()
         if edge_key in offered_ids
     }
 
     if "noul" in stop_answer and stop_answer["noul"] is not None:
-        stop_score = _finite_float(stop_answer["noul"], "answers.stop.noul")
+        stop_score = _finite_number(stop_answer["noul"], "answers.stop.noul", error_type=ContextSearchError)
     else:
         stop_probs = stop_answer.get("probabilities")
         if not isinstance(stop_probs, dict) or "true" not in stop_probs:
             raise ContextSearchError("laya-router answers.stop missing noul and probabilities.true")
-        stop_score = _finite_float(stop_probs["true"], "answers.stop.probabilities.true")
+        stop_score = _finite_number(
+            stop_probs["true"],
+            "answers.stop.probabilities.true",
+            error_type=ContextSearchError,
+        )
 
     return HopDecision(probabilities=probabilities, stop_score=stop_score)
