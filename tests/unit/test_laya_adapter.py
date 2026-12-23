@@ -258,11 +258,13 @@ def test_hop_selection_request_contract_keepalive_and_close():
     assert distractor.id in "".join(first["body"]["questions"]["next_hop"]["criteria"].values())
     assert first["body"]["questions"]["stop"] == {
         "type": "noul",
-        "instructions": "Is the context gathered at this node already sufficient to stop traversing?",
+        "instructions": "Should traversal stop now because current_node already answers the question?",
     }
-    all_offered = {eid for req in server.requests for eid in req["body"]["questions"]["next_hop"]["criteria"]}
-    assert parent_to_root not in all_offered
-    assert root_to_outside not in all_offered
+    all_criteria_text = "\n".join(
+        text for req in server.requests for text in req["body"]["questions"]["next_hop"]["criteria"].values()
+    )
+    assert parent.id not in all_criteria_text
+    assert outside.id not in all_criteria_text
 
 
 @pytest.mark.parametrize(
@@ -489,6 +491,29 @@ def test_shared_adapter_handles_concurrent_searches_safely():
 
     assert len(packages) == 4
     assert all({n.id for n in pkg.nodes} == {root.id, child.id} for pkg in packages)
+
+
+def test_self_loop_choice_is_deduplicated_to_single_alias():
+    graph = MemoryGraph()
+    root = graph.add_node(make_node("root"))
+    link(graph, root, root, "calls")
+
+    def respond(req, handler):
+        criteria = req["body"]["questions"]["next_hop"]["criteria"]
+        return (
+            200,
+            {"answers": {"next_hop": {"probabilities": {"1": 0.9}}, "stop": {"noul": 0.1}}},
+            False,
+        )
+
+    with RecordingLayaServer(respond) as server:
+        with LayaSystemOneAdapter(server.base_url) as adapter:
+            package = context_search(graph, root.id, "recursive call", adapter=adapter)
+
+    assert len(server.requests) == 1
+    criteria = server.requests[0]["body"]["questions"]["next_hop"]["criteria"]
+    assert list(criteria) == ["1"]
+    assert [(e.type, e.source_id, e.target_id) for e in package.interior_edges] == [("calls", root.id, root.id)]
 
 
 @pytest.mark.parametrize("status", [401, 408, 413, 422, 500, 503])
@@ -779,6 +804,9 @@ def test_high_fanout_node_bounds_serialized_state_and_criteria_below_50000_chars
         {"task": 123},
         {"lang": 123},
         {"lang_guess": 123},
+        {"halt_on_model_abstain": "false"},
+        {"halt_on_model_abstain": 0},
+        {"halt_on_model_abstain": 1},
     ],
 )
 def test_init_rejects_invalid_optional_controls(kwargs):

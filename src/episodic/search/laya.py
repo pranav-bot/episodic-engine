@@ -15,7 +15,7 @@ from episodic.search.context import ContextSearchError, HopDecision, IncidentCho
 _DEFAULT_BASE_URL = "http://127.0.0.1:8000"
 _DEFAULT_TIMEOUT = 4.0
 _NEXT_HOP_INSTRUCTIONS = "Select the most relevant incident edge to traverse next for the question."
-_STOP_INSTRUCTIONS = "Is the context gathered at this node already sufficient to stop traversing?"
+_STOP_INSTRUCTIONS = "Should traversal stop now because current_node already answers the question?"
 _MAX_CRITERIA_CHARS = 45_000
 _MAX_QUESTION_CHARS = 2_000
 _MAX_TYPE_CHARS = 128
@@ -62,6 +62,8 @@ class LayaSystemOneAdapter:
         timeout_val = _finite_number(timeout, "timeout")
         if timeout_val <= 0:
             raise ValueError("timeout must be a finite positive number")
+        if not isinstance(halt_on_model_abstain, bool):
+            raise ValueError("halt_on_model_abstain must be a boolean")
         cleaned_key = _optional_str(api_key, "api_key")
         if cleaned_key is not None:
             if _has_control_char(cleaned_key):
@@ -145,17 +147,23 @@ class LayaSystemOneAdapter:
         question: str,
         choices: tuple[IncidentChoice, ...],
     ) -> HopDecision:
-        inside_choices = [choice for choice in choices if choice.inside]
-        if not inside_choices:
+        unique_choices: dict[str, IncidentChoice] = {}
+        for choice in choices:
+            if choice.inside and choice.edge_id not in unique_choices:
+                unique_choices[choice.edge_id] = choice
+        if not unique_choices:
             return HopDecision(probabilities={}, stop_score=1.0)
 
-        alias_to_edge = {
-            str(index): choice.edge_id for index, choice in enumerate(inside_choices, start=1)
-        }
+        alias_to_edge: dict[str, str] = {}
+        raw_criteria: dict[str, str] = {}
+        for index, choice in enumerate(unique_choices.values(), start=1):
+            alias = str(index)
+            alias_to_edge[alias] = choice.edge_id
+            raw_criteria[alias] = _format_choice(choice, self._graph)
         body = _build_payload(
             node_id,
             question,
-            inside_choices,
+            raw_criteria,
             graph=self._graph,
             controls=self._controls,
         )
@@ -339,14 +347,12 @@ def _bound_criteria(criteria: dict[str, str], limit: int = _MAX_CRITERIA_CHARS) 
 def _build_payload(
     node_id: str,
     question: str,
-    inside_choices: list[IncidentChoice],
+    raw_criteria: dict[str, str],
     *,
     graph: MemoryGraph | None = None,
     controls: dict[str, object] | None = None,
 ) -> bytes:
-    criteria = _bound_criteria(
-        {str(index): _format_choice(choice, graph) for index, choice in enumerate(inside_choices, start=1)}
-    )
+    criteria = _bound_criteria(raw_criteria)
     payload: dict[str, object] = {
         "state": _build_state(node_id, question, graph),
         "questions": {
