@@ -6,6 +6,7 @@ import http.client
 import json
 import math
 import os
+import threading
 from urllib.parse import urlsplit
 
 from episodic.model import MemoryGraph
@@ -42,20 +43,32 @@ class LayaSystemOneAdapter:
         lang: str | None = None,
         lang_guess: str | None = None,
     ) -> None:
+        self._conn: http.client.HTTPConnection | None = None
         if not isinstance(base_url, str):
             raise ValueError("base_url must be a string")
         parsed = urlsplit(base_url.strip())
         if parsed.scheme not in ("http", "https") or not parsed.netloc or not parsed.hostname:
             raise ValueError("base_url must be an http or https URL with a host")
+        if parsed.username is not None or parsed.password is not None:
+            raise ValueError("base_url must not include credentials")
         if parsed.query or parsed.fragment:
             raise ValueError("base_url must not include query parameters or fragments")
+        if _has_control_char(parsed.path) or any(ch.isspace() for ch in parsed.path):
+            raise ValueError("base_url path must not contain whitespace or control characters")
         port = parsed.port
+        if port == 0:
+            raise ValueError("base_url port must be positive")
         timeout_val = _finite_number(timeout, "timeout")
         if timeout_val <= 0:
             raise ValueError("timeout must be a finite positive number")
         cleaned_key = _optional_str(api_key, "api_key")
-        if cleaned_key is not None and any(ch in cleaned_key for ch in ("\r", "\n")):
-            raise ValueError("api_key must not contain newlines")
+        if cleaned_key is not None:
+            if _has_control_char(cleaned_key):
+                raise ValueError("api_key must not contain control characters")
+            try:
+                cleaned_key.encode("latin-1")
+            except UnicodeEncodeError as exc:
+                raise ValueError("api_key must contain latin-1 characters only") from exc
 
         controls: dict[str, object] = {}
         for key, normalized in (
@@ -78,7 +91,7 @@ class LayaSystemOneAdapter:
         self._api_key = cleaned_key
         self._graph = graph
         self._controls = controls
-        self._conn: http.client.HTTPConnection | None = None
+        self._lock = threading.Lock()
 
     @classmethod
     def from_env(
@@ -152,36 +165,42 @@ class LayaSystemOneAdapter:
         if self._api_key is not None:
             headers["Authorization"] = f"Bearer {self._api_key}"
 
-        for attempt in range(2):
-            reused = self._conn is not None
-            conn = self._conn
-            if conn is None:
-                conn = self._open_connection()
-                self._conn = conn
-            try:
-                conn.request("POST", self._path, body=body, headers=headers)
-                response = conn.getresponse()
-                raw_response = response.read()
-                status = response.status
-                reason = response.reason
-                if response.will_close:
-                    self.close()
-                break
-            except TimeoutError as exc:
-                self.close()
-                raise ContextSearchError("laya-router request timed out") from exc
-            except (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError) as exc:
-                self.close()
-                if reused and attempt == 0:
-                    continue
-                raise ContextSearchError(f"laya-router connection error: {exc}") from exc
-            except (http.client.HTTPException, OSError) as exc:
-                self.close()
-                raise ContextSearchError(f"laya-router transport error: {exc}") from exc
+        with self._lock:
+            for attempt in range(2):
+                reused = self._conn is not None
+                conn = self._conn
+                if conn is None:
+                    conn = self._open_connection()
+                    self._conn = conn
+                try:
+                    conn.request("POST", self._path, body=body, headers=headers)
+                    response = conn.getresponse()
+                    raw_response = response.read()
+                    status = response.status
+                    reason = response.reason
+                    if response.will_close:
+                        self._close_locked()
+                    break
+                except TimeoutError as exc:
+                    self._close_locked()
+                    raise ContextSearchError("laya-router request timed out") from exc
+                except (
+                    http.client.RemoteDisconnected,
+                    BrokenPipeError,
+                    ConnectionResetError,
+                    ConnectionAbortedError,
+                ) as exc:
+                    self._close_locked()
+                    if reused and attempt == 0:
+                        continue
+                    raise ContextSearchError(f"laya-router connection error: {exc}") from exc
+                except (http.client.HTTPException, OSError) as exc:
+                    self._close_locked()
+                    raise ContextSearchError(f"laya-router transport error: {exc}") from exc
 
-        if status < 200 or status >= 300:
-            self.close()
-            raise ContextSearchError(f"laya-router returned HTTP {status} {reason}")
+            if status < 200 or status >= 300:
+                self._close_locked()
+                raise ContextSearchError(f"laya-router returned HTTP {status} {reason}")
 
         try:
             return json.loads(raw_response.decode("utf-8"))
@@ -189,10 +208,24 @@ class LayaSystemOneAdapter:
             self.close()
             raise ContextSearchError("laya-router returned invalid JSON") from exc
 
-    def close(self) -> None:
+    def _close_locked(self) -> None:
         if self._conn is not None:
             self._conn.close()
             self._conn = None
+
+    def close(self) -> None:
+        with self._lock:
+            self._close_locked()
+
+    def __del__(self) -> None:
+        conn = getattr(self, "_conn", None)
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            finally:
+                self._conn = None
 
     def __enter__(self) -> LayaSystemOneAdapter:
         return self
@@ -207,6 +240,10 @@ def _optional_str(value: str | None, field: str) -> str | None:
     if not isinstance(value, str):
         raise ValueError(f"{field} must be a string or None")
     return value.strip() or None
+
+
+def _has_control_char(text: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in text)
 
 
 def _finite_number(

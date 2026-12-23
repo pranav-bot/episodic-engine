@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import gc
 import json
 import os
 import socket
 import time
+import warnings
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 
@@ -125,6 +128,9 @@ class RecordingLayaServer:
         "http://127.0.0.1:abc",
         "http://127.0.0.1:8000?foo=bar",
         "http://127.0.0.1:8000#frag",
+        "http://user:pass@127.0.0.1:8000",
+        "http://127.0.0.1:0",
+        "http://127.0.0.1:8000/bad path",
     ],
 )
 def test_init_rejects_invalid_base_url(bad_url):
@@ -143,8 +149,9 @@ def test_init_defaults_https_and_rejects_multiline_api_key():
         assert default_adapter._timeout == 4.0
     with LayaSystemOneAdapter("https://laya.example.com/proxy/") as https_adapter:
         assert https_adapter is not None
-    with pytest.raises(ValueError):
-        LayaSystemOneAdapter(api_key="bad\nkey")
+    for bad_key in ("bad\nkey", "bad\rkey", "bad\x00key", "tokén-🚀"):
+        with pytest.raises(ValueError):
+            LayaSystemOneAdapter(api_key=bad_key)
 
 
 def test_zero_inside_choices_skips_http_call_and_records_boundary():
@@ -400,6 +407,43 @@ def test_fresh_connection_remote_disconnected_does_not_retry():
 
     assert len(server.requests) == 1
     assert server.connection_count == 1
+
+
+def test_unclosed_adapter_drops_socket_without_resource_warning():
+    graph, root, _child, eid = make_two_node_graph()
+
+    def run_inline(url: str):
+        return context_search(graph, root.id, "goal", adapter=LayaSystemOneAdapter(url))
+
+    with RecordingLayaServer(stop_response(eid)) as server:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", ResourceWarning)
+            package = run_inline(server.base_url)
+            gc.collect()
+
+    assert [n.id for n in package.nodes] == [root.id]
+    assert [w for w in caught if issubclass(w.category, ResourceWarning)] == []
+
+
+def test_shared_adapter_handles_concurrent_searches_safely():
+    graph, root, child, eid = make_two_node_graph()
+
+    def respond(req, handler):
+        time.sleep(0.03)
+        node = req["body"]["state"]["current_node"]["id"]
+        if node == root.id:
+            return stop_response(eid, edge_prob=0.9, stop_noul=0.1)(req, handler)
+        return stop_response(eid)(req, handler)
+
+    with RecordingLayaServer(respond) as server:
+        with LayaSystemOneAdapter(server.base_url, timeout=2.0) as adapter:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                packages = list(
+                    pool.map(lambda i: context_search(graph, root.id, f"goal {i}", adapter=adapter), range(4))
+                )
+
+    assert len(packages) == 4
+    assert all({n.id for n in pkg.nodes} == {root.id, child.id} for pkg in packages)
 
 
 @pytest.mark.parametrize("status", [401, 408, 413, 422, 500, 503])
