@@ -1,7 +1,12 @@
 import pytest
 
 from episodic.model import Edge, HotNode, MemoryGraph, Provenance, edge_id, node_id
-from episodic.search.context import ContextSearchError, HopDecision, context_search
+from episodic.search.context import (
+    ContextSearchError,
+    HopDecision,
+    QuestionInterpreter,
+    context_search,
+)
 
 
 def node(name: str) -> HotNode:
@@ -19,6 +24,10 @@ def test_bad_calls_fail_before_a_walk():
         context_search(graph, "missing", "goal")
     with pytest.raises(ContextSearchError):
         context_search(graph, root.id, "  ")
+    with pytest.raises(ContextSearchError):
+        context_search(graph, root.id, None)  # type: ignore[arg-type]
+    with pytest.raises(ContextSearchError):
+        context_search(graph, root.id, 123)  # type: ignore[arg-type]
     with pytest.raises(ContextSearchError):
         context_search(graph, root.id, "goal", strategy="page_rank")
     assert graph.get_payload(root.id) == b"secret"
@@ -478,3 +487,182 @@ def test_edge_types_none_defaults_to_all_locked_edge_types():
         "references",
         "describes",
     }
+
+
+class FakeInterpreter:
+    def __init__(self, rewritten: object = "interpreted goal", *, error: Exception | None = None):
+        self.rewritten = rewritten
+        self.error = error
+        self.calls: list[tuple[str, str]] = []
+
+    def interpret(self, question: str, root_id: str) -> str:
+        self.calls.append((question, root_id))
+        if self.error is not None:
+            raise self.error
+        return self.rewritten  # type: ignore[return-value]
+
+
+def test_interpreter_runs_once_passes_prompt_to_hops_and_preserves_question():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    child = graph.add_node(node("child"))
+    grandchild = graph.add_node(node("grandchild"))
+    link(graph, root, child, "contains")
+    link(graph, child, grandchild, "contains")
+    e1 = edge_id(root.id, child.id, "contains")
+    e2 = edge_id(child.id, grandchild.id, "contains")
+    adapter = FakeAdapter(
+        {
+            root.id: HopDecision(probabilities={e1: 0.9}, stop_score=0.1),
+            child.id: HopDecision(probabilities={e2: 0.9}, stop_score=0.1),
+        }
+    )
+    interpreter: QuestionInterpreter = FakeInterpreter("locate token validator")
+
+    package = context_search(
+        graph,
+        root.id,
+        "where do we validate tokens?",
+        adapter=adapter,
+        interpreter=interpreter,
+    )
+
+    assert interpreter.calls == [("where do we validate tokens?", root.id)]
+    assert len(adapter.calls) == 3
+    assert [call[1] for call in adapter.calls] == ["locate token validator"] * 3
+    assert package.question == "where do we validate tokens?"
+    assert package.model_call_count == 4
+    assert [item.id for item in package.nodes] == [root.id, child.id, grandchild.id]
+
+
+def test_interpreter_counts_one_call_on_algorithmic_walk_and_skips_adapter():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    child = graph.add_node(node("child"))
+    link(graph, root, child, "contains")
+
+    implicit_interp = FakeInterpreter("find child")
+    implicit_pkg = context_search(graph, root.id, "original question", interpreter=implicit_interp)
+    assert implicit_interp.calls == [("original question", root.id)]
+    assert implicit_pkg.strategy == "algorithmic_walk"
+    assert implicit_pkg.question == "original question"
+    assert implicit_pkg.model_call_count == 1
+    assert [item.id for item in implicit_pkg.nodes] == [root.id, child.id]
+
+    explicit_interp = FakeInterpreter("find child")
+    adapter = FakeAdapter({})
+    explicit_pkg = context_search(
+        graph,
+        root.id,
+        "original question",
+        strategy="algorithmic_walk",
+        adapter=adapter,
+        interpreter=explicit_interp,
+    )
+    assert explicit_interp.calls == [("original question", root.id)]
+    assert adapter.calls == []
+    assert explicit_pkg.strategy == "algorithmic_walk"
+    assert explicit_pkg.question == "original question"
+    assert explicit_pkg.model_call_count == 1
+
+
+@pytest.mark.parametrize("bad_output", ["", "   ", "\n\t", None, 42, b"rewritten", ["rewritten"]])
+def test_interpreter_blank_or_non_string_output_fails_with_no_fallback(bad_output):
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    child = graph.add_node(node("child"))
+    link(graph, root, child, "contains")
+    adapter = FakeAdapter({})
+    interpreter = FakeInterpreter(bad_output)
+
+    with pytest.raises(ContextSearchError):
+        context_search(graph, root.id, "goal", adapter=adapter, interpreter=interpreter)
+
+    assert len(interpreter.calls) == 1
+    assert adapter.calls == []
+
+
+def test_interpreter_exceptions_are_wrapped_or_preserved_without_fallback():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    adapter = FakeAdapter({})
+
+    boom = RuntimeError("interpreter down")
+    with pytest.raises(ContextSearchError) as wrapped_exc:
+        context_search(graph, root.id, "goal", adapter=adapter, interpreter=FakeInterpreter(error=boom))
+    assert wrapped_exc.value.__cause__ is boom
+    assert adapter.calls == []
+
+    with pytest.raises(ContextSearchError, match="custom interpreter error"):
+        context_search(
+            graph,
+            root.id,
+            "goal",
+            adapter=adapter,
+            interpreter=FakeInterpreter(error=ContextSearchError("custom interpreter error")),
+        )
+    assert adapter.calls == []
+
+
+def test_pre_walk_validations_run_before_interpreter_and_root_check_runs_after():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    interpreter = FakeInterpreter("rewritten")
+    adapter = FakeAdapter({})
+
+    bad_calls = [
+        lambda: context_search(None, root.id, "goal", interpreter=interpreter),
+        lambda: context_search(graph, root.id, "  ", interpreter=interpreter),
+        lambda: context_search(graph, root.id, None, interpreter=interpreter),  # type: ignore[arg-type]
+        lambda: context_search(graph, root.id, "goal", strategy="page_rank", interpreter=interpreter),
+        lambda: context_search(
+            graph, root.id, "goal", strategy="system_one_hop_choice", interpreter=interpreter
+        ),
+        lambda: context_search(graph, root.id, "goal", edge_types=[], interpreter=interpreter),
+        lambda: context_search(graph, root.id, "goal", edge_types=["bogus"], interpreter=interpreter),
+    ]
+    for bad_call in bad_calls:
+        with pytest.raises(ContextSearchError):
+            bad_call()
+    assert interpreter.calls == []
+
+    with pytest.raises(ContextSearchError):
+        context_search(graph, "missing", "goal", adapter=adapter, interpreter=interpreter)
+    assert interpreter.calls == [("goal", "missing")]
+    assert adapter.calls == []
+
+
+def test_interpreter_latency_counts_inside_search_clock():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    events: list[str] = []
+
+    class TimedInterpreter:
+        def interpret(self, question: str, root_id: str) -> str:
+            events.append("interpret")
+            return "rewritten"
+
+    samples = iter([0.0, 1.5])
+
+    def recording_clock() -> float:
+        events.append("clock")
+        return next(samples)
+
+    package = context_search(
+        graph,
+        root.id,
+        "goal",
+        interpreter=TimedInterpreter(),
+        clock=recording_clock,
+    )
+    assert events == ["clock", "interpret", "clock"]
+    assert package.latency_class == "missed_target"
+
+    with pytest.raises(ContextSearchError):
+        context_search(
+            graph,
+            root.id,
+            "goal",
+            interpreter=FakeInterpreter("rewritten"),
+            clock=clock_at(0.0, 5.01),
+        )

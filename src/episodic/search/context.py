@@ -58,6 +58,11 @@ class SystemOneAdapter(Protocol):
         """One non-generative call. Probabilities are keyed by edge id."""
 
 
+class QuestionInterpreter(Protocol):
+    def interpret(self, question: str, root_id: str) -> str:
+        """One non-generative call to interpret the question before traversal."""
+
+
 @dataclass(frozen=True)
 class ContextPackage:
     nodes: tuple[HotNode, ...]
@@ -77,13 +82,12 @@ def context_search(
     strategy: str | None = None,
     adapter: SystemOneAdapter | None = None,
     edge_types: Iterable[str] | None = None,
+    interpreter: QuestionInterpreter | None = None,
     clock: Callable[[], float] | None = None,
 ) -> ContextPackage:
     if graph is None:
         raise ContextSearchError("context graph is missing")
-    if root_id not in graph.nodes:
-        raise ContextSearchError("subtree root is unknown")
-    if question.strip() == "":
+    if not isinstance(question, str) or question.strip() == "":
         raise ContextSearchError("question is empty")
     if strategy not in (None, ALGORITHMIC_WALK, SYSTEM_ONE_HOP_CHOICE):
         raise ContextSearchError("strategy is unknown")
@@ -92,10 +96,17 @@ def context_search(
     allowed_edges = _allowed_edge_types(edge_types)
     now = clock or time.perf_counter
     started = now()
+    search_question = question
+    interpret_calls = 0
+    if interpreter is not None:
+        search_question = _interpret_question(interpreter, question, root_id)
+        interpret_calls = 1
+    if root_id not in graph.nodes:
+        raise ContextSearchError("subtree root is unknown")
     members = _subtree(graph, root_id)
     if strategy == SYSTEM_ONE_HOP_CHOICE or (strategy is None and adapter is not None):
         nodes, interior, boundary, calls = _system_one_walk(
-            graph, root_id, question, adapter, members, allowed_edges
+            graph, root_id, search_question, adapter, members, allowed_edges
         )
         strategy_name = SYSTEM_ONE_HOP_CHOICE
     else:
@@ -108,9 +119,21 @@ def context_search(
         boundary_edges=boundary,
         question=question,
         strategy=strategy_name,
-        model_call_count=calls,
+        model_call_count=calls + interpret_calls,
         latency_class=_latency_class(now() - started),
     )
+
+
+def _interpret_question(interpreter: QuestionInterpreter, question: str, root_id: str) -> str:
+    try:
+        interpreted = interpreter.interpret(question, root_id)
+    except ContextSearchError:
+        raise
+    except Exception as exc:
+        raise ContextSearchError("question interpretation failed") from exc
+    if not isinstance(interpreted, str) or interpreted.strip() == "":
+        raise ContextSearchError("interpreted question is empty")
+    return interpreted
 
 
 def _allowed_edge_types(edge_types: Iterable[str] | None) -> frozenset[str]:
