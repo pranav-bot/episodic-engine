@@ -7,11 +7,13 @@ from episodic.search.context import (
     IncidentChoice,
     context_search,
 )
+from episodic.search.laya import LayaSystemOneAdapter
 
 __all__ = [
     "ContextPackage",
     "ContextSearchError",
     "HopDecision",
     "IncidentChoice",
+    "LayaSystemOneAdapter",
     "context_search",
 ]
