@@ -12,6 +12,11 @@ from threading import Thread
 
 import pytest
 
+
+class _QuietThreadingHTTPServer(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        return
+
 from episodic.model import Edge, HotNode, MemoryGraph, Provenance, edge_id, node_id
 from episodic.search import ContextSearchError, LayaSystemOneAdapter, context_search
 
@@ -92,14 +97,17 @@ class RecordingLayaServer:
                 if close_conn:
                     self.send_header("Connection", "close")
                     self.close_connection = True
-                self.end_headers()
-                self.wfile.write(raw_resp)
+                try:
+                    self.end_headers()
+                    self.wfile.write(raw_resp)
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    self.close_connection = True
 
-        self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._httpd = _QuietThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self._thread = Thread(
             target=self._httpd.serve_forever,
             kwargs={"poll_interval": 0.05},
-            daemon=True,
+            daemon=False,
         )
 
     @property
@@ -113,8 +121,8 @@ class RecordingLayaServer:
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> None:
         self._httpd.shutdown()
+        self._thread.join(timeout=5.0)
         self._httpd.server_close()
-        self._thread.join(timeout=2.0)
 
 
 @pytest.mark.parametrize(
