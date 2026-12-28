@@ -160,7 +160,7 @@ def test_new_document_count_keeps_the_previous_version(tmp_path: Path):
     ]
     assert first.questions == (
         BenchmarkQuestion("where is doc-001", root, (_symbol(1),), (_file(3),)),
-        BenchmarkQuestion("where is doc-001 in this directory", folder, (_symbol(1),), (root,)),
+        BenchmarkQuestion("where is doc-001 in this directory", folder, (_symbol(1),), (_file(3),)),
         BenchmarkQuestion("where is doc-002", folder, (_symbol(2),), (_file(3),)),
     )
     assert second.questions[0] == BenchmarkQuestion("where is doc-001", root, (_symbol(1),), (_file(4),))
@@ -170,11 +170,31 @@ def test_new_document_count_keeps_the_previous_version(tmp_path: Path):
         for question in version.questions:
             assert set(question.relevant_ids) <= ids
             assert set(question.distractor_ids) <= ids
+            for distractor in question.distractor_ids:
+                assert version.graph.nodes[distractor].type == "file"
     ensure_benchmark_graph(directory, documents=4)
     assert [row["fingerprint"] for row in json.loads((directory / "catalog.json").read_text())] == [
         first.fingerprint,
         second.fingerprint,
     ]
+    ensure_benchmark_graph(directory, documents=3)
+    assert (directory / "latest").read_text().strip() == second.fingerprint
+    latest = ensure_benchmark_graph(directory)
+    assert latest.fingerprint == second.fingerprint
+
+
+def test_repeat_ensure_loads_from_catalog_without_recompiling(tmp_path: Path, monkeypatch):
+    directory = tmp_path / "bench"
+    ensure_benchmark_graph(directory, documents=3)
+
+    def unexpected_compile(*_args, **_kwargs):
+        raise AssertionError("recompile on an existing version")
+
+    monkeypatch.setattr("episodic.search.benchmark_graph._compile", unexpected_compile)
+
+    again = ensure_benchmark_graph(directory, documents=3)
+
+    assert again.graph.payloads == {}
 
 
 def test_missing_fingerprint_writes_nothing(tmp_path: Path):
