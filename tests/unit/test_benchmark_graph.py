@@ -111,3 +111,12 @@ def test_every_tenth_document_references_the_previous_symbol(tmp_path: Path):
     references = [edge for edge in version.graph.edges.values() if edge.type == "references"]
 
     assert references == [Edge(edge_id(source, target, "references"), "references", source, target)]
+
+
+def test_directories_hold_at_most_one_hundred_files(tmp_path: Path):
+    version = ensure_benchmark_graph(tmp_path / "bench", documents=101)
+    first = node_id("directory", "benchmark/d000", "d000")
+    second = node_id("directory", "benchmark/d001", "d001")
+
+    assert len(version.graph.neighbors(first, edge_type="contains", direction="out")) == 100
+    assert len(version.graph.neighbors(second, edge_type="contains", direction="out")) == 1
