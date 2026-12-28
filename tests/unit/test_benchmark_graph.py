@@ -7,7 +7,7 @@ import pytest
 from episodic.graph import registry_path
 from episodic.model import Edge, edge_id, node_id
 from episodic.model.document import load_graph
-from episodic.search.benchmark_graph import ensure_benchmark_graph
+from episodic.search.benchmark_graph import BenchmarkQuestion, ensure_benchmark_graph
 
 
 def _record(node_type: str, source_path: str, symbol: str, label: str, locator: str | None) -> dict[str, object]:
@@ -113,6 +113,8 @@ def test_every_tenth_document_references_the_previous_symbol(tmp_path: Path):
     references = [edge for edge in version.graph.edges.values() if edge.type == "references"]
 
     assert references == [Edge(edge_id(source, target, "references"), "references", source, target)]
+    assert version.questions[2].root_id == node_id("directory", "benchmark/d000", "d000")
+    assert version.questions[2].relevant_ids == (target,)
 
 
 @pytest.mark.parametrize("documents", [0, -3])
@@ -125,6 +127,65 @@ def test_non_positive_document_count_writes_nothing(tmp_path: Path, documents: i
     assert not directory.exists()
 
 
+def _symbol(number: int) -> str:
+    label = f"doc-{number:03d}"
+    return node_id("symbol", f"benchmark/d000/{label}.md", label)
+
+
+def _file(number: int) -> str:
+    label = f"doc-{number:03d}.md"
+    return node_id("file", f"benchmark/d000/{label}", label)
+
+
+def test_new_document_count_keeps_the_previous_version(tmp_path: Path):
+    directory = tmp_path / "bench"
+    root = node_id("directory", "benchmark", "benchmark")
+    folder = node_id("directory", "benchmark/d000", "d000")
+    first = ensure_benchmark_graph(directory, documents=3)
+    original = (directory / first.fingerprint / "graph.json").read_bytes()
+
+    second = ensure_benchmark_graph(directory, documents=4)
+
+    assert first.fingerprint != second.fingerprint
+    assert (directory / first.fingerprint / "graph.json").read_bytes() == original
+    reloaded = ensure_benchmark_graph(directory, fingerprint=first.fingerprint)
+    assert reloaded.root_id == first.root_id
+    assert len(reloaded.graph.nodes) == len(first.graph.nodes)
+    assert (directory / "latest").read_text().strip() == second.fingerprint
+    catalog = json.loads((directory / "catalog.json").read_text())
+    assert [row["fingerprint"] for row in catalog] == [first.fingerprint, second.fingerprint]
+    assert [(row["documents"], row["nodes"], row["edges"]) for row in catalog] == [
+        (3, len(first.graph.nodes), len(first.graph.edges)),
+        (4, len(second.graph.nodes), len(second.graph.edges)),
+    ]
+    assert first.questions == (
+        BenchmarkQuestion("where is doc-001", root, (_symbol(1),), (_file(3),)),
+        BenchmarkQuestion("where is doc-001 in this directory", folder, (_symbol(1),), (root,)),
+        BenchmarkQuestion("where is doc-002", folder, (_symbol(2),), (_file(3),)),
+    )
+    assert second.questions[0] == BenchmarkQuestion("where is doc-001", root, (_symbol(1),), (_file(4),))
+    for version in (first, second, reloaded):
+        ids = set(version.graph.nodes)
+        assert len(version.questions) == 3
+        for question in version.questions:
+            assert set(question.relevant_ids) <= ids
+            assert set(question.distractor_ids) <= ids
+    ensure_benchmark_graph(directory, documents=4)
+    assert [row["fingerprint"] for row in json.loads((directory / "catalog.json").read_text())] == [
+        first.fingerprint,
+        second.fingerprint,
+    ]
+
+
+def test_missing_fingerprint_writes_nothing(tmp_path: Path):
+    directory = tmp_path / "bench"
+
+    with pytest.raises(ValueError, match="benchmark version is not on disk"):
+        ensure_benchmark_graph(directory, fingerprint="missing")
+
+    assert not directory.exists()
+
+
 def test_directories_hold_at_most_one_hundred_files(tmp_path: Path):
     version = ensure_benchmark_graph(tmp_path / "bench", documents=101)
     first = node_id("directory", "benchmark/d000", "d000")
@@ -132,3 +193,30 @@ def test_directories_hold_at_most_one_hundred_files(tmp_path: Path):
 
     assert len(version.graph.neighbors(first, edge_type="contains", direction="out")) == 100
     assert len(version.graph.neighbors(second, edge_type="contains", direction="out")) == 1
+    outside = node_id("file", "benchmark/d001/doc-101.md", "doc-101.md")
+    assert version.questions[0].distractor_ids == (outside,)
+    assert version.questions[1].distractor_ids == (outside,)
+    assert version.questions[2].root_id == second
+    assert version.questions[2].relevant_ids == (
+        node_id("symbol", "benchmark/d000/doc-009.md", "doc-009"),
+    )
+
+
+def test_missing_questions_file_is_rewritten_without_touching_the_graph(tmp_path: Path):
+    directory = tmp_path / "bench"
+    version = ensure_benchmark_graph(directory, documents=3)
+    graph_file = directory / version.fingerprint / "graph.json"
+    questions_file = directory / version.fingerprint / "questions.json"
+    original = graph_file.read_bytes()
+    original_mtime = graph_file.stat().st_mtime_ns
+    questions_file.unlink()
+
+    with pytest.raises(ValueError, match="benchmark version is not on disk"):
+        ensure_benchmark_graph(directory, fingerprint=version.fingerprint)
+
+    restored = ensure_benchmark_graph(directory, documents=3)
+
+    assert restored.questions == version.questions
+    assert graph_file.read_bytes() == original
+    assert graph_file.stat().st_mtime_ns == original_mtime
+    assert questions_file.is_file()
