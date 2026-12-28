@@ -49,6 +49,9 @@ def ensure_benchmark_graph(
         return _load_version(directory, latest_path.read_text(encoding="utf-8").strip())
     if documents < 1:
         raise ValueError("documents must be a positive count")
+    stored = _stored_fingerprint(directory, documents)
+    if stored is not None:
+        return _load_version(directory, stored)
     graph, root_id, file_ids, symbol_ids = _compile(documents)
     digest = _fingerprint(graph)
     questions = _labeled_questions(root_id, file_ids, symbol_ids, graph)
@@ -56,8 +59,9 @@ def ensure_benchmark_graph(
     graph_path = version_dir / "graph.json"
     questions_path = version_dir / "questions.json"
     catalog_path = directory / "catalog.json"
+    latest_path = directory / "latest"
     wrote_new_version = False
-    with path_lock(graph_path, catalog_path):
+    with path_lock(graph_path, catalog_path, latest_path):
         if graph_path.is_file():
             _, loaded = load_graph(graph_path)
             if questions_path.is_file():
@@ -74,7 +78,7 @@ def ensure_benchmark_graph(
             wrote_new_version = True
         _append_catalog(catalog_path, digest, documents, len(loaded.nodes), len(loaded.edges))
         if wrote_new_version:
-            write_text_atomic(directory / "latest", digest + "\n")
+            write_text_atomic(latest_path, digest + "\n")
     return BenchmarkGraph(loaded, root_id, digest, stored_questions)
 
 
@@ -152,14 +156,14 @@ def _labeled_questions(
             f"where is {graph.nodes[first_symbol].label} in this directory",
             directory_of(1),
             (first_symbol,),
-            (outside if outside is not None else root_id,),
+            (outside if outside is not None else file_ids[-1],),
         ),
     ]
     referenced = _first_referenced_symbol(graph, file_ids)
     if referenced is None:
         relevant = symbol_ids[1] if len(symbol_ids) > 1 else first_symbol
         relevant_file = file_ids[symbol_ids.index(relevant)]
-        distractor = root_id if file_ids[-1] == relevant_file else file_ids[-1]
+        distractor = file_ids[0] if file_ids[-1] == relevant_file else file_ids[-1]
         questions.append(
             BenchmarkQuestion(
                 f"where is {graph.nodes[relevant].label}",
@@ -252,6 +256,25 @@ def _questions_from(record: dict[str, object]) -> tuple[BenchmarkQuestion, ...]:
             )
         )
     return tuple(questions)
+
+
+def _stored_fingerprint(directory: Path, documents: int) -> str | None:
+    catalog_path = directory / "catalog.json"
+    if not catalog_path.is_file():
+        return None
+    loaded = json.loads(catalog_path.read_text(encoding="utf-8"))
+    if not isinstance(loaded, list):
+        return None
+    for row in loaded:
+        if not isinstance(row, dict) or row.get("documents") != documents:
+            continue
+        fingerprint = row.get("fingerprint")
+        if not isinstance(fingerprint, str):
+            continue
+        version_dir = directory / fingerprint
+        if (version_dir / "graph.json").is_file() and (version_dir / "questions.json").is_file():
+            return fingerprint
+    return None
 
 
 def _append_catalog(path: Path, fingerprint: str, documents: int, nodes: int, edges: int) -> None:
