@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 
+from episodic.eval import ensure_eval_corpus
 from episodic.eval.manifest import load_manifest, resolve_manifest
 from episodic.ingest.markdown_node import add_markdown_file
 from episodic.model import MemoryGraph
@@ -125,6 +126,31 @@ def test_front_matter_range_covers_a_single_chunk(tmp_path: Path):
 
     assert resolved[0].sources[0].node_ids == (intro.id,)
     assert resolved[0].sources[0].resolution == "chunk_by_page"
+
+
+def test_spans_csv_change_stores_a_new_corpus_version(tmp_path: Path):
+    root = tmp_path / "corpus"
+    root.mkdir()
+    (root / "doc.md").write_text("# Intro\n\nAlpha\n", encoding="utf-8")
+    manifest = {
+        "version": 1,
+        "preprocessor": "docling_v1",
+        "tasks": [{"id": "t", "sources": [{"filename": "doc.md", "pages": [5]}]}],
+    }
+    versions = tmp_path / "versions"
+
+    first = ensure_eval_corpus(root, manifest, versions_dir=versions)
+    (root / "spans.csv").write_text(
+        "filename,locator,page_start,page_end\ndoc.md,Intro,5,5\n",
+        encoding="utf-8",
+    )
+    second = ensure_eval_corpus(root, manifest, versions_dir=versions)
+    previous = ensure_eval_corpus(root, manifest, versions_dir=versions, fingerprint=first.fingerprint)
+
+    assert first.tasks[0].sources[0].resolution == "document_only"
+    assert second.fingerprint != first.fingerprint
+    assert second.tasks[0].sources[0].resolution == "chunk_by_page"
+    assert previous.tasks[0].sources[0].resolution == "document_only"
 
 
 def test_unknown_preprocessor_is_rejected():
