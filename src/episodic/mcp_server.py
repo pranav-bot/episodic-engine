@@ -132,10 +132,16 @@ class CreateGraphResult(TypedDict):
     path: str
 
 
+class IngestTokenReport(TypedDict):
+    graph: int
+    nodes: dict[str, int]
+
+
 class IngestNodeResult(TypedDict):
     id: str
     label: str
     created: bool
+    tokens: IngestTokenReport
 
 
 class IngestFileResult(TypedDict):
@@ -144,6 +150,7 @@ class IngestFileResult(TypedDict):
     context_path: str
     chunk_ids: list[str]
     created: bool
+    tokens: IngestTokenReport
 
 
 class NodeRecord(TypedDict):
@@ -320,11 +327,15 @@ def ingest_node_tool(
         EdgeType,
         Field(description="Heading chunks use this type unless the heading includes {type}."),
     ] = "contains",
+    tokens: Annotated[
+        int | None,
+        Field(description="Model tokens the harness spent ingesting this document. Omit if unknown."),
+    ] = None,
 ) -> IngestNodeResult:
     """Ingest a local Markdown file as a document with heading chunks under its parent directory."""
     source_path = _http_workspace_path(source)
     graph_path = graph_store.resolve_registered_graph(name)
-    return ingest_markdown_node(source_path, graph_path, edge_type=edge_type)  # type: ignore[return-value]
+    return ingest_markdown_node(source_path, graph_path, edge_type=edge_type, tokens=tokens)  # type: ignore[return-value]
 
 
 def ingest_file_tool(
@@ -346,11 +357,15 @@ def ingest_file_tool(
             )
         ),
     ] = None,
+    tokens: Annotated[
+        int | None,
+        Field(description="Model tokens the harness spent writing this context. Omit if unknown."),
+    ] = None,
 ) -> IngestFileResult:
     source_path = _http_workspace_path(source)
     graph_path = graph_store.resolve_registered_graph(name)
     raw_links = [dict(item) for item in links] if links is not None else None
-    return ingest_file_context(source_path, graph_path, markdown, links=raw_links)  # type: ignore[return-value]
+    return ingest_file_context(source_path, graph_path, markdown, links=raw_links, tokens=tokens)  # type: ignore[return-value]
 
 
 def list_nodes_tool(

@@ -449,6 +449,9 @@ def delete_node(
         removed_nodes = sorted([node_id, *cascade_ids])
         removed_edges = before_edges - len(graph.edges)
         save_graph(graph_path, graph_name, graph)
+        from episodic.ingest.tokens import drop_ingest_tokens
+
+        drop_ingest_tokens(graph_path, removed_nodes)
 
         removed_context_files: list[str] = []
         if context_file is not None:
