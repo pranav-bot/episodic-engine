@@ -7,6 +7,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from episodic.graph import path_lock
 from episodic.model import Edge, HotNode, MemoryGraph, Provenance, edge_id, node_id
 from episodic.model.document import load_graph, save_graph
 
@@ -26,11 +27,12 @@ def ensure_benchmark_graph(directory: Path, *, documents: int) -> BenchmarkGraph
     graph, root_id = _compile(documents)
     fingerprint = _fingerprint(graph)
     path = Path(directory) / fingerprint / "graph.json"
-    if path.is_file():
-        _, loaded = load_graph(path)
-        return BenchmarkGraph(loaded, root_id, fingerprint)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    save_graph(path, _GRAPH_NAME, graph)
+    with path_lock(path):
+        if path.is_file():
+            _, loaded = load_graph(path)
+            return BenchmarkGraph(loaded, root_id, fingerprint)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        save_graph(path, _GRAPH_NAME, graph)
     return BenchmarkGraph(graph, root_id, fingerprint)
 
 
@@ -39,8 +41,8 @@ def _compile(documents: int) -> tuple[MemoryGraph, str]:
     root = graph.add_node(
         HotNode(node_id("directory", _ROOT_LABEL, _ROOT_LABEL), "directory", _ROOT_LABEL, Provenance(_ROOT_LABEL, None))
     )
-    files: list[str] = []
-    symbols: list[str] = []
+    file_ids: list[str] = []
+    symbol_ids: list[str] = []
     for number in range(1, documents + 1):
         directory_label = f"d{(number - 1) // 100:03d}"
         directory_path = f"{_ROOT_LABEL}/{directory_label}"
@@ -49,25 +51,21 @@ def _compile(documents: int) -> tuple[MemoryGraph, str]:
             graph.add_node(
                 HotNode(directory_id, "directory", directory_label, Provenance(directory_path, None))
             )
-            _contains(graph, root.id, directory_id)
+            _add_edge(graph, root.id, directory_id, "contains")
         file_label = f"doc-{number:03d}.md"
         file_path = f"{directory_path}/{file_label}"
         file_id = node_id("file", file_path, file_label)
         graph.add_node(HotNode(file_id, "file", file_label, Provenance(file_path, None)))
-        _contains(graph, directory_id, file_id)
+        _add_edge(graph, directory_id, file_id, "contains")
         symbol_label = f"doc-{number:03d}"
         symbol_id = node_id("symbol", file_path, symbol_label)
         graph.add_node(HotNode(symbol_id, "symbol", symbol_label, Provenance(file_path, symbol_label)))
-        _contains(graph, file_id, symbol_id)
-        files.append(file_id)
-        symbols.append(symbol_id)
+        _add_edge(graph, file_id, symbol_id, "contains")
+        file_ids.append(file_id)
+        symbol_ids.append(symbol_id)
     for number in range(10, documents + 1, 10):
-        _add_edge(graph, files[number - 1], symbols[number - 2], "references")
+        _add_edge(graph, file_ids[number - 1], symbol_ids[number - 2], "references")
     return graph, root.id
-
-
-def _contains(graph: MemoryGraph, source: str, target: str) -> None:
-    _add_edge(graph, source, target, "contains")
 
 
 def _add_edge(graph: MemoryGraph, source: str, target: str, kind: str) -> None:
