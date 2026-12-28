@@ -1,4 +1,5 @@
 import json
+import warnings
 from pathlib import Path
 
 import pytest
@@ -72,7 +73,13 @@ def test_times_past_ten_seconds_stay_in_the_record(tmp_path: Path, monkeypatch: 
         return clock["t"]
 
     monkeypatch.setattr("episodic.search.benchmark.time.perf_counter", perf)
-    report = run_context_search_benchmark(tmp_path / "bench", documents=3, iterations=1)
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore",
+            message="search exceeded 10 seconds",
+            category=RuntimeWarning,
+        )
+        report = run_context_search_benchmark(tmp_path / "bench", documents=3, iterations=1)
     algorithmic = report["strategies"]["algorithmic_walk"]
 
     assert algorithmic["failed"] == 0
