@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from episodic.graph import path_lock, write_text_atomic
+from episodic.ingest.tokens import load_ingest_tokens, record_ingest_tokens
 from episodic.model.document import load_graph, save_graph
 from episodic.model.identity import edge_id, node_id
 from episodic.model.types import EDGE_TYPES, Edge, HotNode, Provenance
@@ -130,12 +131,15 @@ def ingest_markdown_node(
     graph_json_path: Path,
     *,
     edge_type: str = "contains",
+    tokens: int | None = None,
 ) -> dict[str, Any]:
     """Add or update one Markdown file. Each heading links to the document.
 
     ``edge_type`` is the link used when a heading does not name one. A heading
-    can name its own link: ``# Tokens {describes}``.
+    can name its own link: ``# Tokens {describes}``. ``tokens`` is the model
+    token count reported by the harness for this document.
     """
+    _require_token_count(tokens)
     resolved = _markdown_file(markdown_path)
     graph_path = graph_json_path.resolve()
     with path_lock(graph_path):
@@ -148,7 +152,13 @@ def ingest_markdown_node(
         add_markdown_file(graph, resolved, edge_type=edge_type, text=text)
         _attach_to_folder(graph, resolved, document_id)
         save_graph(graph_path, name, graph)
-        return {"id": document_id, "label": graph.nodes[document_id].label, "created": created}
+        recorded = _remember_tokens(graph_path, document_id, tokens)
+        return {
+            "id": document_id,
+            "label": graph.nodes[document_id].label,
+            "created": created,
+            "tokens": recorded,
+        }
 
 
 def ingest_file_context(
@@ -157,8 +167,10 @@ def ingest_file_context(
     markdown: str,
     *,
     links: list[dict[str, str]] | None = None,
+    tokens: int | None = None,
 ) -> dict[str, Any]:
     """Ingest any file by saving harness-authored Markdown in <graph_dir>/context/ and linking it."""
+    _require_token_count(tokens)
     resolved_source = source_path.resolve()
     if not resolved_source.is_file():
         raise FileNotFoundError(f"Source file not found: {resolved_source}")
@@ -215,13 +227,25 @@ def ingest_file_context(
         finally:
             temporary.unlink(missing_ok=True)
         chunk_ids = [nid for nid in graph.neighbors(document_id) if graph.nodes[nid].type == "chunk"]
+        recorded = _remember_tokens(graph_path, document_id, tokens)
         return {
             "file_id": file_node.id,
             "document_id": document_id,
             "context_path": str(context_path),
             "chunk_ids": chunk_ids,
             "created": created,
+            "tokens": recorded,
         }
+
+
+def _require_token_count(tokens: int | None) -> None:
+    if tokens is not None and (isinstance(tokens, bool) or not isinstance(tokens, int) or tokens < 0):
+        raise ValueError("ingest token counts must be non-negative integers")
+
+
+def _remember_tokens(graph_path: Path, node_id: str, tokens: int | None) -> dict[str, object]:
+    recorded = record_ingest_tokens(graph_path, {node_id: tokens}) if tokens is not None else load_ingest_tokens(graph_path)
+    return {"graph": recorded.graph_tokens, "nodes": dict(recorded.nodes)}
 
 
 def _prune_orphan_chunks(graph: Any, prior_chunks: list[str], current_chunks: set[str]) -> None:

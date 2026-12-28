@@ -32,12 +32,13 @@ def test_ingest_markdown_node_stores_headings_as_chunks(tmp_path):
         encoding="utf-8",
     )
 
-    node = ingest_markdown_node(markdown, graph)
+    node = ingest_markdown_node(markdown, graph, tokens=9)
 
     saved = json.loads(graph.read_text(encoding="utf-8"))
     document = next(item for item in saved["nodes"] if item["type"] == "document")
     chunks = [item for item in saved["nodes"] if item["type"] == "chunk"]
     assert node["id"] == document["id"]
+    assert node["tokens"] == {"graph": 9, "nodes": {document["id"]: 9}}
     assert document["label"] == "Authentication"
     assert {item["label"] for item in chunks} == {"Authentication", "Tokens"}
     assert saved["payloads"] == {}

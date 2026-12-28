@@ -2385,8 +2385,8 @@ def test_mcp_schemas_advertise_typed_enums_and_structured_outputs():
     assert dry_run_schema["default"] is False
     assert "dry_run" not in tools["clean_graphs"].input_schema.get("required", [])
     assert list(tools["create_context_graph"].input_schema["properties"]) == ["name", "folder", "on_exists"]
-    assert list(tools["ingest_node"].input_schema["properties"]) == ["name", "source", "edge_type"]
-    assert list(tools["ingest_file"].input_schema["properties"]) == ["name", "source", "markdown", "links"]
+    assert list(tools["ingest_node"].input_schema["properties"]) == ["name", "source", "edge_type", "tokens"]
+    assert list(tools["ingest_file"].input_schema["properties"]) == ["name", "source", "markdown", "links", "tokens"]
     assert tools["ingest_node"].input_schema["properties"]["edge_type"]["enum"] == [
         "contains",
         "imports",
