@@ -42,7 +42,12 @@ def ensure_benchmark_graph(
     directory = Path(directory)
     if fingerprint is not None:
         return _load_version(directory, fingerprint)
-    if documents is None or documents < 1:
+    if documents is None:
+        latest_path = directory / "latest"
+        if not latest_path.is_file():
+            raise ValueError("benchmark version is not on disk")
+        return _load_version(directory, latest_path.read_text(encoding="utf-8").strip())
+    if documents < 1:
         raise ValueError("documents must be a positive count")
     graph, root_id, file_ids, symbol_ids = _compile(documents)
     digest = _fingerprint(graph)
@@ -51,6 +56,7 @@ def ensure_benchmark_graph(
     graph_path = version_dir / "graph.json"
     questions_path = version_dir / "questions.json"
     catalog_path = directory / "catalog.json"
+    wrote_new_version = False
     with path_lock(graph_path, catalog_path):
         if graph_path.is_file():
             _, loaded = load_graph(graph_path)
@@ -65,8 +71,10 @@ def ensure_benchmark_graph(
             _write_questions(questions_path, digest, documents, graph, root_id, questions)
             loaded = graph
             stored_questions = questions
+            wrote_new_version = True
         _append_catalog(catalog_path, digest, documents, len(loaded.nodes), len(loaded.edges))
-        write_text_atomic(directory / "latest", digest + "\n")
+        if wrote_new_version:
+            write_text_atomic(directory / "latest", digest + "\n")
     return BenchmarkGraph(loaded, root_id, digest, stored_questions)
 
 

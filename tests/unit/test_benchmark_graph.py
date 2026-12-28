@@ -175,6 +175,10 @@ def test_new_document_count_keeps_the_previous_version(tmp_path: Path):
         first.fingerprint,
         second.fingerprint,
     ]
+    ensure_benchmark_graph(directory, documents=3)
+    assert (directory / "latest").read_text().strip() == second.fingerprint
+    latest = ensure_benchmark_graph(directory)
+    assert latest.fingerprint == second.fingerprint
 
 
 def test_missing_fingerprint_writes_nothing(tmp_path: Path):
