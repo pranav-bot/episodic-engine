@@ -164,6 +164,10 @@ def _corpus_bytes_hash(corpus_root: Path) -> str:
     digest = hashlib.sha256()
     for path in _iter_markdown_files(corpus_root):
         digest.update(path.read_bytes())
+    spans = corpus_root / "spans.csv"
+    if spans.is_file():
+        digest.update(b"\0spans.csv\0")
+        digest.update(spans.read_bytes())
     return digest.hexdigest()
 
 
@@ -199,6 +203,7 @@ def _fingerprint(graph: MemoryGraph, manifest: EvalManifest, chunking: str) -> s
 def _manifest_record(manifest: EvalManifest) -> dict[str, object]:
     return {
         "version": manifest.version,
+        "preprocessor": manifest.preprocessor,
         "tasks": [
             {
                 "id": task.id,
@@ -222,7 +227,11 @@ def _assert_manifest_compatible(path: Path, manifest: EvalManifest, chunking: st
     stored = json.loads(path.read_text(encoding="utf-8"))
     if stored.get("chunking") != chunking:
         raise ValueError("eval corpus chunking does not match the stored version")
-    stored_record = {"version": stored.get("version"), "tasks": stored.get("tasks")}
+    stored_record = {
+        "version": stored.get("version"),
+        "preprocessor": stored.get("preprocessor", "none"),
+        "tasks": stored.get("tasks"),
+    }
     if stored_record != _manifest_record(manifest):
         raise ValueError("eval manifest does not match the stored version")
 

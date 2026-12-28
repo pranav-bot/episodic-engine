@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import csv
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 _DYNAMIC_SOURCES = frozenset({"search_api", "gpg_statistics_api", "finance_api"})
+_PREPROCESSORS = frozenset({"none", "docling_v1"})
+_PAGE_HEADING = re.compile(r"^Page (?P<start>\d+)(?:-(?P<end>\d+))?$")
 
 
 @dataclass(frozen=True)
@@ -47,6 +51,7 @@ class ResolvedEvalTask:
 class EvalManifest:
     version: int
     tasks: tuple[EvalTask, ...]
+    preprocessor: str = "none"
 
 
 def load_manifest(source: Path | dict[str, Any]) -> EvalManifest:
@@ -57,10 +62,13 @@ def load_manifest(source: Path | dict[str, Any]) -> EvalManifest:
         loaded = source
     if not isinstance(loaded, dict) or loaded.get("version") != 1:
         raise ValueError("eval manifest version must be 1")
+    preprocessor = loaded.get("preprocessor", "none")
+    if preprocessor not in _PREPROCESSORS:
+        raise ValueError("eval manifest preprocessor must be none or docling_v1")
     raw_tasks = loaded.get("tasks")
     if not isinstance(raw_tasks, list):
         raise ValueError("eval manifest tasks must be a list")
-    return EvalManifest(version=1, tasks=tuple(_task(item) for item in raw_tasks))
+    return EvalManifest(version=1, tasks=tuple(_task(item) for item in raw_tasks), preprocessor=str(preprocessor))
 
 
 def resolve_manifest(
@@ -71,9 +79,12 @@ def resolve_manifest(
     """Map each cited filename to hot node ids, or fail when a static file is missing."""
     root = corpus_root.resolve()
     documents = _documents_by_relative_path(graph, root)
+    spans = _sidecar_spans(root) if manifest.preprocessor == "docling_v1" else {}
     resolved = []
     for task in manifest.tasks:
-        sources = tuple(_resolve_source(source, root, documents) for source in task.sources)
+        sources = tuple(
+            _resolve_source(source, root, documents, graph, manifest.preprocessor, spans) for source in task.sources
+        )
         resolved.append(
             ResolvedEvalTask(
                 id=task.id,
@@ -154,6 +165,9 @@ def _resolve_source(
     source: EvalSource,
     root: Path,
     documents: dict[str, tuple[str, ...]],
+    graph: Any,
+    preprocessor: str,
+    spans: dict[tuple[str, str], tuple[int, int]],
 ) -> ResolvedSource:
     name = Path(source.filename).name
     if source.filename in _DYNAMIC_SOURCES or name in _DYNAMIC_SOURCES:
@@ -163,5 +177,91 @@ def _resolve_source(
     node_ids = documents.get(source.filename, ())
     if not node_ids:
         return ResolvedSource(source.filename, (), "unresolved")
-    # shortcut: chunks have no page spans yet, so cited pages stay on the document (issue 121)
+    if preprocessor == "docling_v1" and source.pages:
+        matched = _chunks_for_pages(graph, root, source, node_ids, spans)
+        if matched:
+            return ResolvedSource(source.filename, matched, "chunk_by_page")
     return ResolvedSource(source.filename, node_ids, "document_only")
+
+
+def _chunks_for_pages(
+    graph: Any,
+    root: Path,
+    source: EvalSource,
+    document_ids: tuple[str, ...],
+    spans: dict[tuple[str, str], tuple[int, int]],
+) -> tuple[str, ...]:
+    text = (root / source.filename).read_text(encoding="utf-8")
+    document_span = _front_matter_span(text)
+    matched: list[str] = []
+    for document_id in document_ids:
+        chunks = [
+            graph.nodes[node_id]
+            for node_id in graph.neighbors(document_id)
+            if graph.nodes[node_id].type == "chunk"
+        ]
+        for chunk in chunks:
+            locator = chunk.provenance_ref.locator or ""
+            span = spans.get((source.filename, locator)) or _page_heading_span(locator)
+            if span is None and document_span is not None and len(chunks) == 1:
+                span = document_span
+            if span is not None and any(span[0] <= page <= span[1] for page in source.pages):
+                matched.append(chunk.id)
+    return tuple(sorted(set(matched)))
+
+
+def _page_heading_span(locator: str) -> tuple[int, int] | None:
+    match = _PAGE_HEADING.match(locator)
+    if match is None:
+        return None
+    start = int(match.group("start"))
+    end = int(match.group("end") or start)
+    if end < start:
+        return None
+    return start, end
+
+
+def _front_matter_span(text: str) -> tuple[int, int] | None:
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return None
+    values: dict[str, str] = {}
+    for line in lines[1:]:
+        if line.strip() == "---":
+            break
+        if ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        values[key.strip()] = value.strip()
+    if "page_start" not in values:
+        return None
+    try:
+        start = int(values["page_start"])
+        end = int(values.get("page_end", values["page_start"]))
+    except ValueError:
+        return None
+    if end < start:
+        return None
+    return start, end
+
+
+def _sidecar_spans(root: Path) -> dict[tuple[str, str], tuple[int, int]]:
+    path = root / "spans.csv"
+    if not path.is_file():
+        return {}
+    spans: dict[tuple[str, str], tuple[int, int]] = {}
+    with path.open(encoding="utf-8", newline="") as handle:
+        for row in csv.DictReader(handle):
+            if row is None:
+                continue
+            filename = _normalize(str(row.get("filename") or ""))
+            locator = str(row.get("locator") or "")
+            try:
+                start = int(row.get("page_start") or "")
+                end = int(row.get("page_end") or "")
+            except ValueError:
+                continue
+            if not filename or not locator or end < start:
+                continue
+            spans[(filename, locator)] = (start, end)
+    return spans
