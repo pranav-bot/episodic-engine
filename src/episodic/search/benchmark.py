@@ -80,7 +80,7 @@ def _measure(version: Any, strategy: str, adapter: SystemOneAdapter | None, iter
     recalls: list[float] = []
     irrelevant: list[int] = []
     model_calls: list[int] = []
-    on_target = missed_target = failed = 0
+    on_target = missed_target = over_10s = failed = 0
     for _ in range(iterations):
         for question in version.questions:
             started = time.perf_counter()
@@ -89,15 +89,19 @@ def _measure(version: Any, strategy: str, adapter: SystemOneAdapter | None, iter
             except ContextSearchError:
                 failed += 1
                 continue
-            samples.append((time.perf_counter() - started) * 1000)
+            elapsed_ms = (time.perf_counter() - started) * 1000
+            samples.append(elapsed_ms)
             node_ids = {node.id for node in package.nodes}
             recalls.append(
                 sum(node_id in node_ids for node_id in question.relevant_ids) / len(question.relevant_ids)
             )
             irrelevant.append(sum(node_id in node_ids for node_id in question.distractor_ids))
             model_calls.append(package.model_call_count)
-            if package.latency_class == "missed_target":
+            bucket = _latency_bucket(elapsed_ms)
+            if bucket == "missed_target":
                 missed_target += 1
+            elif bucket == "over_10s":
+                over_10s += 1
             else:
                 on_target += 1
     return {
@@ -106,6 +110,7 @@ def _measure(version: Any, strategy: str, adapter: SystemOneAdapter | None, iter
         "max_ms": max(samples, default=0.0),
         "on_target": on_target,
         "missed_target": missed_target,
+        "over_10s": over_10s,
         "failed": failed,
         "mean_recall": sum(recalls) / len(recalls) if recalls else 0.0,
         "mean_irrelevant_nodes": sum(irrelevant) / len(irrelevant) if irrelevant else 0.0,
@@ -121,6 +126,14 @@ def _search(version: Any, question: Any, strategy: str, adapter: SystemOneAdapte
         strategy=strategy,
         adapter=adapter,
     )
+
+
+def _latency_bucket(elapsed_ms: float) -> str:
+    if elapsed_ms < 1000:
+        return "on_target"
+    if elapsed_ms <= 10_000:
+        return "missed_target"
+    return "over_10s"
 
 
 def _percentile(samples: list[float], percent: int) -> float:
@@ -145,7 +158,7 @@ def _markdown(report: dict[str, Any]) -> str:
     for name, stats in report["strategies"].items():
         lines.append(
             f"- {name}: p50 {stats['p50_ms']:.3f} ms, p95 {stats['p95_ms']:.3f} ms, "
-            f"recall {stats['mean_recall']:.3f}, failed {stats['failed']}"
+            f"recall {stats['mean_recall']:.3f}, over 10s {stats['over_10s']}, failed {stats['failed']}"
         )
     lines.append("")
     return "\n".join(lines)

@@ -26,7 +26,7 @@ Full product direction lives in [episodic-grand-plan.md](./episodic-grand-plan.m
 
 > Episodic compiles unstructured organizational data into a versioned, provenance-preserving graph, then **selects and packages** the smallest useful context for a harness query under explicit scope and token budgets.
 
-The documents in this folder (01–09) specify **how** that compiler is built on graphify: hybrid storage, delta episodes, entity resolution, and query routing. The grand plan adds **what success looks like** for retrieval (fixed tasks, human rubrics, the algorithmic walk against System One hop choice, a p95 under 1 second with a 5 second maximum). Implementation phasing is unified in [07-feature-backlog-and-phasing.md](./07-feature-backlog-and-phasing.md).
+The documents in this folder (01–09) specify **how** that compiler is built on graphify: hybrid storage, delta episodes, entity resolution, and query routing. The grand plan adds **what success looks like** for retrieval (fixed tasks, human rubrics, the algorithmic walk against System One hop choice, a p95 under 1 second, with a warning after 10 seconds and the package still returned). Implementation phasing is unified in [07-feature-backlog-and-phasing.md](./07-feature-backlog-and-phasing.md).
 
 Product terms live in the root [GLOSSARY](../../GLOSSARY.md). In this architecture set, **Subgraph** still means one graphify output. A **context graph** is the body a harness searches. A **working subgraph** is a session scope inside one context graph.
 
@@ -167,7 +167,7 @@ Episodic Engine **extends** this with cross-source resolution, episode history, 
 | Bounded scope | Context graph or working subgraph enforced on every MCP call |
 | Evidence-first packs | Nodes, paths, provenance, budget usage — not raw graph dumps |
 | Token efficiency | Lower irrelevant tokens vs flat/unrestricted baseline on fixed tasks |
-| Retrieval latency | p95 under 1 second at the 10k-node checkpoint and on a corpus of at least 10,000 documents. A search over 5 seconds has failed |
+| Retrieval latency | p95 under 1 second at the 10k-node checkpoint and on a corpus of at least 10,000 documents. A search over 10 seconds warns and still returns the package |
 | Comparable strategies | Algorithmic walk (control) and System One hop choice on the same corpus and context package. Embeddings join after that comparison |
 
 See [episodic-grand-plan.md](./episodic-grand-plan.md) for the full measurement contract and MVP vertical slice.

@@ -89,13 +89,13 @@ The package contains:
 - the question
 - the strategy that ran
 - the model-call count
-- the latency class: `on_target` under 1 second, or `missed_target` from 1 second through 5 seconds
+- the latency class: `on_target` under 1 second, or `missed_target` from 1 second onward
 
 File bodies stay off the package. Both strategies use this shape.
 
 ## Latency
 
-A search that takes over 5 seconds fails and returns no package. A finished search between 1 and 5 seconds is a missed target and still returns the package. The p95-under-1-second bar is the experiment gate for the model-on default. The first checkpoint is 10,000 nodes. The promise is kept only after a corpus of at least 10,000 documents is measured. Those runs are recorded experiments. They are not part of the ordinary test run.
+A search always returns its package. From 1 second onward the latency class is `missed_target`. Over 10 seconds the search warns and still returns the package. The p95-under-1-second bar is the experiment gate for the model-on default. The first checkpoint is 10,000 nodes. The promise is kept only after a corpus of at least 10,000 documents is measured. Those runs are recorded experiments. They are not part of the ordinary test run.
 
 ## Errors
 
@@ -124,7 +124,7 @@ Assert:
 - with no model, the model-call count is 0
 - with a model, the fake adapter is handed only the real incident edges and returns a distribution plus a stop score
 - a fake adapter that fails ends the search with no package
-- a test that forces the clock past 5 seconds gets a failure and no package
+- a test that forces the clock past 10 seconds gets a warning and still gets the package
 
 Prior art is the existing neighbor-lookup tests for hot-only, bounded results, and the drafted acceptance stories for the algorithmic walk.
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+import warnings
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Protocol
@@ -156,8 +157,8 @@ def _allowed_edge_types(edge_types: Iterable[str] | None) -> frozenset[str]:
 
 
 def _latency_class(elapsed: float) -> str:
-    if elapsed > 5:
-        raise ContextSearchError("search exceeded 5 seconds")
+    if elapsed > 10:
+        warnings.warn("search exceeded 10 seconds", RuntimeWarning, stacklevel=3)
     if elapsed >= 1:
         return "missed_target"
     return "on_target"

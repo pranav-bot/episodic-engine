@@ -31,7 +31,7 @@
 - System One hop choice caps: beam width 3, depth 5, call budget 8. Each hop is one non-generative call returning a distribution plus a stop score.
 - An inside edge is taken only when its probability is greater than the stop score. Ties break by edge id. At most 3 branches stay live.
 - A failed model call does not run the algorithmic walk in that same call.
-- Latency class `on_target` is under 1 second. `missed_target` is from 1 second through 5 seconds. Over 5 seconds raises and returns no package.
+- Latency class `on_target` is under 1 second. `missed_target` is from 1 second onward. Over 10 seconds warns and still returns the package.
 - File bodies stay off the package.
 - Tests call `context_search` only.
 - Work lands on `dev`.
@@ -196,8 +196,8 @@ def context_search(
 
 
 def _latency_class(elapsed: float) -> str:
-    if elapsed > 5:
-        raise ContextSearchError("search exceeded 5 seconds")
+    if elapsed > 10:
+        warnings.warn("search exceeded 10 seconds", RuntimeWarning, stacklevel=3)
     if elapsed >= 1:
         return "missed_target"
     return "on_target"
@@ -749,7 +749,7 @@ EOF
 
 **Acceptance:**
 - [ ] Elapsed 1.5 seconds returns the package with `latency_class == "missed_target"`
-- [ ] Elapsed over 5 seconds raises `ContextSearchError` and no package is returned
+- [ ] Elapsed over 10 seconds warns and still returns the package
 - [ ] The ordinary tests still report `on_target` when the clock is the default
 
 **Dependencies:** Task 5

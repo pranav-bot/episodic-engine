@@ -64,6 +64,23 @@ def test_non_positive_iterations_write_no_report(tmp_path: Path, iterations: int
     assert not directory.exists()
 
 
+def test_times_past_ten_seconds_stay_in_the_record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    clock = {"t": 0.0}
+
+    def perf() -> float:
+        clock["t"] += 11
+        return clock["t"]
+
+    monkeypatch.setattr("episodic.search.benchmark.time.perf_counter", perf)
+    report = run_context_search_benchmark(tmp_path / "bench", documents=3, iterations=1)
+    algorithmic = report["strategies"]["algorithmic_walk"]
+
+    assert algorithmic["failed"] == 0
+    assert algorithmic["over_10s"] == 3
+    assert algorithmic["max_ms"] > 10_000
+    assert algorithmic["mean_recall"] == 1
+
+
 @pytest.mark.benchmark
 def test_ten_thousand_documents_algorithmic_p95_is_under_one_second(tmp_path: Path):
     report = run_context_search_benchmark(tmp_path / "bench", documents=10_000, iterations=1)

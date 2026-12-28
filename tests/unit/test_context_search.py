@@ -1,3 +1,5 @@
+import warnings
+
 import pytest
 
 from episodic.model import Edge, HotNode, MemoryGraph, Provenance, edge_id, node_id
@@ -306,19 +308,25 @@ def clock_at(*samples: float):
     return lambda: next(pending)
 
 
-def test_between_one_and_five_seconds_is_a_missed_target():
+def test_between_one_and_ten_seconds_is_a_missed_target():
     graph = MemoryGraph()
     root = graph.add_node(node("root"))
-    package = context_search(graph, root.id, "goal", clock=clock_at(0.0, 1.5))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        at_one_and_a_half = context_search(graph, root.id, "goal", clock=clock_at(0.0, 1.5))
+        at_five = context_search(graph, root.id, "goal", clock=clock_at(0.0, 5.01))
+    assert at_one_and_a_half.latency_class == "missed_target"
+    assert at_five.latency_class == "missed_target"
+    assert at_five.nodes[0].id == root.id
+
+
+def test_over_ten_seconds_warns_and_returns_the_package():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    with pytest.warns(RuntimeWarning, match="search exceeded 10 seconds"):
+        package = context_search(graph, root.id, "goal", clock=clock_at(0.0, 10.01))
     assert package.latency_class == "missed_target"
     assert package.nodes[0].id == root.id
-
-
-def test_over_five_seconds_fails_with_no_package():
-    graph = MemoryGraph()
-    root = graph.add_node(node("root"))
-    with pytest.raises(ContextSearchError):
-        context_search(graph, root.id, "goal", clock=clock_at(0.0, 5.01))
 
 
 @pytest.mark.parametrize(
@@ -650,11 +658,12 @@ def test_interpreter_latency_counts_inside_search_clock():
     assert events == ["clock", "interpret", "clock"]
     assert package.latency_class == "missed_target"
 
-    with pytest.raises(ContextSearchError):
-        context_search(
+    with pytest.warns(RuntimeWarning, match="search exceeded 10 seconds"):
+        package = context_search(
             graph,
             root.id,
             "goal",
             interpreter=FakeInterpreter("rewritten"),
-            clock=clock_at(0.0, 5.01),
+            clock=clock_at(0.0, 10.01),
         )
+    assert package.latency_class == "missed_target"
