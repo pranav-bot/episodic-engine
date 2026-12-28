@@ -2,6 +2,8 @@ import hashlib
 import json
 from pathlib import Path
 
+import pytest
+
 from episodic.graph import registry_path
 from episodic.model import Edge, edge_id, node_id
 from episodic.model.document import load_graph
@@ -111,6 +113,16 @@ def test_every_tenth_document_references_the_previous_symbol(tmp_path: Path):
     references = [edge for edge in version.graph.edges.values() if edge.type == "references"]
 
     assert references == [Edge(edge_id(source, target, "references"), "references", source, target)]
+
+
+@pytest.mark.parametrize("documents", [0, -3])
+def test_non_positive_document_count_writes_nothing(tmp_path: Path, documents: int):
+    directory = tmp_path / "bench"
+
+    with pytest.raises(ValueError, match="documents must be a positive count"):
+        ensure_benchmark_graph(directory, documents=documents)
+
+    assert not directory.exists()
 
 
 def test_directories_hold_at_most_one_hundred_files(tmp_path: Path):

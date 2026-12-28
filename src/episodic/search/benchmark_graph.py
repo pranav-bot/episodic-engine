@@ -24,6 +24,8 @@ class BenchmarkGraph:
 
 def ensure_benchmark_graph(directory: Path, *, documents: int) -> BenchmarkGraph:
     """Compile ``documents`` into a version directory, or load that version if it exists."""
+    if documents < 1:
+        raise ValueError("documents must be a positive count")
     graph, root_id = _compile(documents)
     fingerprint = _fingerprint(graph)
     path = Path(directory) / fingerprint / "graph.json"
