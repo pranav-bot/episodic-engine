@@ -42,8 +42,11 @@ def run_context_search_benchmark(
     adapter: SystemOneAdapter | None = None,
 ) -> dict[str, Any]:
     """Search the current whole-graph version and write a record named by its fingerprint."""
+    if iterations < 1:
+        raise ValueError("iterations must be a positive count")
     version = ensure_benchmark_graph(directory, documents=documents)
     model = adapter if adapter is not None else _FollowInside()
+    system_one_adapter = "follow_inside" if adapter is None else "caller"
     strategies = {
         ALGORITHMIC_WALK: _measure(version, ALGORITHMIC_WALK, None, iterations),
         SYSTEM_ONE_HOP_CHOICE: _measure(version, SYSTEM_ONE_HOP_CHOICE, model, iterations),
@@ -56,6 +59,7 @@ def run_context_search_benchmark(
         "documents": documents,
         "edges": edges,
         "mean_out_degree": (edges / nodes) if nodes else 0.0,
+        "system_one_adapter": system_one_adapter,
         "strategies": strategies,
     }
     report_dir = Path(directory) / "reports"
@@ -135,6 +139,7 @@ def _markdown(report: dict[str, Any]) -> str:
         f"- nodes: {report['nodes']}",
         f"- edges: {report['edges']}",
         f"- mean out degree: {report['mean_out_degree']}",
+        f"- system one adapter: {report['system_one_adapter']}",
         "",
     ]
     for name, stats in report["strategies"].items():

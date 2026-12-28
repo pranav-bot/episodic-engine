@@ -34,6 +34,7 @@ def test_benchmark_records_the_whole_graph_version(tmp_path: Path, monkeypatch: 
     assert algorithmic["mean_recall"] == 1
     assert algorithmic["p95_ms"] < 1000
     assert system_one["mean_model_calls"] > 0
+    assert report["system_one_adapter"] == "follow_inside"
     stored = json.loads((directory / "reports" / f"{version.fingerprint}.json").read_text())
     assert stored["fingerprint"] == version.fingerprint
     assert (directory / "reports" / f"{version.fingerprint}.md").is_file()
@@ -50,6 +51,17 @@ def test_system_one_failure_does_not_fall_back_to_the_algorithmic_walk(tmp_path:
     assert report["strategies"]["system_one_hop_choice"]["failed"] == 6
     assert report["strategies"]["algorithmic_walk"]["failed"] == 0
     assert report["strategies"]["algorithmic_walk"]["mean_recall"] == 1
+    assert report["system_one_adapter"] == "caller"
+
+
+@pytest.mark.parametrize("iterations", [0, -1])
+def test_non_positive_iterations_write_no_report(tmp_path: Path, iterations: int):
+    directory = tmp_path / "bench"
+
+    with pytest.raises(ValueError, match="iterations must be a positive count"):
+        run_context_search_benchmark(directory, documents=3, iterations=iterations)
+
+    assert not directory.exists()
 
 
 @pytest.mark.benchmark
