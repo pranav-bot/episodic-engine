@@ -26,3 +26,5 @@ packages = ["src/episodic"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+addopts = "-m 'not benchmark'"
+markers = ["benchmark: full-size context search benchmark, off the default run"]

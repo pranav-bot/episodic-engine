@@ -5,8 +5,9 @@ from pathlib import Path
 import pytest
 
 from episodic.graph import registry_path
-from episodic.model import Edge, edge_id, node_id
+from episodic.model import Edge, HotNode, Provenance, edge_id, node_id
 from episodic.model.document import load_graph
+from episodic.search import benchmark_graph
 from episodic.search.benchmark_graph import BenchmarkQuestion, ensure_benchmark_graph
 
 
@@ -183,18 +184,40 @@ def test_new_document_count_keeps_the_previous_version(tmp_path: Path):
     assert latest.fingerprint == second.fingerprint
 
 
-def test_repeat_ensure_loads_from_catalog_without_recompiling(tmp_path: Path, monkeypatch):
+def test_repeat_ensure_keeps_the_stored_graph_bytes(tmp_path: Path):
     directory = tmp_path / "bench"
-    ensure_benchmark_graph(directory, documents=3)
-
-    def unexpected_compile(*_args, **_kwargs):
-        raise AssertionError("recompile on an existing version")
-
-    monkeypatch.setattr("episodic.search.benchmark_graph._compile", unexpected_compile)
+    first = ensure_benchmark_graph(directory, documents=3)
+    graph_file = directory / first.fingerprint / "graph.json"
+    original = graph_file.read_bytes()
+    original_mtime = graph_file.stat().st_mtime_ns
 
     again = ensure_benchmark_graph(directory, documents=3)
 
-    assert again.graph.payloads == {}
+    assert again.fingerprint == first.fingerprint
+    assert graph_file.read_bytes() == original
+    assert graph_file.stat().st_mtime_ns == original_mtime
+
+
+def test_changed_compiler_stores_a_new_whole_graph_version(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    directory = tmp_path / "bench"
+    first = ensure_benchmark_graph(directory, documents=3)
+    original = (directory / first.fingerprint / "graph.json").read_bytes()
+    real_compile = benchmark_graph._compile
+
+    def changed(documents: int):
+        graph, root_id, file_ids, symbol_ids = real_compile(documents)
+        extra_id = node_id("file", "benchmark/extra.md", "extra.md")
+        graph.add_node(HotNode(extra_id, "file", "extra.md", Provenance("benchmark/extra.md", None)))
+        return graph, root_id, file_ids, symbol_ids
+
+    monkeypatch.setattr(benchmark_graph, "_compile", changed)
+    second = ensure_benchmark_graph(directory, documents=3)
+
+    assert second.fingerprint != first.fingerprint
+    assert len(second.graph.nodes) == len(first.graph.nodes) + 1
+    assert (directory / first.fingerprint / "graph.json").read_bytes() == original
+    assert ensure_benchmark_graph(directory, fingerprint=first.fingerprint).root_id == first.root_id
+    assert (directory / "latest").read_text().strip() == second.fingerprint
 
 
 def test_missing_fingerprint_writes_nothing(tmp_path: Path):

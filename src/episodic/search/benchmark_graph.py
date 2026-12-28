@@ -49,9 +49,6 @@ def ensure_benchmark_graph(
         return _load_version(directory, latest_path.read_text(encoding="utf-8").strip())
     if documents < 1:
         raise ValueError("documents must be a positive count")
-    stored = _stored_fingerprint(directory, documents)
-    if stored is not None:
-        return _load_version(directory, stored)
     graph, root_id, file_ids, symbol_ids = _compile(documents)
     digest = _fingerprint(graph)
     questions = _labeled_questions(root_id, file_ids, symbol_ids, graph)
@@ -256,25 +253,6 @@ def _questions_from(record: dict[str, object]) -> tuple[BenchmarkQuestion, ...]:
             )
         )
     return tuple(questions)
-
-
-def _stored_fingerprint(directory: Path, documents: int) -> str | None:
-    catalog_path = directory / "catalog.json"
-    if not catalog_path.is_file():
-        return None
-    loaded = json.loads(catalog_path.read_text(encoding="utf-8"))
-    if not isinstance(loaded, list):
-        return None
-    for row in loaded:
-        if not isinstance(row, dict) or row.get("documents") != documents:
-            continue
-        fingerprint = row.get("fingerprint")
-        if not isinstance(fingerprint, str):
-            continue
-        version_dir = directory / fingerprint
-        if (version_dir / "graph.json").is_file() and (version_dir / "questions.json").is_file():
-            return fingerprint
-    return None
 
 
 def _append_catalog(path: Path, fingerprint: str, documents: int, nodes: int, edges: int) -> None:

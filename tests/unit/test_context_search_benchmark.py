@@ -1,0 +1,62 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from episodic.model.adjacency import MemoryGraph
+from episodic.search.benchmark import run_context_search_benchmark
+from episodic.search.benchmark_graph import ensure_benchmark_graph
+from episodic.search.context import ContextSearchError, HopDecision
+
+
+class _Down:
+    def choose(self, node_id: str, question: str, choices: tuple[object, ...]) -> HopDecision:
+        raise ContextSearchError("model call failed")
+
+
+def test_benchmark_records_the_whole_graph_version(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    directory = tmp_path / "bench"
+    version = ensure_benchmark_graph(directory, documents=3)
+
+    def payload_read(self: MemoryGraph, node_id: str) -> bytes:
+        raise AssertionError(node_id)
+
+    monkeypatch.setattr(MemoryGraph, "get_payload", payload_read)
+    report = run_context_search_benchmark(directory, documents=3, iterations=2)
+
+    assert report["fingerprint"] == version.fingerprint
+    assert report["documents"] == 3
+    assert report["nodes"] == len(version.graph.nodes)
+    assert report["edges"] == len(version.graph.edges)
+    algorithmic = report["strategies"]["algorithmic_walk"]
+    system_one = report["strategies"]["system_one_hop_choice"]
+    assert algorithmic["failed"] == 0
+    assert algorithmic["mean_recall"] == 1
+    assert algorithmic["p95_ms"] < 1000
+    assert system_one["mean_model_calls"] > 0
+    stored = json.loads((directory / "reports" / f"{version.fingerprint}.json").read_text())
+    assert stored["fingerprint"] == version.fingerprint
+    assert (directory / "reports" / f"{version.fingerprint}.md").is_file()
+
+    later = run_context_search_benchmark(directory, documents=4, iterations=1)
+    assert later["fingerprint"] != version.fingerprint
+    assert (directory / "reports" / f"{version.fingerprint}.json").is_file()
+    assert (directory / version.fingerprint / "graph.json").is_file()
+
+
+def test_system_one_failure_does_not_fall_back_to_the_algorithmic_walk(tmp_path: Path):
+    report = run_context_search_benchmark(tmp_path / "bench", documents=3, iterations=2, adapter=_Down())
+
+    assert report["strategies"]["system_one_hop_choice"]["failed"] == 6
+    assert report["strategies"]["algorithmic_walk"]["failed"] == 0
+    assert report["strategies"]["algorithmic_walk"]["mean_recall"] == 1
+
+
+@pytest.mark.benchmark
+def test_ten_thousand_documents_algorithmic_p95_is_under_one_second(tmp_path: Path):
+    report = run_context_search_benchmark(tmp_path / "bench", documents=10_000, iterations=1)
+
+    assert report["documents"] == 10_000
+    assert report["nodes"] >= 10_000
+    assert report["strategies"]["algorithmic_walk"]["p95_ms"] < 1000
+    assert report["strategies"]["algorithmic_walk"]["failed"] == 0

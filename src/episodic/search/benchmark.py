@@ -1,0 +1,146 @@
+"""Record context search against one whole-graph benchmark version."""
+
+from __future__ import annotations
+
+import json
+import math
+import time
+from pathlib import Path
+from typing import Any
+
+from episodic.graph import write_text_atomic
+from episodic.search.benchmark_graph import ensure_benchmark_graph
+from episodic.search.context import (
+    ALGORITHMIC_WALK,
+    SYSTEM_ONE_HOP_CHOICE,
+    ContextSearchError,
+    HopDecision,
+    IncidentChoice,
+    SystemOneAdapter,
+    context_search,
+)
+
+
+class _FollowInside:
+    def choose(
+        self,
+        node_id: str,
+        question: str,
+        choices: tuple[IncidentChoice, ...],
+    ) -> HopDecision:
+        return HopDecision(
+            probabilities={choice.edge_id: 0.9 for choice in choices if choice.inside},
+            stop_score=0.1,
+        )
+
+
+def run_context_search_benchmark(
+    directory: Path,
+    *,
+    documents: int,
+    iterations: int = 5,
+    adapter: SystemOneAdapter | None = None,
+) -> dict[str, Any]:
+    """Search the current whole-graph version and write a record named by its fingerprint."""
+    version = ensure_benchmark_graph(directory, documents=documents)
+    model = adapter if adapter is not None else _FollowInside()
+    strategies = {
+        ALGORITHMIC_WALK: _measure(version, ALGORITHMIC_WALK, None, iterations),
+        SYSTEM_ONE_HOP_CHOICE: _measure(version, SYSTEM_ONE_HOP_CHOICE, model, iterations),
+    }
+    nodes = len(version.graph.nodes)
+    edges = len(version.graph.edges)
+    report = {
+        "fingerprint": version.fingerprint,
+        "nodes": nodes,
+        "documents": documents,
+        "edges": edges,
+        "mean_out_degree": (edges / nodes) if nodes else 0.0,
+        "strategies": strategies,
+    }
+    report_dir = Path(directory) / "reports"
+    report_dir.mkdir(parents=True, exist_ok=True)
+    stem = report_dir / version.fingerprint
+    write_text_atomic(stem.with_suffix(".json"), json.dumps(report, indent=2) + "\n")
+    write_text_atomic(stem.with_suffix(".md"), _markdown(report))
+    return report
+
+
+def _measure(version: Any, strategy: str, adapter: SystemOneAdapter | None, iterations: int) -> dict[str, float | int]:
+    for question in version.questions:
+        try:
+            _search(version, question, strategy, adapter)
+        except ContextSearchError:
+            pass
+    samples: list[float] = []
+    recalls: list[float] = []
+    irrelevant: list[int] = []
+    model_calls: list[int] = []
+    on_target = missed_target = failed = 0
+    for _ in range(iterations):
+        for question in version.questions:
+            started = time.perf_counter()
+            try:
+                package = _search(version, question, strategy, adapter)
+            except ContextSearchError:
+                failed += 1
+                continue
+            samples.append((time.perf_counter() - started) * 1000)
+            node_ids = {node.id for node in package.nodes}
+            recalls.append(
+                sum(node_id in node_ids for node_id in question.relevant_ids) / len(question.relevant_ids)
+            )
+            irrelevant.append(sum(node_id in node_ids for node_id in question.distractor_ids))
+            model_calls.append(package.model_call_count)
+            if package.latency_class == "missed_target":
+                missed_target += 1
+            else:
+                on_target += 1
+    return {
+        "p50_ms": _percentile(samples, 50),
+        "p95_ms": _percentile(samples, 95),
+        "max_ms": max(samples, default=0.0),
+        "on_target": on_target,
+        "missed_target": missed_target,
+        "failed": failed,
+        "mean_recall": sum(recalls) / len(recalls) if recalls else 0.0,
+        "mean_irrelevant_nodes": sum(irrelevant) / len(irrelevant) if irrelevant else 0.0,
+        "mean_model_calls": sum(model_calls) / len(model_calls) if model_calls else 0.0,
+    }
+
+
+def _search(version: Any, question: Any, strategy: str, adapter: SystemOneAdapter | None) -> Any:
+    return context_search(
+        version.graph,
+        question.root_id,
+        question.question,
+        strategy=strategy,
+        adapter=adapter,
+    )
+
+
+def _percentile(samples: list[float], percent: int) -> float:
+    if not samples:
+        return 0.0
+    ordered = sorted(samples)
+    index = min(len(ordered) - 1, max(0, math.ceil(percent / 100 * len(ordered)) - 1))
+    return ordered[index]
+
+
+def _markdown(report: dict[str, Any]) -> str:
+    lines = [
+        f"# Context search benchmark {report['fingerprint']}",
+        "",
+        f"- documents: {report['documents']}",
+        f"- nodes: {report['nodes']}",
+        f"- edges: {report['edges']}",
+        f"- mean out degree: {report['mean_out_degree']}",
+        "",
+    ]
+    for name, stats in report["strategies"].items():
+        lines.append(
+            f"- {name}: p50 {stats['p50_ms']:.3f} ms, p95 {stats['p95_ms']:.3f} ms, "
+            f"recall {stats['mean_recall']:.3f}, failed {stats['failed']}"
+        )
+    lines.append("")
+    return "\n".join(lines)
