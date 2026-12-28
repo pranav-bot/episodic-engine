@@ -42,8 +42,8 @@ Working subgraphs and customer profiles are specified after that route is decide
 
 1. **Context search.** An ordinary-language question over a corpus of at least
    10,000 documents returns a context package. The target is a p95 under 1
-   second. A search over 5 seconds has failed. A result between 1 and 5
-   seconds missed the target and still finished. The first checkpoint is
+   second. A result from 1 second onward missed the target and still finished.
+   Over 10 seconds the search warns and still returns the package. The first checkpoint is
    10,000 nodes, because one document becomes many nodes. The promise is kept
    only after a 10,000-document corpus has been measured. Interpreting the
    question may cost at most one non-generative call. The walk makes no
@@ -81,7 +81,7 @@ Build one end-to-end vertical slice before building independent subsystems:
 The algorithmic walk is the control. Every strategy returns the same context
 package from the same compiled representation.
 
-The latency bar is a p95 under 1 second, with 5 seconds as the maximum. The
+The latency bar is a p95 under 1 second. Over 10 seconds the search warns and still returns the package. The
 first scale checkpoint is 10,000 nodes, then a corpus of at least 10,000
 documents. Larger milestones follow only after the previous one is measured,
 using graph growth, edge density, ingestion time, storage size, and query
@@ -235,7 +235,7 @@ or consumes more tokens is not an improvement.
 - [ ] Graph merging can preserve conflicting claims, lineage, and freshness.
 - [ ] MCP configuration is reliable across target harnesses.
 - [ ] Context search can meet a p95 under 1 second at 10,000 nodes, and again
-      on a corpus of at least 10,000 documents, with 5 seconds as the maximum.
+      on a corpus of at least 10,000 documents. Over 10 seconds the search warns and still returns the package.
 - [ ] Human reviewers can consistently score fixed retrieval tasks.
 
 ## MVP Scope
@@ -251,7 +251,7 @@ The first delivery is one vertical slice (decomposed on the implementation track
 - Expose that search through the read-only MCP seam.
 - Benchmark fixed tasks with human usefulness scores, irrelevant-result
   counts, and p95 latency.
-- Meet a p95 under 1 second at 10,000 nodes. Five seconds is the maximum.
+- Meet a p95 under 1 second at 10,000 nodes. Over 10 seconds the search warns and still returns the package.
 - Repeat that measurement on a corpus of at least 10,000 documents.
 
 Working subgraphs, then customer profiles, follow that slice. Embeddings

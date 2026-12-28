@@ -7,7 +7,7 @@
 **Later consumer of:** [SPEC-corpus-ingestion.md](./SPEC-corpus-ingestion.md) (end-to-end check only)  
 **Background:** [episodic-grand-plan.md](./episodic-grand-plan.md) Phase 2 and Phase 5, [04-query-routing-engine.md](./04-query-routing-engine.md)
 
-This spec is the **algorithmic walk** only. Context search — ordinary language in, one context package out, at most one non-generative interpret call, System One hop choice, and the harness seam — is the next product outcome and is not specified here. This slice keeps the millisecond table below. Context search’s bar, locked in the grand plan, is a p95 under 1 second and a maximum of 5 seconds.
+This spec is the **algorithmic walk** only. Context search — ordinary language in, one context package out, at most one non-generative interpret call, System One hop choice, and the harness seam — is the next product outcome and is not specified here. This slice keeps the millisecond table below. Context search’s bar, locked in the grand plan, is a p95 under 1 second. Over 10 seconds it warns and still returns the package.
 
 ## Objective
 
@@ -133,7 +133,7 @@ Query shapes (fixed, same at every milestone):
 | Walk depth 3, limit 200 | < 50 ms | < 150 ms |
 | Label prefix, limit 50 | < 20 ms | < 50 ms |
 
-These are the **iteration-1** targets for this structural slice. They replace a vague “superfast” bar. Context search, specified later, uses the grand plan’s bar: a p95 under 1 second, and a failure at 5 seconds.
+These are the **iteration-1** targets for this structural slice. They replace a vague “superfast” bar. Context search, specified later, uses the grand plan’s bar: a p95 under 1 second, and a warning after 10 seconds with the package still returned.
 
 The numbers are allowed to move between iterations. An iteration records p50 and p95 for the three queries. If a target is missed, write the observed times next to the iteration. The next iteration either meets the table or this table is edited with the observed result and the reason. Do not change the assertion in code and leave this table stale. A miss on iteration 1 is an experiment result, not a silent pass.
 
