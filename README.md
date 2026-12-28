@@ -30,10 +30,16 @@ source .venv/bin/activate
 pip install -e ".[dev]"
 ```
 
-Run the unit and integration test suites:
+Run the unit and integration test suites (370+ tests; one live-router test is deselected by default):
 
 ```bash
 uv run --extra dev pytest -q
+```
+
+Context-search scale checks (offline, synthetic benchmark graph):
+
+```bash
+uv run --extra dev pytest tests/unit/test_context_search_benchmark.py -q
 ```
 
 ## Cross-repository graph-creation CI
@@ -41,6 +47,21 @@ uv run --extra dev pytest -q
 The `.github/workflows/episodic-ci.yml` workflow is the sole CI pipeline for testing Episodic Engine through mcp-sonar. Its first job runs the full Episodic test suite and CLI help checks. After it passes, a second job installs both projects in separate locked environments, runs mcp-sonar's full test suite, then checks creation-profile schemas, graph creation, Markdown and file ingestion, refresh/link preservation, neighbor lookup, and expected error codes over stdio. The Sonar JSON report is uploaded as a workflow artifact, including when the integration fails.
 
 Pushes and pull requests use mcp-sonar's `main` branch. To test a coordinated mcp-sonar branch, run this workflow with `workflow_dispatch` and set `mcp_sonar_ref` to that branch, tag, or commit. See the [mcp-sonar README](https://github.com/pranav-bot/mcp-sonar#test-episodic-engine-graph-creation) for the local suite command and target configuration.
+
+---
+
+## Python library (context search & eval)
+
+Beyond CLI/MCP, the package exposes library APIs for harnesses and benchmarks:
+
+| API | Purpose |
+|---|---|
+| [`context_search`](src/episodic/search/context.py) | One ordinary-language question → one bounded [`ContextPackage`](src/episodic/search/context.py) (`algorithmic_walk` or `system_one_hop_choice`; optional [`LayaSystemOneAdapter`](src/episodic/search/laya.py)) |
+| [`ensure_benchmark_graph`](src/episodic/search/benchmark_graph.py) | Deterministic synthetic context graph versions + labeled questions for latency/search regression |
+| [`run_context_search_benchmark`](src/episodic/search/benchmark.py) | Offline timing report over a benchmark graph version |
+| [`ensure_eval_corpus`](src/episodic/eval/corpus.py) | Procedural compile of a Markdown tree + eval manifest → versioned graph outside the user registry, with [`ingest_cost`](src/episodic/eval/corpus.py) metadata (`model_calls` must stay zero on the default path) |
+
+Eval manifests and citation resolution live in [`episodic.eval.manifest`](src/episodic/eval/manifest.py). Markdown ingest supports optional page-span metadata and procedural token-bounded chunks for eval parity (see [`ingest/tokens.py`](src/episodic/ingest/tokens.py)). Track open eval-corpus work under GitHub issue [#118](https://github.com/pranav-bot/episodic-engine/issues/118); agent triage rules are in [`docs/agents/triage-labels.md`](docs/agents/triage-labels.md).
 
 ---
 
@@ -123,14 +144,15 @@ uv run episodic-mcp --tool-profile creation
 
 > Over HTTP transports, `create_graph` directory writes are confined to `~/.episodic/graphs/`. When `--workspace` is set, `create_context_graph`, `ingest_node`, and `ingest_file` reject paths resolving outside that directory. Loopback HTTP may omit `--workspace` unless `--allow-remote` is selected; every non-loopback bind requires it, including token-authenticated binds. Unauthenticated non-loopback binds also require `--allow-remote`.
 
-The `--tool-profile creation` profile keeps the 8-tool graph-creation and discovery contract (excluding `engine_version`, `get_payload`, `merge_graphs`, `delete_graph`, `delete_node`, and `clean_graphs`). Destructive CLI commands (`delete-graph`, `delete-node`, `clean-graphs`) prompt for confirmation unless `--yes` is passed.
+The `--tool-profile creation` profile exposes **9** graph-creation and discovery tools (excluding `engine_version`, `get_payload`, `merge_graphs`, `delete_graph`, `delete_node`, and `clean_graphs`). Destructive CLI commands (`delete-graph`, `delete-node`, `clean-graphs`) prompt for confirmation unless `--yes` is passed.
 
-### Exposed MCP Tools (14)
+### Exposed MCP Tools (15 in `all`, 9 in `creation`)
 
 | Tool | Read-Only / Destructive | Description |
 |---|---|---|
 | `create_context_graph(name, folder, on_exists="error")` | Write | Walk a folder and initialize a skeleton of `directory` and `file` inventory nodes connected by `contains` edges (no Python AST parsing, no file-byte loading into `payloads`, and no automatic Markdown chunking), save `graph.json`, and return a compact summary (`name`, `path`, `root_id`, `node_count`, `edge_count`, `top_level_nodes`). Supports `on_exists` (`error`, `refresh` to preserve enrichments and manual links, `overwrite`). |
-| `list_graphs()` | Read-only | List registered graphs, paths, node counts, and timestamps |
+| `ingest_folder_markdown(name, folder, on_exists="refresh")` | Write | Procedurally ingest every `.md` file under `folder` into the registered graph **without** sending file text in the tool call (low harness token cost). Refreshes the folder skeleton when needed and returns document/chunk counts. |
+| `list_graphs()` | Read-only | List registered graphs, node counts, and timestamps |
 | `create_graph(name, directory=None)` | Write | Create and register an empty graph (defaults to `~/.episodic/graphs/<name>` when `directory` is omitted) |
 | `ingest_node(name, source, edge_type="contains")` | Write | Ingest or update an existing `.md` file, pruning stale heading chunks on re-ingest |
 | `ingest_file(name, source, markdown, links=None)` | Write | Ingest any file using harness-authored Markdown saved under `<graph_dir>/context/<file>-<hash>.md`, linking `document --describes--> file` and requested `links`, pruning stale chunks on re-ingest |
@@ -146,13 +168,13 @@ The `--tool-profile creation` profile keeps the 8-tool graph-creation and discov
 
 ### How Harness-Driven Enrichment Works
 
-`create_context_graph` creates only the folder's structural skeleton (`directory` and `file` inventory nodes connected by `contains` edges)—it does not parse Python AST, load file bytes into cold `payloads`, or automatically chunk Markdown files. `MCPServer` sends instructions guiding the harness to enrich an initialized folder graph (or an empty graph from `create_graph`) incrementally:
+`create_context_graph` creates only the folder's structural skeleton (`directory` and `file` inventory nodes connected by `contains` edges)—it does not parse Python AST, load file bytes into cold `payloads`, or automatically chunk Markdown files. Prefer **`ingest_folder_markdown`** when a tree of `.md` files already exists on disk (eval corpora, preprocessed RAG markdown, docs folders): one tool call, no pasted file bodies. For other enrichment, `MCPServer` instructions guide harnesses to:
 1. Explore the hot inventory with `list_nodes` and `neighbors` to discover paths and existing node IDs without loading cold payloads.
-2. Read the target source file directly.
-3. Add semantic context using the appropriate ingestion tool:
-   * **Existing Markdown files (`.md`):** Call `ingest_node(name, source, edge_type="contains")` to parse the file into a `document` node and heading `chunk` nodes, attaching it under its known parent directory (when present in the graph).
-   * **Code and other artifacts (`.py`, `.ts`, `.rs`, `.pdf`, images, configs, etc.):** Author detailed, self-contained, heading-structured entrypoint Markdown covering purpose, concepts/entities/APIs, structure/relationships, constraints/decisions, edge cases/caveats, and source references (headings become chunks and can end with `{describes}`, `{references}`, `{calls}`, or `{imports}`), and call `ingest_file(name, source, markdown, links=None)` — Episodic stores the generated `.md` context file inside `<graph_dir>/context/` (keeping the source repository untouched) and links `document --describes--> file` plus any verified `links`.
-4. Add or refine typed relationships (`contains`, `imports`, `calls`, `references`, `describes`) between existing nodes with `link(name, source, target, edge_type)`.
+2. Read the target source file directly when semantic notes are still needed.
+3. Add context using the appropriate ingestion tool:
+   * **Markdown on disk (folders):** `ingest_folder_markdown` or per-file `ingest_node(name, source, edge_type="contains")`.
+   * **Code and other artifacts (`.py`, `.ts`, `.rs`, `.pdf`, images, configs, etc.):** Author heading-structured entrypoint Markdown (`{describes}`, `{references}`, `{calls}`, `{imports}` on headings as needed) and call `ingest_file(name, source, markdown, links=None)` — Episodic stores context under `<graph_dir>/context/` and links `document --describes--> file` plus verified `links`.
+4. Add or refine typed relationships with `link(name, source, target, edge_type)`.
 
 ---
 
@@ -166,11 +188,14 @@ episodic-engine/
 ├── pyproject.toml                   # Package metadata, dependencies (mcp, typer), scripts
 ├── src/episodic/
 │   ├── graph.py                     # Registry (~/.episodic/graphs.json), path_lock, atomic writes
-│   ├── mcp_server.py                # Stdio / Streamable HTTP / SSE MCP server (14 tools; 8 in creation profile)
+│   ├── mcp_server.py                # Stdio / Streamable HTTP / SSE MCP server (15 tools; 9 in creation profile)
 │   ├── cli/main.py                  # Typer CLI commands
+│   ├── search/                      # context_search, benchmark graph, offline search benchmark runner
+│   ├── eval/                        # ensure_eval_corpus, manifests, ingest cost records
 │   ├── ingest/
 │   │   ├── markdown_node.py         # Single .md ingest & harness context ingest_file_context
-│   │   └── folder.py                # Initialize directory/file context-graph skeletons
+│   │   ├── folder.py                # Skeleton + ingest_folder_markdown
+│   │   └── tokens.py                # Procedural token-bounded chunks & ingest token ledger
 │   └── model/
 │       ├── types.py                 # HotNode, Edge, Provenance, MergeConflict, locked EDGE_TYPES
 │       ├── identity.py              # SHA-256 v1 node_id / edge_id fingerprints
@@ -192,8 +217,13 @@ episodic-engine/
 
 ## Roadmap & Next Steps
 
-Planned modules, outcomes, and canonical terminology live in [`.agent-resources/general-planning/`](.agent-resources/general-planning/episodic-grand-plan.md) and [`GLOSSARY.md`](GLOSSARY.md):
+Shipped on `dev` today: **hot/cold payload split**, library **`context_search`** ([`SPEC-context-search.md`](.agent-resources/general-planning/SPEC-context-search.md)), **versioned benchmark graphs** + offline **context-search benchmark runner**, procedural **`ingest_folder_markdown`**, and the start of **eval corpus ingestion** (`ensure_eval_corpus`, manifests, page spans, token chunks). See [`PERF.md`](PERF.md) for traversal load benchmarks.
 
-1. **Bounded Algorithmic Walk ([`SPEC-graph-search.md`](.agent-resources/general-planning/SPEC-graph-search.md)):** Zero-model-call `walk` (`depth <= 5`, `limit <= 2000`), case-insensitive label prefix search, `episodic search` CLI commands, and 10k / 100k / 1M iteration-1 latency gates (control strategy for context search).
-2. **Context Search, Working Subgraphs & Customer Profiles ([`episodic-grand-plan.md`](.agent-resources/general-planning/episodic-grand-plan.md)):** Ordinary-language context search returning a bounded context package (`p95 < 1s`, `<= 5s` failure bar across 10k+ nodes / 10k+ documents), comparing the algorithmic walk control against System One hop choice (and later embeddings), followed by named working subgraphs and customer profiles.
-3. **Full Corpus Ingestion & Temporal Episodes ([`SPEC-corpus-ingestion.md`](.agent-resources/general-planning/SPEC-corpus-ingestion.md)):** `episodic ingest-corpus` CLI (`--code-only`, `--skip-assets`), pluggable `model-context` / `file-provenance` organizers for PDFs and images, relative provenance paths, and git-like delta episodes with `as_of` queries.
+Still planned (grand plan, specs, and GitHub issues):
+
+1. **Harness seam:** Expose context search and eval corpus ensure over MCP/CLI where harness cost matters ([#71](https://github.com/pranav-bot/episodic-engine/issues/71), [#118](https://github.com/pranav-bot/episodic-engine/issues/118) children).
+2. **Eval readiness:** EntRAG adapter, ingest cost CI gates, dynamic API source registry ([#124](https://github.com/pranav-bot/episodic-engine/issues/124)–[#125](https://github.com/pranav-bot/episodic-engine/issues/125)).
+3. **Full corpus ingestion ([`SPEC-corpus-ingestion.md`](.agent-resources/general-planning/SPEC-corpus-ingestion.md)):** `episodic ingest-corpus`, Python AST folder walk, PDF/image organizers—upstream preprocessors remain the path for large document evals until then.
+4. **Working subgraphs & customer profiles** ([`episodic-grand-plan.md`](.agent-resources/general-planning/episodic-grand-plan.md)).
+
+Canonical terminology: [`GLOSSARY.md`](GLOSSARY.md). Agent orientation: [`AGENTS.md`](AGENTS.md).
