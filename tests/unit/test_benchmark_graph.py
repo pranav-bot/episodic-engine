@@ -196,3 +196,27 @@ def test_directories_hold_at_most_one_hundred_files(tmp_path: Path):
     outside = node_id("file", "benchmark/d001/doc-101.md", "doc-101.md")
     assert version.questions[0].distractor_ids == (outside,)
     assert version.questions[1].distractor_ids == (outside,)
+    assert version.questions[2].root_id == second
+    assert version.questions[2].relevant_ids == (
+        node_id("symbol", "benchmark/d000/doc-009.md", "doc-009"),
+    )
+
+
+def test_missing_questions_file_is_rewritten_without_touching_the_graph(tmp_path: Path):
+    directory = tmp_path / "bench"
+    version = ensure_benchmark_graph(directory, documents=3)
+    graph_file = directory / version.fingerprint / "graph.json"
+    questions_file = directory / version.fingerprint / "questions.json"
+    original = graph_file.read_bytes()
+    original_mtime = graph_file.stat().st_mtime_ns
+    questions_file.unlink()
+
+    with pytest.raises(ValueError, match="benchmark version is not on disk"):
+        ensure_benchmark_graph(directory, fingerprint=version.fingerprint)
+
+    restored = ensure_benchmark_graph(directory, documents=3)
+
+    assert restored.questions == version.questions
+    assert graph_file.read_bytes() == original
+    assert graph_file.stat().st_mtime_ns == original_mtime
+    assert questions_file.is_file()

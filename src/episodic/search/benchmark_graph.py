@@ -54,7 +54,11 @@ def ensure_benchmark_graph(
     with path_lock(graph_path, catalog_path):
         if graph_path.is_file():
             _, loaded = load_graph(graph_path)
-            stored_questions = _read_questions(questions_path)
+            if questions_path.is_file():
+                stored_questions = _read_questions(questions_path)
+            else:
+                _write_questions(questions_path, digest, documents, graph, root_id, questions)
+                stored_questions = questions
         else:
             version_dir.mkdir(parents=True, exist_ok=True)
             save_graph(graph_path, _GRAPH_NAME, graph)
@@ -102,9 +106,10 @@ def _load_version(directory: Path, fingerprint: str) -> BenchmarkGraph:
     if len(fingerprint) != 64 or any(character not in _HEX for character in fingerprint):
         raise ValueError("benchmark version is not on disk")
     graph_path = directory / fingerprint / "graph.json"
-    if not graph_path.is_file():
+    questions_path = graph_path.parent / "questions.json"
+    if not graph_path.is_file() or not questions_path.is_file():
         raise ValueError("benchmark version is not on disk")
-    record = json.loads((graph_path.parent / "questions.json").read_text(encoding="utf-8"))
+    record = json.loads(questions_path.read_text(encoding="utf-8"))
     _, graph = load_graph(graph_path)
     return BenchmarkGraph(graph, str(record["root_id"]), fingerprint, _questions_from(record))
 
@@ -156,7 +161,14 @@ def _labeled_questions(
             )
         )
         return tuple(questions)
-    source_number, target_symbol = referenced
+    _, target_symbol = referenced
+    owner = directory_of(symbol_ids.index(target_symbol) + 1)
+    question_root = owner
+    for number in range(1, len(file_ids) + 1):
+        candidate = directory_of(number)
+        if candidate != owner:
+            question_root = candidate
+            break
     distractor = next(
         file_id
         for index, file_id in enumerate(file_ids, start=1)
@@ -165,7 +177,7 @@ def _labeled_questions(
     questions.append(
         BenchmarkQuestion(
             f"where is {graph.nodes[target_symbol].label}",
-            directory_of(source_number),
+            question_root,
             (target_symbol,),
             (distractor,),
         )
