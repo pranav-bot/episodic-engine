@@ -8,6 +8,7 @@ from episodic.eval.entrag import (
     entrag_manifest_from_records,
     load_entrag_fixture,
 )
+from episodic.eval.registry import DynamicSource, load_dynamic_sources
 from episodic.eval.manifest import (
     EvalManifest,
     EvalSource,
@@ -20,6 +21,7 @@ from episodic.eval.manifest import (
 
 __all__ = [
     "EntragDomainCoverage",
+    "DynamicSource",
     "EvalCorpus",
     "EvalManifest",
     "EvalSource",
@@ -32,6 +34,7 @@ __all__ = [
     "entrag_domain_coverage",
     "entrag_manifest_from_records",
     "load_entrag_fixture",
+    "load_dynamic_sources",
     "load_manifest",
     "resolve_manifest",
 ]

@@ -5,6 +5,7 @@ import pytest
 
 from episodic.model import HotNode, MemoryGraph, Provenance, node_id
 from episodic.eval.manifest import load_manifest, resolve_manifest
+from episodic.eval.registry import load_dynamic_sources
 
 
 def _document(root: Path, relative: str, label: str) -> HotNode:
@@ -107,6 +108,12 @@ def test_dynamic_source_needs_no_graph_node(tmp_path: Path):
 
     assert resolved[0].sources[0].resolution == "external_api"
     assert resolved[0].sources[0].node_ids == ()
+    assert resolved[0].sources[0].registry_id == node_id("external_api", "finance_api", "finance_api")
+
+
+def test_dynamic_source_registry_version_must_be_one():
+    with pytest.raises(ValueError, match="version"):
+        load_dynamic_sources({"version": 2, "sources": []})
 
 
 def test_manifest_version_must_be_one():

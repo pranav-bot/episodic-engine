@@ -9,15 +9,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-_DYNAMIC_SOURCES = frozenset(
-    {
-        "search_api",
-        "gpg_statistics_api",
-        "finance_api",
-        "filings_type_api",
-        "filings_search_api",
-    }
-)
+from episodic.eval.registry import ENTRAG_API_NAMES, DynamicSource, dynamic_source_id, dynamic_source_name
+
+_DYNAMIC_SOURCES = frozenset(ENTRAG_API_NAMES)
 _PREPROCESSORS = frozenset({"none", "docling_v1"})
 _PAGE_HEADING = re.compile(r"^Page (?P<start>\d+)(?:-(?P<end>\d+))?$")
 
@@ -43,6 +37,7 @@ class ResolvedSource:
     filename: str
     node_ids: tuple[str, ...]
     resolution: str
+    registry_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -83,15 +78,18 @@ def resolve_manifest(
     graph: Any,
     corpus_root: Path,
     manifest: EvalManifest,
+    registry: tuple[DynamicSource, ...] = (),
 ) -> tuple[ResolvedEvalTask, ...]:
     """Map each cited filename to hot node ids, or fail when a static file is missing."""
     root = corpus_root.resolve()
     documents = _documents_by_relative_path(graph, root)
     spans = _sidecar_spans(root) if manifest.preprocessor == "docling_v1" else {}
+    known = {item.name: item for item in registry}
     resolved = []
     for task in manifest.tasks:
         sources = tuple(
-            _resolve_source(source, root, documents, graph, manifest.preprocessor, spans) for source in task.sources
+            _resolve_source(source, root, documents, graph, manifest.preprocessor, spans, known)
+            for source in task.sources
         )
         resolved.append(
             ResolvedEvalTask(
@@ -176,10 +174,13 @@ def _resolve_source(
     graph: Any,
     preprocessor: str,
     spans: dict[tuple[str, str], tuple[int, int]],
+    known: dict[str, DynamicSource],
 ) -> ResolvedSource:
-    name = Path(source.filename).name
-    if source.filename in _DYNAMIC_SOURCES or name in _DYNAMIC_SOURCES:
-        return ResolvedSource(source.filename, (), "external_api")
+    dynamic = dynamic_source_name(source.filename, known)
+    if dynamic is not None:
+        entry = known.get(dynamic)
+        registry_id = entry.id if entry is not None else dynamic_source_id(dynamic)
+        return ResolvedSource(source.filename, (), "external_api", registry_id)
     if not (root / source.filename).is_file():
         raise ValueError(f"missing eval source: {source.filename}")
     node_ids = documents.get(source.filename, ())
