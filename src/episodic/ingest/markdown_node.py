@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 from pathlib import Path
@@ -14,6 +15,7 @@ from episodic.model.identity import edge_id, node_id
 from episodic.model.types import EDGE_TYPES, Edge, HotNode, Provenance
 
 _HEADING = re.compile(r"(?m)^(#{1,6})[ \t]+(.+?)\s*$")
+_WORD = re.compile(r"\S+")
 _FENCE_OPEN = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
 _FENCE_CLOSE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})[ \t]*$")
 _KIND = re.compile(r"^(?P<title>.+?)\s*\{(?P<kind>[a-z_]+)\}\s*$")
@@ -39,14 +41,22 @@ def add_markdown_file(
     *,
     edge_type: str = "contains",
     text: str | None = None,
+    chunking: str = "heading",
+    max_tokens: int | None = None,
 ) -> str:
     """Add one Markdown file to an in-memory graph, pruning obsolete chunks on re-ingest."""
     if edge_type not in EDGE_TYPES:
         raise ValueError(f"unknown edge type: {edge_type}")
+    if chunking not in {"heading", "token"}:
+        raise ValueError(f"unsupported chunking mode: {chunking}")
+    if chunking == "token" and (isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1):
+        raise ValueError("token chunking requires a positive max_tokens")
+    if chunking != "token" and max_tokens is not None:
+        raise ValueError("max_tokens requires token chunking")
     resolved = _markdown_file(markdown_path)
     if text is None:
         text = resolved.read_text(encoding="utf-8")
-    return _add_markdown_text(graph, resolved, text, edge_type=edge_type)
+    return _add_markdown_text(graph, resolved, text, edge_type=edge_type, chunking=chunking, max_tokens=max_tokens)
 
 
 def _add_markdown_text(
@@ -55,14 +65,20 @@ def _add_markdown_text(
     text: str,
     *,
     edge_type: str = "contains",
+    chunking: str = "heading",
+    max_tokens: int | None = None,
 ) -> str:
     """Add supplied Markdown text to an in-memory graph as if it were markdown_path."""
     if edge_type not in EDGE_TYPES:
         raise ValueError(f"unknown edge type: {edge_type}")
     resolved = markdown_path.resolve()
     source_path = str(resolved)
-    sections = _sections(text)
-    label = _link_type(sections[0][0], edge_type)[0] if sections else resolved.stem
+    sections: list[tuple[str, str]] = []
+    if chunking == "token":
+        label = resolved.stem
+    else:
+        sections = _sections(text)
+        label = _link_type(sections[0][0], edge_type)[0] if sections else resolved.stem
     document = HotNode(
         node_id("document", source_path, resolved.name),
         "document",
@@ -90,6 +106,12 @@ def _add_markdown_text(
     graph.put_payload(document.id, text.encode("utf-8"))
 
     current_chunks: set[str] = set()
+    if chunking == "token":
+        if not isinstance(max_tokens, int):
+            raise ValueError("token chunking requires a positive max_tokens")
+        _add_token_chunks(graph, document.id, source_path, text, max_tokens, current_chunks)
+        _prune_orphan_chunks(graph, prior_chunks, current_chunks)
+        return document.id
     resolved_sections = [
         (*_link_type(heading, edge_type), body) for heading, body in sections
     ]
@@ -246,6 +268,38 @@ def _require_token_count(tokens: int | None) -> None:
 def _remember_tokens(graph_path: Path, node_id: str, tokens: int | None) -> dict[str, object]:
     recorded = record_ingest_tokens(graph_path, {node_id: tokens}) if tokens is not None else load_ingest_tokens(graph_path)
     return {"graph": recorded.graph_tokens, "nodes": dict(recorded.nodes)}
+
+
+def _token_pieces(text: str, max_tokens: int) -> list[str]:
+    """One token is one whitespace-separated word. Each chunk is the original slice covering that window."""
+    words = list(_WORD.finditer(text))
+    return [
+        text[words[start].start():words[min(start + max_tokens, len(words)) - 1].end()]
+        for start in range(0, len(words), max_tokens)
+    ]
+
+
+def _add_token_chunks(
+    graph: Any,
+    document_id: str,
+    source_path: str,
+    text: str,
+    max_tokens: int,
+    current_chunks: set[str],
+) -> None:
+    for index, piece in enumerate(_token_pieces(text, max_tokens)):
+        content_hash = hashlib.sha256(piece.encode()).hexdigest()[:16]
+        locator = f"token:{index}:{content_hash}"
+        chunk = HotNode(
+            node_id("chunk", source_path, locator),
+            "chunk",
+            piece if len(piece) <= 80 else f"{piece[:77]}...",
+            Provenance(source_path, locator),
+        )
+        graph.add_node(chunk)
+        current_chunks.add(chunk.id)
+        graph.put_payload(chunk.id, piece.encode("utf-8"))
+        graph.add_edge(Edge(edge_id(document_id, chunk.id, "contains"), "contains", document_id, chunk.id))
 
 
 def _prune_orphan_chunks(graph: Any, prior_chunks: list[str], current_chunks: set[str]) -> None:
