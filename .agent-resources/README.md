@@ -71,7 +71,7 @@ The **Grand Plan** and the **July 2026 architecture set** describe the same syst
 | [ADR-001](../docs/decisions/ADR-001-stdio-mcp-context-graph.md) | **Accepted** — stdio MCP creates a Python + Markdown context graph (auto-extraction superseded by `ADR-002`) |
 | [ADR-002](../docs/decisions/ADR-002-initialize-only-context-graph.md) | **Accepted** — initialize folder graphs as skeletons without parsing contents |
 | [GLOSSARY.md](../GLOSSARY.md) | Canonical product terminology (`context graph`, `working subgraph`, `context search`, `context package`) |
-| [PERF.md](../PERF.md) | `load_graph(..., load_payloads=False)` microbenchmark notes |
+| [PERF.md](../PERF.md) | Traversal load benchmarks and the eval ingest cost gate |
 | [Context graph idea](../docs/ideas/context-graph-from-folder.md) | One-pager for that first harness slice |
 | [Preserved Teamwork](./plans-and-prds/teamwork/ORIGINAL_REQUEST.md) | Original request, briefings, progress log, and handoffs for the MCP HTTP & locking slice |
 | [Changelog](./CHANGELOG.md) | Chronological commit log, auto-updated on pushes to `master` |
