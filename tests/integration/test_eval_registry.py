@@ -98,6 +98,33 @@ def test_registry_url_change_stores_a_new_version(tmp_path: Path):
     assert old["sources"][0]["base_url"] == "http://127.0.0.1:9001"
 
 
+def test_saved_version_loads_when_the_registry_file_is_broken(tmp_path: Path):
+    root, manifest = _corpus(tmp_path)
+    versions = tmp_path / "versions"
+    first = ensure_eval_corpus(root, manifest, versions_dir=versions)
+    (root / "dynamic_sources.json").write_text("{", encoding="utf-8")
+
+    loaded = ensure_eval_corpus(root, manifest, versions_dir=versions, fingerprint=first.fingerprint)
+
+    stored = json.loads((versions / loaded.fingerprint / "dynamic_sources.json").read_text(encoding="utf-8"))
+    assert stored["sources"][0]["base_url"] == "http://127.0.0.1:9001"
+    hybrid = next(task for task in loaded.tasks if task.id == "hybrid")
+    assert hybrid.sources[1].registry_id == node_id("external_api", "finance_api", "finance_api")
+
+
+def test_link_registry_does_not_invent_graph_nodes_without_a_root(tmp_path: Path):
+    root, manifest = _corpus(tmp_path)
+    manifest["tasks"][0]["root_id"] = node_id("directory", str(root.resolve()), root.name)
+
+    corpus = ensure_eval_corpus(root, manifest, versions_dir=tmp_path / "versions", link_registry=True)
+
+    hybrid = next(task for task in corpus.tasks if task.id == "hybrid")
+    assert hybrid.sources[1].resolution == "external_api"
+    assert hybrid.sources[1].registry_id == node_id("external_api", "finance_api", "finance_api")
+    assert hybrid.sources[1].node_ids == ()
+    assert not any(node.type == "external_api" for node in corpus.graph.nodes.values())
+
+
 def test_link_registry_adds_references_only_when_asked(tmp_path: Path):
     root, manifest = _corpus(tmp_path)
     root_id = node_id("directory", str(root.resolve()), root.name)

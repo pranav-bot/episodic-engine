@@ -67,16 +67,16 @@ def ensure_eval_corpus(
         raise FileNotFoundError(f"corpus root not found: {corpus_root}")
     loaded_manifest = manifest if isinstance(manifest, EvalManifest) else load_manifest(manifest)
     _validate_chunking(chunking, max_tokens)
+    root_id = _resolved_directory_id(corpus_root)
+    if fingerprint is not None:
+        return _load_version(versions_dir, fingerprint, loaded_manifest, chunking, max_tokens, root_id)
+
     covered = registry_covering(
         tuple(source.filename for task in loaded_manifest.tasks for source in task.sources),
         _load_registry(corpus_root, dynamic_sources),
     )
     record = registry_record(covered) if covered else None
     registry_key = _registry_key(record)
-    root_id = _resolved_directory_id(corpus_root)
-    if fingerprint is not None:
-        return _load_version(versions_dir, fingerprint, loaded_manifest, chunking, max_tokens, root_id)
-
     corpus_hash = _corpus_bytes_hash(corpus_root, include_registry_file=dynamic_sources is None)
     cached = _stored_fingerprint(
         versions_dir,
@@ -207,7 +207,7 @@ def _stamp_registry_nodes(
         updated: list[ResolvedSource] = []
         for source in task.sources:
             name = dynamic_source_name(source.filename, by_name)
-            if source.resolution != "external_api" or name is None:
+            if source.resolution != "external_api" or name is None or not task.root_id:
                 updated.append(source)
                 continue
             registry_id = by_name[name].id
