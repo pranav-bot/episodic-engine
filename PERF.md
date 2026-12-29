@@ -75,11 +75,12 @@ Refresh the samples before changing the cap:
 uv run --extra dev pytest tests/integration/test_eval_corpus.py -m ingest_cost -s -q
 ```
 
-Paste the printed median here as a new row. Keep a change that beats this
-baseline by more than run-to-run noise. Revert a change that does not.
+The command prints milliseconds. Replace the sample row when you change the cap.
+Keep a change that beats this baseline by more than run-to-run noise. Revert a
+change that does not.
 
 ### Ledger
 
 | Idea | Baseline → Result | Verdict | Why |
 |---|---|---|---|
-| Estimate token spend while compiling the corpus | no compile sample | reverted | `model_calls` stays 0. Harness token counts belong in `ingest_tokens.json`, not in this cost record. |
+| Count tokens inside the compile to fill this record | not run | rejected | This record is time and model calls. A word estimate is not a measurement, and harness counts already live in `ingest_tokens.json`. |

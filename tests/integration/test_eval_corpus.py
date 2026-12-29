@@ -62,7 +62,8 @@ def test_ensure_eval_corpus_writes_version_and_resolves_tasks(tmp_path: Path):
     cost_file = versions_dir / first.fingerprint / "ingest_cost.json"
     recorded = json.loads(cost_file.read_text(encoding="utf-8"))
     assert recorded["model_calls"] == 0
-    assert recorded["seconds"] < FIXTURE_INGEST_SECONDS
+    assert recorded["seconds"] == first.ingest_cost.seconds
+    assert 0 < recorded["seconds"] < FIXTURE_INGEST_SECONDS
     original = graph_file.read_bytes()
 
     second = ensure_eval_corpus(corpus_root, manifest, versions_dir=versions_dir)
@@ -129,10 +130,12 @@ def test_refresh_ingest_cost_baseline(tmp_path: Path):
             (versions / corpus.fingerprint / "ingest_cost.json").read_text(encoding="utf-8")
         )
         assert recorded["model_calls"] == 0
+        assert recorded["seconds"] == corpus.ingest_cost.seconds
+        assert recorded["seconds"] > 0
         samples.append(float(recorded["seconds"]))
     median = statistics.median(samples)
     print(
-        "ingest fixture seconds median="
-        f"{median:.6f} samples={','.join(f'{sample:.6f}' for sample in samples)}"
+        "ingest fixture milliseconds median="
+        f"{median * 1000:.3f} samples={','.join(f'{sample * 1000:.3f}' for sample in samples)}"
     )
     assert median < FIXTURE_INGEST_SECONDS
