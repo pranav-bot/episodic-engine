@@ -9,7 +9,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-_DYNAMIC_SOURCES = frozenset({"search_api", "gpg_statistics_api", "finance_api"})
+_DYNAMIC_SOURCES = frozenset(
+    {
+        "search_api",
+        "gpg_statistics_api",
+        "finance_api",
+        "filings_type_api",
+        "filings_search_api",
+    }
+)
 _PREPROCESSORS = frozenset({"none", "docling_v1"})
 _PAGE_HEADING = re.compile(r"^Page (?P<start>\d+)(?:-(?P<end>\d+))?$")
 

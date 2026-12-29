@@ -1,0 +1,95 @@
+[
+  {
+    "id": 17,
+    "domain": "Environment",
+    "question_type": "comparison",
+    "dynamism": "static",
+    "question": "How does Alphabet explain the increase in total greenhouse gas emissions in 2023?",
+    "reference_answer": "Emissions rose due to data center growth.",
+    "sources": [
+      {"filename": "Alphabet_Annual_Report_2024.pdf", "id": "1", "pages": [16]},
+      {"filename": "Alphabet_Environmental_Report_2024.pdf", "id": "2", "pages": [31]}
+    ]
+  },
+  {
+    "id": 20,
+    "domain": "Environment",
+    "question_type": "comparison",
+    "dynamism": "static",
+    "question": "What percentage in all-electric vehicle deliveries did Volkswagen achieve?",
+    "reference_answer": "34.7%",
+    "sources": [{"filename": "Volkswagen_Environmental_Report_2023.pdf", "id": "1", "pages": [6]}]
+  },
+  {
+    "id": 35,
+    "domain": "Environment",
+    "question_type": "simple",
+    "dynamism": "static",
+    "question": "How many peer-reviewed papers has ExxonMobil published?",
+    "reference_answer": "22",
+    "sources": [{"filename": "ExxonMobil_Environmental_Report_2023.pdf", "id": "1", "pages": [10]}]
+  },
+  {
+    "id": 5,
+    "domain": "Finance",
+    "question_type": "simple",
+    "dynamism": "dynamic",
+    "question": "What was Tesla's EPS in 2024?",
+    "reference_answer": "2.22",
+    "sources": [{"filename": "finance_api", "id": "api-1", "pages": []}]
+  },
+  {
+    "id": 66,
+    "domain": "Legal & Compliance",
+    "question_type": "simple_w_condition",
+    "dynamism": "dynamic",
+    "question": "Which company filed the most recent 8-K report?",
+    "reference_answer": "Alphabet Inc",
+    "sources": [{"filename": "filings_type_api", "id": "api-1", "pages": []}]
+  },
+  {
+    "id": 71,
+    "domain": "Human Resources",
+    "question_type": "multi_hop_reasoning",
+    "dynamism": "dynamic",
+    "question": "How big is the difference between mean pay gap at Microsoft between 2024 and 2025?",
+    "reference_answer": "0.5",
+    "sources": [
+      {"filename": "Microsoft_UK-Gender-Pay-Gap-Report-2024.pdf", "id": "1", "pages": [3]},
+      {"filename": "gpg_statistics_api", "id": "api-1", "pages": []}
+    ]
+  },
+  {
+    "id": 41,
+    "domain": "Technical Documentation",
+    "question_type": "simple_w_condition",
+    "dynamism": "dynamic",
+    "question": "Are there unresolved iCloud sync issues in iOS 18.2?",
+    "reference_answer": "Yes",
+    "sources": [
+      {"filename": "Apple_iOS_&_iPadOS_18.1_Release_Notes_Apple_Developer_Documentation.pdf", "id": "1", "pages": [10]},
+      {"filename": "search_api", "id": "api-1", "pages": []}
+    ]
+  },
+  {
+    "id": 91,
+    "domain": "Marketing & Sales",
+    "question_type": "comparison",
+    "dynamism": "dynamic",
+    "question": "Storage difference between Microsoft 365 Personal and Family?",
+    "reference_answer": "6 TB vs 1 TB",
+    "sources": [{"filename": "search_api", "id": "api-1", "pages": []}]
+  },
+  {
+    "id": 93,
+    "domain": "Marketing & Sales",
+    "question_type": "multi_hop_reasoning",
+    "dynamism": "static",
+    "question": "How do storage costs compare between BigQuery and CloudSQL?",
+    "reference_answer": "BigQuery is cheaper",
+    "sources": [
+      {"filename": "Alphabet_Pricing_BigQuery_Cloud_Data_Warehouse_Google_Cloud.pdf", "id": "1", "pages": [7]},
+      {"filename": "Alphabet_Pricing_CloudSQL_Google_Cloud.pdf", "id": "2", "pages": [5]}
+    ]
+  }
+]
