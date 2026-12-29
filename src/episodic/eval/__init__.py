@@ -1,6 +1,13 @@
 """Eval corpus contracts."""
 
 from episodic.eval.corpus import EvalCorpus, IngestCost, ensure_eval_corpus
+from episodic.eval.entrag import (
+    EntragDomainCoverage,
+    entrag_corpus_relative_path,
+    entrag_domain_coverage,
+    entrag_manifest_from_records,
+    load_entrag_fixture,
+)
 from episodic.eval.manifest import (
     EvalManifest,
     EvalSource,
@@ -12,6 +19,7 @@ from episodic.eval.manifest import (
 )
 
 __all__ = [
+    "EntragDomainCoverage",
     "EvalCorpus",
     "EvalManifest",
     "EvalSource",
@@ -20,6 +28,10 @@ __all__ = [
     "ResolvedEvalTask",
     "ResolvedSource",
     "ensure_eval_corpus",
+    "entrag_corpus_relative_path",
+    "entrag_domain_coverage",
+    "entrag_manifest_from_records",
+    "load_entrag_fixture",
     "load_manifest",
     "resolve_manifest",
 ]
