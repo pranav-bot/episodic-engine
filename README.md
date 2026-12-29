@@ -184,7 +184,7 @@ The `--tool-profile creation` profile exposes **9** graph-creation and discovery
 episodic-engine/
 ├── AGENTS.md                        # Agent instructions, conventions, and .agent-resources pointers
 ├── GLOSSARY.md                      # Canonical product terms (context graph, working subgraph, context search)
-├── PERF.md                          # Traversal load_graph(..., load_payloads=False) benchmark notes
+├── PERF.md                          # Traversal load benchmarks and the eval ingest cost gate
 ├── pyproject.toml                   # Package metadata, dependencies (mcp, typer), scripts
 ├── src/episodic/
 │   ├── graph.py                     # Registry (~/.episodic/graphs.json), path_lock, atomic writes
@@ -217,12 +217,12 @@ episodic-engine/
 
 ## Roadmap & Next Steps
 
-Shipped on `dev` today: **hot/cold payload split**, library **`context_search`** ([`SPEC-context-search.md`](.agent-resources/general-planning/SPEC-context-search.md)), **versioned benchmark graphs** + offline **context-search benchmark runner**, procedural **`ingest_folder_markdown`**, and the start of **eval corpus ingestion** (`ensure_eval_corpus`, manifests, page spans, token chunks). See [`PERF.md`](PERF.md) for traversal load benchmarks.
+Shipped on `dev` today: **hot/cold payload split**, library **`context_search`** ([`SPEC-context-search.md`](.agent-resources/general-planning/SPEC-context-search.md)), **versioned benchmark graphs** + offline **context-search benchmark runner**, procedural **`ingest_folder_markdown`**, and the start of **eval corpus ingestion** (`ensure_eval_corpus`, manifests, page spans, token chunks, ingest cost gate). See [`PERF.md`](PERF.md) for traversal load benchmarks and the ingest cost ledger.
 
 Still planned (grand plan, specs, and GitHub issues):
 
 1. **Harness seam:** Expose context search and eval corpus ensure over MCP/CLI where harness cost matters ([#71](https://github.com/pranav-bot/episodic-engine/issues/71), [#118](https://github.com/pranav-bot/episodic-engine/issues/118) children).
-2. **Eval readiness:** EntRAG adapter, ingest cost CI gates, dynamic API source registry ([#124](https://github.com/pranav-bot/episodic-engine/issues/124)–[#125](https://github.com/pranav-bot/episodic-engine/issues/125)).
+2. **Eval readiness:** EntRAG adapter and dynamic API source registry ([#124](https://github.com/pranav-bot/episodic-engine/issues/124)–[#125](https://github.com/pranav-bot/episodic-engine/issues/125)).
 3. **Full corpus ingestion ([`SPEC-corpus-ingestion.md`](.agent-resources/general-planning/SPEC-corpus-ingestion.md)):** `episodic ingest-corpus`, Python AST folder walk, PDF/image organizers—upstream preprocessors remain the path for large document evals until then.
 4. **Working subgraphs & customer profiles** ([`episodic-grand-plan.md`](.agent-resources/general-planning/episodic-grand-plan.md)).
 

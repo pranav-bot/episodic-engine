@@ -44,3 +44,43 @@ warm-up loads, seven timed `load_graph(..., load_payloads=False)` samples.
 
 Median hot load fell below the 12.24 ms gate, so the split stays.
 These measurements are local microbenchmark results, not a CI latency budget.
+
+## Eval corpus ingest
+
+`ensure_eval_corpus` writes `ingest_cost.json` beside each corpus version. The
+CI gate is the three-file fixture in `tests/integration/test_eval_corpus.py`
+(Alpha, Beta, Gamma). It reads that file.
+
+Hard cap: `model_calls` is 0. A model call during this compile fails the test.
+
+Soft cap: `seconds` stays under 1.0. The first measured compile is far under
+that. Leave the cap there until a new sample row shows a tighter number still
+clears a slow machine. Do not lower it from one local median.
+
+### Baseline
+
+Seven fresh compiles, one process, warm disk. Timing is the `seconds` field
+written by `ensure_eval_corpus` (compile and manifest resolve, not pytest
+startup).
+
+| Samples (ms) | Median | Range |
+|---|---:|---:|
+| 0.807, 0.742, 0.805, 0.782, 0.708, 0.772, 0.774 | 0.774 ms | 0.708–0.807 ms |
+
+A second seven-compile run under pytest reached 1.304 ms. Both sit far under the 1.0 s cap.
+
+Refresh the samples before changing the cap:
+
+```bash
+uv run --extra dev pytest tests/integration/test_eval_corpus.py -m ingest_cost -s -q
+```
+
+The command prints milliseconds. Replace the sample row when you change the cap.
+Keep a change that beats this baseline by more than run-to-run noise. Revert a
+change that does not.
+
+### Ledger
+
+| Idea | Baseline → Result | Verdict | Why |
+|---|---|---|---|
+| Count tokens inside the compile to fill this record | not run | rejected | This record is time and model calls. A word estimate is not a measurement, and harness counts already live in `ingest_tokens.json`. |

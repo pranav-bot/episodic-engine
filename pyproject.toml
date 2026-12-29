@@ -26,5 +26,8 @@ packages = ["src/episodic"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
-addopts = "-m 'not benchmark'"
-markers = ["benchmark: full-size context search benchmark, off the default run"]
+addopts = "-m 'not benchmark and not ingest_cost'"
+markers = [
+    "benchmark: full-size context search benchmark, off the default run",
+    "ingest_cost: repeat the eval ingest fixture to refresh the PERF.md baseline, off the default run",
+]

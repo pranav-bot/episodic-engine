@@ -8,6 +8,10 @@ import pytest
 from episodic.graph import registry_path
 from episodic.eval import ensure_eval_corpus, load_manifest
 
+# Soft ceiling documented in PERF.md. The measured median was 0.774 ms.
+# Tighten it only after a new sample row in that file.
+FIXTURE_INGEST_SECONDS = 1.0
+
 
 def _fixture_corpus(tmp_path: Path) -> tuple[Path, Path, dict]:
     root = tmp_path / "corpus"
@@ -55,7 +59,11 @@ def test_ensure_eval_corpus_writes_version_and_resolves_tasks(tmp_path: Path):
     assert all(task.sources[0].resolution != "unresolved" for task in first.tasks)
     assert (versions_dir / first.fingerprint / "manifest.json").is_file()
     assert (versions_dir / first.fingerprint / "resolved_tasks.json").is_file()
-    assert (versions_dir / first.fingerprint / "ingest_cost.json").is_file()
+    cost_file = versions_dir / first.fingerprint / "ingest_cost.json"
+    recorded = json.loads(cost_file.read_text(encoding="utf-8"))
+    assert recorded["model_calls"] == 0
+    assert recorded["seconds"] == first.ingest_cost.seconds
+    assert 0 < recorded["seconds"] < FIXTURE_INGEST_SECONDS
     original = graph_file.read_bytes()
 
     second = ensure_eval_corpus(corpus_root, manifest, versions_dir=versions_dir)
@@ -108,3 +116,26 @@ def test_manifest_change_writes_new_version_and_old_fingerprint_still_loads(tmp_
         fingerprint=first.fingerprint,
     )
     assert len(loaded.tasks) == 3
+
+
+@pytest.mark.ingest_cost
+def test_refresh_ingest_cost_baseline(tmp_path: Path):
+    """Seven fresh compiles. Run with -s and paste the median into PERF.md."""
+    corpus_root, _, manifest = _fixture_corpus(tmp_path)
+    samples: list[float] = []
+    for index in range(7):
+        versions = tmp_path / f"versions-{index}"
+        corpus = ensure_eval_corpus(corpus_root, manifest, versions_dir=versions)
+        recorded = json.loads(
+            (versions / corpus.fingerprint / "ingest_cost.json").read_text(encoding="utf-8")
+        )
+        assert recorded["model_calls"] == 0
+        assert recorded["seconds"] == corpus.ingest_cost.seconds
+        assert recorded["seconds"] > 0
+        samples.append(float(recorded["seconds"]))
+    median = statistics.median(samples)
+    print(
+        "ingest fixture milliseconds median="
+        f"{median * 1000:.3f} samples={','.join(f'{sample * 1000:.3f}' for sample in samples)}"
+    )
+    assert median < FIXTURE_INGEST_SECONDS
