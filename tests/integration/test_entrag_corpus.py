@@ -6,6 +6,7 @@ from episodic.eval.entrag import (
     entrag_manifest_from_records,
     load_entrag_fixture,
 )
+from episodic.eval.manifest import _DYNAMIC_SOURCES
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "entrag" / "sample_train.json"
 
@@ -22,7 +23,7 @@ def _materialize_markdown(corpus_root: Path, records: list[dict[str, object]]) -
                 continue
             filename = str(source["filename"])
             relative = entrag_corpus_relative_path(domain, filename)
-            if relative.endswith("_api"):
+            if Path(relative).name in _DYNAMIC_SOURCES:
                 continue
             if relative in seen:
                 continue
@@ -67,8 +68,11 @@ def test_hybrid_manifest_ensure_marks_api_sources_without_failing(tmp_path: Path
 
     finance = next(task for task in corpus.tasks if task.id.startswith("entrag-Finance"))
     assert finance.sources[0].resolution == "external_api"
-    legal = next(task for task in corpus.tasks if task.id.startswith("entrag-Legal"))
+    legal = next(task for task in corpus.tasks if task.id.startswith("entrag-Legal_and_Compliance"))
     assert legal.sources[0].resolution == "external_api"
     environment = [task for task in corpus.tasks if task.id.startswith("entrag-Environment")]
     assert len(environment) == 3
-    assert all(task.sources[0].node_ids for task in environment)
+    for task in environment:
+        for source in task.sources:
+            assert source.resolution != "external_api"
+            assert source.node_ids

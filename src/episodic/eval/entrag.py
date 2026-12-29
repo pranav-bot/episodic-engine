@@ -6,16 +6,13 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from episodic.eval.manifest import EvalManifest, EvalSource, EvalTask, _normalize
-
-_API_FILENAMES = frozenset(
-    {
-        "search_api",
-        "gpg_statistics_api",
-        "finance_api",
-        "filings_type_api",
-        "filings_search_api",
-    }
+from episodic.eval.manifest import (
+    EvalManifest,
+    EvalSource,
+    EvalTask,
+    _DYNAMIC_SOURCES,
+    _PREPROCESSORS,
+    _normalize,
 )
 
 
@@ -32,6 +29,8 @@ def entrag_manifest_from_records(
     preprocessor: str = "docling_v1",
 ) -> EvalManifest:
     """Build an eval manifest from EntRAG train split rows."""
+    if preprocessor not in _PREPROCESSORS:
+        raise ValueError("eval manifest preprocessor must be none or docling_v1")
     tasks = tuple(_task(record) for record in records)
     return EvalManifest(version=1, tasks=tasks, preprocessor=preprocessor)
 
@@ -56,7 +55,7 @@ def entrag_corpus_relative_path(domain: str, source_filename: str) -> str:
     """Map an EntRAG PDF or API filename to the processed markdown layout."""
     name = _normalize(source_filename)
     base = Path(name).name
-    if base in _API_FILENAMES:
+    if base in _DYNAMIC_SOURCES:
         return base
     stem = Path(name).stem
     return f"{entrag_domain_slug(domain)}/{stem}.md"
@@ -78,7 +77,8 @@ def _task(record: dict[str, object]) -> EvalTask:
     domain = record.get("domain")
     if raw_id is None or domain is None:
         raise ValueError("entrag record needs id and domain")
-    task_id = f"entrag-{domain}-{raw_id}".replace(" ", "_")
+    task_id = entrag_domain_slug(str(domain)) + f"-{raw_id}"
+    task_id = f"entrag-{task_id}"
     raw_sources = record.get("sources")
     if not isinstance(raw_sources, list) or not raw_sources:
         raise ValueError(f"entrag task {task_id} needs sources")

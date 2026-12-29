@@ -74,3 +74,9 @@ def test_entrag_corpus_relative_path_slugifies_domain_dirs():
 )
 def test_entrag_layout_preserves_api_names(domain: str, source: str, expected: str):
     assert entrag_corpus_relative_path(domain, source) == expected
+
+
+def test_entrag_manifest_rejects_unknown_preprocessor():
+    records = load_entrag_fixture(FIXTURE)
+    with pytest.raises(ValueError, match="preprocessor"):
+        entrag_manifest_from_records(records, preprocessor="bogus")
