@@ -15,6 +15,7 @@ from episodic.model.identity import edge_id, node_id
 from episodic.model.types import EDGE_TYPES, Edge, HotNode, Provenance
 
 _HEADING = re.compile(r"(?m)^(#{1,6})[ \t]+(.+?)\s*$")
+_WORD = re.compile(r"\S+")
 _FENCE_OPEN = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
 _FENCE_CLOSE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})[ \t]*$")
 _KIND = re.compile(r"^(?P<title>.+?)\s*\{(?P<kind>[a-z_]+)\}\s*$")
@@ -50,6 +51,8 @@ def add_markdown_file(
         raise ValueError(f"unsupported chunking mode: {chunking}")
     if chunking == "token" and (isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1):
         raise ValueError("token chunking requires a positive max_tokens")
+    if chunking != "token" and max_tokens is not None:
+        raise ValueError("max_tokens requires token chunking")
     resolved = _markdown_file(markdown_path)
     if text is None:
         text = resolved.read_text(encoding="utf-8")
@@ -70,8 +73,12 @@ def _add_markdown_text(
         raise ValueError(f"unknown edge type: {edge_type}")
     resolved = markdown_path.resolve()
     source_path = str(resolved)
-    sections = _sections(text)
-    label = _link_type(sections[0][0], edge_type)[0] if sections else resolved.stem
+    sections: list[tuple[str, str]] = []
+    if chunking == "token":
+        label = resolved.stem
+    else:
+        sections = _sections(text)
+        label = _link_type(sections[0][0], edge_type)[0] if sections else resolved.stem
     document = HotNode(
         node_id("document", source_path, resolved.name),
         "document",
@@ -100,7 +107,9 @@ def _add_markdown_text(
 
     current_chunks: set[str] = set()
     if chunking == "token":
-        _add_token_chunks(graph, document.id, source_path, text, max_tokens or 1, current_chunks)
+        if not isinstance(max_tokens, int):
+            raise ValueError("token chunking requires a positive max_tokens")
+        _add_token_chunks(graph, document.id, source_path, text, max_tokens, current_chunks)
         _prune_orphan_chunks(graph, prior_chunks, current_chunks)
         return document.id
     resolved_sections = [
@@ -262,17 +271,12 @@ def _remember_tokens(graph_path: Path, node_id: str, tokens: int | None) -> dict
 
 
 def _token_pieces(text: str, max_tokens: int) -> list[str]:
-    words = text.split()
-    pieces: list[str] = []
-    current: list[str] = []
-    for word in words:
-        if len(current) == max_tokens:
-            pieces.append(" ".join(current))
-            current = []
-        current.append(word)
-    if current:
-        pieces.append(" ".join(current))
-    return pieces
+    """One token is one whitespace-separated word. Each chunk is the original slice covering that window."""
+    words = list(_WORD.finditer(text))
+    return [
+        text[words[start].start():words[min(start + max_tokens, len(words)) - 1].end()]
+        for start in range(0, len(words), max_tokens)
+    ]
 
 
 def _add_token_chunks(
