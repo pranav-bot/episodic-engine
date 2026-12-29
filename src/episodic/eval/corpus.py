@@ -12,9 +12,17 @@ from typing import Any
 from episodic.graph import path_lock, write_text_atomic
 from episodic.ingest.folder import _fill_tree, _iter_markdown_files, _resolved_directory_id
 from episodic.ingest.markdown_node import _attach_to_folder, add_markdown_file
-from episodic.model import MemoryGraph, node_id
+from episodic.model import Edge, HotNode, MemoryGraph, Provenance, edge_id, node_id
 from episodic.model.document import load_graph, save_graph
-from episodic.eval.manifest import EvalManifest, ResolvedEvalTask, load_manifest, resolve_manifest
+from episodic.eval.manifest import EvalManifest, ResolvedEvalTask, ResolvedSource, load_manifest, resolve_manifest
+from episodic.eval.registry import (
+    DynamicSource,
+    dynamic_source_name,
+    load_dynamic_sources,
+    registry_covering,
+    registry_record,
+    registry_text,
+)
 
 _GRAPH_NAME = "eval"
 _HEX = frozenset("0123456789abcdef")
@@ -38,6 +46,7 @@ class EvalCorpus:
     fingerprint: str
     tasks: tuple[ResolvedEvalTask, ...]
     ingest_cost: IngestCost
+    registry: tuple[DynamicSource, ...] = ()
 
 
 def ensure_eval_corpus(
@@ -48,6 +57,8 @@ def ensure_eval_corpus(
     chunking: str = "heading",
     max_tokens: int | None = None,
     fingerprint: str | None = None,
+    dynamic_sources: Path | dict[str, Any] | None = None,
+    link_registry: bool = False,
 ) -> EvalCorpus:
     """Compile or load a versioned eval corpus outside the user graph registry."""
     corpus_root = corpus_root.resolve()
@@ -56,20 +67,38 @@ def ensure_eval_corpus(
         raise FileNotFoundError(f"corpus root not found: {corpus_root}")
     loaded_manifest = manifest if isinstance(manifest, EvalManifest) else load_manifest(manifest)
     _validate_chunking(chunking, max_tokens)
+    covered = registry_covering(
+        tuple(source.filename for task in loaded_manifest.tasks for source in task.sources),
+        _load_registry(corpus_root, dynamic_sources),
+    )
+    record = registry_record(covered) if covered else None
+    registry_key = _registry_key(record)
     root_id = _resolved_directory_id(corpus_root)
     if fingerprint is not None:
         return _load_version(versions_dir, fingerprint, loaded_manifest, chunking, max_tokens, root_id)
 
-    corpus_hash = _corpus_bytes_hash(corpus_root)
-    cached = _stored_fingerprint(versions_dir, loaded_manifest, chunking, max_tokens, corpus_hash)
+    corpus_hash = _corpus_bytes_hash(corpus_root, include_registry_file=dynamic_sources is None)
+    cached = _stored_fingerprint(
+        versions_dir,
+        loaded_manifest,
+        chunking,
+        max_tokens,
+        corpus_hash,
+        registry_key,
+        link_registry,
+    )
     if cached is not None:
         return _load_version(versions_dir, cached, loaded_manifest, chunking, max_tokens, root_id)
 
     started = time.perf_counter()
     graph, bytes_read, markdown_files = _compile_corpus(corpus_root, chunking, max_tokens)
-    resolved = resolve_manifest(graph, corpus_root, loaded_manifest)
+    if link_registry:
+        _link_registry(graph, loaded_manifest, covered)
+    resolved = resolve_manifest(graph, corpus_root, loaded_manifest, covered)
+    if link_registry:
+        resolved = _stamp_registry_nodes(resolved, covered)
     elapsed = time.perf_counter() - started
-    digest = _fingerprint(graph, loaded_manifest, chunking, max_tokens)
+    digest = _fingerprint(graph, loaded_manifest, chunking, max_tokens, record, link_registry)
     cost = IngestCost(
         seconds=elapsed,
         markdown_files=markdown_files,
@@ -91,6 +120,7 @@ def ensure_eval_corpus(
             _, loaded_graph = load_graph(graph_path, load_payloads=False)
             stored_cost = _read_cost(cost_path)
             stored_tasks = _read_resolved_tasks(tasks_path)
+            stored_registry = _read_registry(version_dir / "dynamic_sources.json")
             _assert_manifest_compatible(manifest_path, loaded_manifest, chunking, max_tokens)
         else:
             version_dir.mkdir(parents=True, exist_ok=True)
@@ -98,9 +128,12 @@ def ensure_eval_corpus(
             write_text_atomic(manifest_path, _manifest_text(loaded_manifest, chunking, max_tokens))
             write_text_atomic(tasks_path, _resolved_tasks_text(resolved))
             write_text_atomic(cost_path, _cost_text(cost))
+            if covered:
+                write_text_atomic(version_dir / "dynamic_sources.json", registry_text(covered))
             _, loaded_graph = load_graph(graph_path, load_payloads=False)
             stored_tasks = resolved
             stored_cost = cost
+            stored_registry = covered
             wrote_new_version = True
         _append_catalog(
             catalog_path,
@@ -109,12 +142,98 @@ def ensure_eval_corpus(
             chunking,
             max_tokens,
             corpus_hash,
+            registry_key,
+            link_registry,
             len(loaded_graph.nodes),
             len(loaded_graph.edges),
         )
         if wrote_new_version:
             write_text_atomic(latest_path, digest + "\n")
-    return EvalCorpus(loaded_graph, root_id, digest, stored_tasks, stored_cost)
+    return EvalCorpus(loaded_graph, root_id, digest, stored_tasks, stored_cost, stored_registry)
+
+
+def _load_registry(corpus_root: Path, dynamic_sources: Path | dict[str, Any] | None) -> tuple[DynamicSource, ...]:
+    if dynamic_sources is None:
+        path = corpus_root / "dynamic_sources.json"
+        if not path.is_file():
+            return ()
+        return load_dynamic_sources(path)
+    return load_dynamic_sources(dynamic_sources)
+
+
+def _read_registry(path: Path) -> tuple[DynamicSource, ...]:
+    if not path.is_file():
+        return ()
+    return load_dynamic_sources(path)
+
+
+def _registry_key(record: dict[str, object] | None) -> str | None:
+    if record is None:
+        return None
+    body = json.dumps(record, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    return hashlib.sha256(body.encode()).hexdigest()
+
+
+def _link_registry(graph: MemoryGraph, manifest: EvalManifest, sources: tuple[DynamicSource, ...]) -> None:
+    if not sources:
+        raise ValueError("link_registry requires a dynamic source")
+    if not any(task.root_id for task in manifest.tasks):
+        raise ValueError("link_registry requires a task root_id")
+    by_name = {item.name: item for item in sources}
+    linked: set[str] = set()
+    for task in manifest.tasks:
+        if not task.root_id:
+            continue
+        if task.root_id not in graph.nodes:
+            raise ValueError(f"eval task root is not in the graph: {task.root_id}")
+        for source in task.sources:
+            name = dynamic_source_name(source.filename, by_name)
+            if name is None:
+                continue
+            entry = by_name[name]
+            if entry.id not in linked:
+                graph.add_node(HotNode(entry.id, "external_api", entry.name, Provenance(entry.name, None)))
+                linked.add(entry.id)
+            graph.add_edge(Edge(edge_id(task.root_id, entry.id, "references"), "references", task.root_id, entry.id))
+
+
+def _stamp_registry_nodes(
+    tasks: tuple[ResolvedEvalTask, ...],
+    sources: tuple[DynamicSource, ...],
+) -> tuple[ResolvedEvalTask, ...]:
+    by_name = {item.name: item for item in sources}
+    stamped: list[ResolvedEvalTask] = []
+    for task in tasks:
+        updated: list[ResolvedSource] = []
+        for source in task.sources:
+            name = dynamic_source_name(source.filename, by_name)
+            if source.resolution != "external_api" or name is None:
+                updated.append(source)
+                continue
+            registry_id = by_name[name].id
+            updated.append(ResolvedSource(source.filename, (registry_id,), "external_api", registry_id))
+        stamped.append(
+            ResolvedEvalTask(
+                task.id,
+                tuple(updated),
+                task.question,
+                task.root_id,
+                task.relevant_ids,
+                task.distractor_ids,
+            )
+        )
+    return tuple(stamped)
+
+
+def _resolved_source_row(source: ResolvedSource) -> dict[str, object]:
+    row: dict[str, object] = {
+        "filename": source.filename,
+        "node_ids": list(source.node_ids),
+        "resolution": source.resolution,
+    }
+    if source.registry_id is not None:
+        row["registry_id"] = source.registry_id
+    return row
 
 
 def _validate_chunking(chunking: str, max_tokens: int | None) -> None:
@@ -163,10 +282,17 @@ def _load_version(
         raise ValueError("eval corpus version is not on disk")
     _assert_manifest_compatible(manifest_path, manifest, chunking, max_tokens)
     _, graph = load_graph(graph_path, load_payloads=False)
-    return EvalCorpus(graph, root_id, fingerprint, _read_resolved_tasks(tasks_path), _read_cost(cost_path))
+    return EvalCorpus(
+        graph,
+        root_id,
+        fingerprint,
+        _read_resolved_tasks(tasks_path),
+        _read_cost(cost_path),
+        _read_registry(version_dir / "dynamic_sources.json"),
+    )
 
 
-def _corpus_bytes_hash(corpus_root: Path) -> str:
+def _corpus_bytes_hash(corpus_root: Path, *, include_registry_file: bool) -> str:
     digest = hashlib.sha256()
     for path in _iter_markdown_files(corpus_root):
         digest.update(path.read_bytes())
@@ -174,10 +300,21 @@ def _corpus_bytes_hash(corpus_root: Path) -> str:
     if spans.is_file():
         digest.update(b"\0spans.csv\0")
         digest.update(spans.read_bytes())
+    registry = corpus_root / "dynamic_sources.json"
+    if include_registry_file and registry.is_file():
+        digest.update(b"\0dynamic_sources.json\0")
+        digest.update(registry.read_bytes())
     return digest.hexdigest()
 
 
-def _fingerprint(graph: MemoryGraph, manifest: EvalManifest, chunking: str, max_tokens: int | None) -> str:
+def _fingerprint(
+    graph: MemoryGraph,
+    manifest: EvalManifest,
+    chunking: str,
+    max_tokens: int | None,
+    registry: dict[str, object] | None,
+    link_registry: bool,
+) -> str:
     nodes = [
         {
             "id": node.id,
@@ -192,18 +329,18 @@ def _fingerprint(graph: MemoryGraph, manifest: EvalManifest, chunking: str, max_
         {"id": edge.id, "type": edge.type, "source": edge.source, "target": edge.target}
         for edge in graph.edges.values()
     ]
-    body = json.dumps(
-        {
-            "chunking": chunking,
-            "max_tokens": max_tokens,
-            "edges": sorted(edges, key=lambda item: item["id"]),
-            "manifest": _manifest_record(manifest),
-            "nodes": sorted(nodes, key=lambda item: item["id"]),
-        },
-        ensure_ascii=False,
-        separators=(",", ":"),
-        sort_keys=True,
-    )
+    payload: dict[str, object] = {
+        "chunking": chunking,
+        "max_tokens": max_tokens,
+        "edges": sorted(edges, key=lambda item: item["id"]),
+        "manifest": _manifest_record(manifest),
+        "nodes": sorted(nodes, key=lambda item: item["id"]),
+    }
+    if registry is not None:
+        payload["registry"] = registry
+    if link_registry:
+        payload["link_registry"] = True
+    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
     return hashlib.sha256(body.encode()).hexdigest()
 
 
@@ -252,14 +389,7 @@ def _resolved_tasks_text(tasks: tuple[ResolvedEvalTask, ...]) -> str:
     rows = [
         {
             "id": task.id,
-            "sources": [
-                {
-                    "filename": source.filename,
-                    "node_ids": list(source.node_ids),
-                    "resolution": source.resolution,
-                }
-                for source in task.sources
-            ],
+            "sources": [_resolved_source_row(source) for source in task.sources],
             "question": task.question,
             "root_id": task.root_id,
             "relevant_ids": list(task.relevant_ids),
@@ -285,6 +415,7 @@ def _read_resolved_tasks(path: Path) -> tuple[ResolvedEvalTask, ...]:
                 str(source["filename"]),
                 tuple(str(node_id) for node_id in source["node_ids"]),
                 str(source["resolution"]),
+                None if source.get("registry_id") is None else str(source["registry_id"]),
             )
             for source in item["sources"]
         )
@@ -333,6 +464,8 @@ def _stored_fingerprint(
     chunking: str,
     max_tokens: int | None,
     corpus_hash: str,
+    registry_key: str | None,
+    link_registry: bool,
 ) -> str | None:
     catalog_path = versions_dir / "catalog.json"
     if not catalog_path.is_file():
@@ -347,6 +480,8 @@ def _stored_fingerprint(
         if (
             row.get("chunking") != chunking
             or row.get("max_tokens") != max_tokens
+            or row.get("registry_key") != registry_key
+            or row.get("link_registry", False) != link_registry
             or row.get("manifest_key") != manifest_key
             or row.get("corpus_hash") != corpus_hash
         ):
@@ -355,7 +490,9 @@ def _stored_fingerprint(
         if not isinstance(fingerprint, str):
             continue
         version_dir = versions_dir / fingerprint
-        required = ("graph.json", "manifest.json", "resolved_tasks.json", "ingest_cost.json")
+        required = ["graph.json", "manifest.json", "resolved_tasks.json", "ingest_cost.json"]
+        if registry_key is not None:
+            required.append("dynamic_sources.json")
         if all((version_dir / name).is_file() for name in required):
             return fingerprint
     return None
@@ -368,6 +505,8 @@ def _append_catalog(
     chunking: str,
     max_tokens: int | None,
     corpus_hash: str,
+    registry_key: str | None,
+    link_registry: bool,
     nodes: int,
     edges: int,
 ) -> None:
@@ -384,6 +523,8 @@ def _append_catalog(
             "fingerprint": fingerprint,
             "chunking": chunking,
             "max_tokens": max_tokens,
+            "registry_key": registry_key,
+            "link_registry": link_registry,
             "manifest_key": manifest_key,
             "manifest_version": manifest.version,
             "corpus_hash": corpus_hash,
