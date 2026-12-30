@@ -128,6 +128,14 @@ def test_opt_in_gate_reports_missing_dataset_dir(monkeypatch: pytest.MonkeyPatch
     assert env.revision is None
 
 
+def test_loader_exposes_question_text():
+    slice_ = load_open_rag_slice(FIXTURE)
+
+    by_id = {question.id: question for question in slice_.questions}
+    assert by_id["q-quantum"].question == "How do surface codes correct quantum errors?"
+    assert by_id["q-quantum"].relevant_doc_ids == ("doc-quantum",)
+
+
 def test_opt_in_gate_resolves_local_dataset_dir_and_revision(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     dataset = tmp_path / "open_ragbench"
     monkeypatch.setenv("EPISODIC_OPEN_RAG_BENCH_DIR", str(dataset))
@@ -137,6 +145,25 @@ def test_opt_in_gate_resolves_local_dataset_dir_and_revision(monkeypatch: pytest
 
     assert env.dataset_dir == dataset
     assert env.revision == "hf-sha"
+
+
+def test_opt_in_gate_resolves_optional_limit(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("EPISODIC_OPEN_RAG_BENCH_LIMIT", raising=False)
+    assert resolve_open_rag_bench_env().limit is None
+
+    monkeypatch.setenv("EPISODIC_OPEN_RAG_BENCH_LIMIT", "   ")
+    assert resolve_open_rag_bench_env().limit is None
+
+    monkeypatch.setenv("EPISODIC_OPEN_RAG_BENCH_LIMIT", "5")
+    assert resolve_open_rag_bench_env().limit == 5
+
+
+@pytest.mark.parametrize("bad_limit", ["0", "-1", "abc", "2.5", "true"])
+def test_opt_in_gate_rejects_invalid_limit(monkeypatch: pytest.MonkeyPatch, bad_limit: str):
+    monkeypatch.setenv("EPISODIC_OPEN_RAG_BENCH_LIMIT", bad_limit)
+
+    with pytest.raises(ValueError, match="positive integer"):
+        resolve_open_rag_bench_env()
 
 
 def test_report_records_dataset_and_revision_from_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
@@ -186,12 +213,16 @@ def test_opt_in_local_open_rag_bench_run(tmp_path: Path):
         pytest.skip(
             "set EPISODIC_OPEN_RAG_BENCH_DIR to a local copy of vectara/open_ragbench "
             "(dataset root or pdf/arxiv) to run the full Open RAG Bench benchmark; "
-            "optionally set EPISODIC_OPEN_RAG_BENCH_REVISION"
+            "optionally set EPISODIC_OPEN_RAG_BENCH_REVISION and "
+            "EPISODIC_OPEN_RAG_BENCH_LIMIT to throttle a full run"
         )
 
-    report = run_open_rag_bench(env.dataset_dir, revision=env.revision, work_dir=tmp_path / "work", limit=5)
+    report = run_open_rag_bench(
+        env.dataset_dir, revision=env.revision, work_dir=tmp_path / "work", limit=env.limit
+    )
 
     assert report["dataset"] == "vectara/open_ragbench"
     assert report["revision"] == (env.revision or "unknown")
     assert report["results"]
-    assert len(report["results"]) <= 5
+    if env.limit is not None:
+        assert len(report["results"]) <= env.limit

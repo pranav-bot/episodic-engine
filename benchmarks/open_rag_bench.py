@@ -11,40 +11,48 @@ import json
 import os
 import shutil
 import tempfile
-from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from episodic.eval import ensure_eval_corpus
-from episodic.model import node_id
 from episodic.search.context import context_search
 
 DATASET_NAME = "vectara/open_ragbench"
 OPEN_RAG_BENCH_DIR_ENV = "EPISODIC_OPEN_RAG_BENCH_DIR"
 OPEN_RAG_BENCH_REVISION_ENV = "EPISODIC_OPEN_RAG_BENCH_REVISION"
+OPEN_RAG_BENCH_LIMIT_ENV = "EPISODIC_OPEN_RAG_BENCH_LIMIT"
 _SLICE_SUBDIR = ("pdf", "arxiv")
+_LIMIT_ERROR = "Open RAG Bench limit must be a positive integer"
 
 
 @dataclass(frozen=True)
 class OpenRagBenchEnv:
     dataset_dir: Path | None
     revision: str | None
+    limit: int | None
 
 
-def resolve_open_rag_bench_env(env: Mapping[str, str] | None = None) -> OpenRagBenchEnv:
-    """Resolve the opt-in local dataset directory and revision from the environment."""
-    source = os.environ if env is None else env
-    raw_dir = (source.get(OPEN_RAG_BENCH_DIR_ENV) or "").strip()
-    raw_revision = (source.get(OPEN_RAG_BENCH_REVISION_ENV) or "").strip()
+def resolve_open_rag_bench_env() -> OpenRagBenchEnv:
+    """Resolve the opt-in local dataset directory, revision, and limit from the environment."""
+    raw_dir = (os.environ.get(OPEN_RAG_BENCH_DIR_ENV) or "").strip()
+    raw_revision = (os.environ.get(OPEN_RAG_BENCH_REVISION_ENV) or "").strip()
+    raw_limit = (os.environ.get(OPEN_RAG_BENCH_LIMIT_ENV) or "").strip()
     dataset_dir = Path(raw_dir).expanduser() if raw_dir else None
     revision = raw_revision or None
-    return OpenRagBenchEnv(dataset_dir=dataset_dir, revision=revision)
+    limit: int | None = None
+    if raw_limit:
+        try:
+            limit = int(raw_limit)
+        except ValueError as exc:
+            raise ValueError(_LIMIT_ERROR) from exc
+        if limit <= 0:
+            raise ValueError(_LIMIT_ERROR)
+    return OpenRagBenchEnv(dataset_dir=dataset_dir, revision=revision, limit=limit)
 
 
 @dataclass(frozen=True)
 class OpenRagSection:
-    section_id: int
     text: str
     tables: tuple[str, ...] = ()
 
@@ -53,14 +61,13 @@ class OpenRagSection:
 class OpenRagDocument:
     id: str
     title: str
-    abstract: str
     sections: tuple[OpenRagSection, ...]
 
 
 @dataclass(frozen=True)
 class OpenRagQuestion:
     id: str
-    query: str
+    question: str
     relevant_doc_ids: tuple[str, ...]
 
 
@@ -89,9 +96,6 @@ def load_open_rag_slice(dataset_dir: Path) -> OpenRagSlice:
 def render_document_markdown(document: OpenRagDocument) -> str:
     """Render one corpus document to Markdown on disk; images are never decoded."""
     parts = [f"# {document.title}"]
-    abstract = document.abstract.strip()
-    if abstract:
-        parts.append(abstract)
     for section in document.sections:
         text = section.text.strip()
         if text:
@@ -108,8 +112,6 @@ def run_open_rag_bench(
     *,
     revision: str | None = None,
     work_dir: Path | None = None,
-    chunking: str = "heading",
-    max_tokens: int | None = None,
     limit: int | None = None,
 ) -> dict[str, Any]:
     """Build a context graph from a slice, score context search recall, return a report."""
@@ -118,37 +120,33 @@ def run_open_rag_bench(
     if limit is not None and (
         isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0
     ):
-        raise ValueError("Open RAG Bench limit must be a positive integer")
+        raise ValueError(_LIMIT_ERROR)
     resolved_revision = revision
     if resolved_revision is None:
         resolved_revision = resolve_open_rag_bench_env().revision or "unknown"
+    temporary: tempfile.TemporaryDirectory[str] | None = None
     if work_dir is None:
-        with tempfile.TemporaryDirectory(prefix="episodic-open-rag-bench-") as temporary:
-            return _run(
-                Path(dataset_dir),
-                revision=resolved_revision,
-                work_root=Path(temporary),
-                chunking=chunking,
-                max_tokens=max_tokens,
-                limit=limit,
-            )
-    return _run(
-        Path(dataset_dir),
-        revision=resolved_revision,
-        work_root=Path(work_dir),
-        chunking=chunking,
-        max_tokens=max_tokens,
-        limit=limit,
-    )
+        temporary = tempfile.TemporaryDirectory(prefix="episodic-open-rag-bench-")
+        work_root = Path(temporary.name)
+    else:
+        work_root = Path(work_dir)
+    try:
+        return _run_benchmark(
+            Path(dataset_dir),
+            revision=resolved_revision,
+            work_root=work_root,
+            limit=limit,
+        )
+    finally:
+        if temporary is not None:
+            temporary.cleanup()
 
 
-def _run(
+def _run_benchmark(
     dataset_dir: Path,
     *,
     revision: str,
     work_root: Path,
-    chunking: str,
-    max_tokens: int | None,
     limit: int | None,
 ) -> dict[str, Any]:
     slice_ = load_open_rag_slice(dataset_dir)
@@ -160,27 +158,25 @@ def _run(
         shutil.rmtree(corpus_dir)
     corpus_dir.mkdir(parents=True, exist_ok=True)
 
-    node_to_doc_id: dict[str, str] = {}
     tasks: list[dict[str, object]] = []
     for document in slice_.documents:
         filename = _markdown_filename(document.id)
         path = (corpus_dir / filename).resolve()
         path.write_text(render_document_markdown(document), encoding="utf-8")
-        node_to_doc_id[node_id("document", str(path), path.name)] = document.id
         tasks.append({"id": document.id, "sources": [{"filename": filename}]})
 
     manifest = {"version": 1, "tasks": tasks}
-    corpus = ensure_eval_corpus(
-        corpus_dir,
-        manifest,
-        versions_dir=versions_dir,
-        chunking=chunking,
-        max_tokens=max_tokens,
-    )
+    corpus = ensure_eval_corpus(corpus_dir, manifest, versions_dir=versions_dir)
+    node_to_doc_id = {
+        node_id: task.id
+        for task in corpus.tasks
+        for source in task.sources
+        for node_id in source.node_ids
+    }
 
     results: list[dict[str, Any]] = []
     for question in questions:
-        package = context_search(corpus.graph, corpus.root_id, question.query)
+        package = context_search(corpus.graph, corpus.root_id, question.question)
         ranked_doc_ids = []
         for ranked in package.ranked_documents:
             doc_id = node_to_doc_id.get(ranked.id)
@@ -193,7 +189,7 @@ def _run(
         results.append(
             {
                 "question_id": question.id,
-                "question": question.query,
+                "question": question.question,
                 "recall": recall,
                 "relevant_doc_ids": list(question.relevant_doc_ids),
                 "ranked_doc_ids": ranked_doc_ids,
@@ -266,13 +262,13 @@ def _parse_questions(raw: Any, qrels: dict[str, tuple[str, ...]]) -> tuple[OpenR
             raise ValueError("Open RAG Bench query id must be a non-empty string")
         if not isinstance(record, dict):
             raise ValueError(f"Open RAG Bench query {question_id} must be an object")
-        query = record.get("query")
-        if not isinstance(query, str) or not query.strip():
+        text = record.get("query")
+        if not isinstance(text, str) or not text.strip():
             raise ValueError(f"Open RAG Bench query {question_id} needs a query string")
         relevant = qrels.get(question_id)
         if not relevant:
             raise ValueError(f"Open RAG Bench qrels missing for query: {question_id}")
-        questions.append(OpenRagQuestion(id=question_id, query=query, relevant_doc_ids=relevant))
+        questions.append(OpenRagQuestion(id=question_id, question=text, relevant_doc_ids=relevant))
     return tuple(questions)
 
 
@@ -306,11 +302,6 @@ def _parse_document(raw: Any, path: Path) -> OpenRagDocument:
     title = raw.get("title")
     if not isinstance(title, str) or not title.strip():
         raise ValueError(f"Open RAG Bench corpus document {doc_id} needs a title")
-    abstract = raw.get("abstract", "")
-    if abstract is None:
-        abstract = ""
-    if not isinstance(abstract, str):
-        raise ValueError(f"Open RAG Bench corpus document {doc_id} abstract must be a string")
     raw_sections = raw.get("sections", [])
     if not isinstance(raw_sections, list):
         raise ValueError(f"Open RAG Bench corpus document {doc_id} sections must be a list")
@@ -318,9 +309,6 @@ def _parse_document(raw: Any, path: Path) -> OpenRagDocument:
     for index, section in enumerate(raw_sections):
         if not isinstance(section, dict):
             raise ValueError(f"Open RAG Bench corpus document {doc_id} section {index} must be an object")
-        section_id = section.get("section_id", index)
-        if isinstance(section_id, bool) or not isinstance(section_id, int):
-            raise ValueError(f"Open RAG Bench corpus document {doc_id} section {index} needs an integer id")
         text = section.get("text", "")
         if not isinstance(text, str):
             raise ValueError(f"Open RAG Bench corpus document {doc_id} section {index} text must be a string")
@@ -336,11 +324,10 @@ def _parse_document(raw: Any, path: Path) -> OpenRagDocument:
                     f"Open RAG Bench corpus document {doc_id} section {index} table must be a string"
                 )
             tables.append(value)
-        sections.append(OpenRagSection(section_id=section_id, text=text, tables=tuple(tables)))
+        sections.append(OpenRagSection(text=text, tables=tuple(tables)))
     return OpenRagDocument(
         id=doc_id,
         title=title.strip(),
-        abstract=abstract,
         sections=tuple(sections),
     )
 
