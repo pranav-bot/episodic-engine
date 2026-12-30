@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from episodic.eval import ensure_eval_corpus
+from episodic.graph import path_lock
 from episodic.model.document import load_graph
 from episodic.search.context import ALGORITHMIC_WALK, context_search
 
@@ -173,17 +174,18 @@ def measure_open_rag_bench_recall(
     else:
         resolved_work_dir = Path(work_dir)
         owns_work_dir = False
-    try:
-        return _measure_recall(
-            Path(dataset_dir),
-            revision=resolved_revision,
-            work_dir=resolved_work_dir,
-            question_count=question_count,
-            extra_document_count=extra_document_count,
-        )
-    finally:
-        if owns_work_dir:
-            shutil.rmtree(resolved_work_dir / "open_rag_bench", ignore_errors=True)
+    with path_lock(resolved_work_dir):
+        try:
+            return _measure_recall(
+                Path(dataset_dir),
+                revision=resolved_revision,
+                work_dir=resolved_work_dir,
+                question_count=question_count,
+                extra_document_count=extra_document_count,
+            )
+        finally:
+            if owns_work_dir:
+                shutil.rmtree(resolved_work_dir / "open_rag_bench", ignore_errors=True)
 
 
 def _require_positive_int(value: Any, message: str) -> None:

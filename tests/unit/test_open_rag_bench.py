@@ -4,6 +4,7 @@ import shutil
 import socket
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -527,6 +528,9 @@ def test_default_recall_measurement_is_reproducible_across_runs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     dataset = _write_tied_recall_dataset(tmp_path / "dataset")
+    temp_root = tmp_path / "temp"
+    temp_root.mkdir()
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(temp_root))
 
     def forbid_random_temp_dir(*args, **kwargs):
         raise AssertionError(
@@ -550,6 +554,29 @@ def test_default_recall_measurement_is_reproducible_across_runs(
 
     for key in ("dataset", "revision", "questions", "documents", "product", "cold_text", "results"):
         assert first[key] == second[key]
+
+
+def test_concurrent_default_measurements_share_the_work_dir_safely(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    dataset = _write_tied_recall_dataset(tmp_path / "dataset")
+    temp_root = tmp_path / "temp"
+    temp_root.mkdir()
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(temp_root))
+
+    def run(_: int) -> dict:
+        return measure_open_rag_bench_recall(
+            dataset,
+            revision="concurrent",
+            question_count=2,
+            extra_document_count=2,
+        )
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        reports = list(pool.map(run, range(3)))
+
+    assert all(report["product"] == reports[0]["product"] for report in reports)
+    assert all(report["results"] == reports[0]["results"] for report in reports)
 
 
 @pytest.mark.open_rag_bench
