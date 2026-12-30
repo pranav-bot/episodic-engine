@@ -200,14 +200,17 @@ def _document_chunks(graph: MemoryGraph, document_id: str) -> list[HotNode]:
     return [graph.nodes[nid] for nid in chunk_ids if graph.nodes[nid].type == "chunk"]
 
 
+def _label_and_locator(node: HotNode) -> tuple[str, ...]:
+    texts = [node.label]
+    if node.provenance_ref.locator is not None:
+        texts.append(node.provenance_ref.locator)
+    return tuple(texts)
+
+
 def _document_texts(graph: MemoryGraph, document: HotNode) -> tuple[str, ...]:
-    texts = [document.label]
-    if document.provenance_ref.locator is not None:
-        texts.append(document.provenance_ref.locator)
+    texts = list(_label_and_locator(document))
     for chunk in _document_chunks(graph, document.id):
-        texts.append(chunk.label)
-        if chunk.provenance_ref.locator is not None:
-            texts.append(chunk.provenance_ref.locator)
+        texts.extend(_label_and_locator(chunk))
     return tuple(texts)
 
 
