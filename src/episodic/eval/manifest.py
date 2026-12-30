@@ -123,10 +123,10 @@ def _task(raw: object) -> EvalTask:
 def _source(raw: object, task_id: str) -> EvalSource:
     if not isinstance(raw, dict) or not isinstance(raw.get("filename"), str) or not raw["filename"].strip():
         raise ValueError(f"eval task {task_id} source needs a filename")
-    pages = raw.get("pages")
-    if pages is None:
+    if "pages" not in raw:
         page_numbers: tuple[int, ...] = ()
     else:
+        pages = raw["pages"]
         if not isinstance(pages, list):
             raise ValueError(f"eval task {task_id} pages must be a list")
         if any(isinstance(page, bool) or not isinstance(page, int) for page in pages):

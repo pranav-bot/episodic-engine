@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from episodic.eval import ensure_eval_corpus
-from episodic.graph import path_lock
+from episodic.graph import benchmark_runner_run_root, path_lock
 from episodic.model.types import Provenance
 from episodic.search.context import ALGORITHMIC_WALK, context_search
 
@@ -397,18 +397,7 @@ def _parse_task(raw: Any, datasets: Mapping[str, dict[str, str]]) -> FixedTask:
 
 
 def _runner_run_root(work_root: Path) -> Path:
-    resolved_work_root = Path(work_root).resolve()
-    run_root = resolved_work_root / _RUN_SUBDIR
-    if run_root.is_symlink():
-        raise ValueError(
-            f"human usefulness runner directory must not be a symlink: {run_root}"
-        )
-    resolved = run_root.resolve()
-    if not resolved.is_relative_to(resolved_work_root):
-        raise ValueError(
-            f"human usefulness runner directory resolves outside work_dir: {run_root}"
-        )
-    return resolved
+    return benchmark_runner_run_root(work_root, _RUN_SUBDIR, label="human usefulness")
 
 
 def _run_benchmark(fixture: _Fixture, *, work_root: Path) -> dict[str, Any]:

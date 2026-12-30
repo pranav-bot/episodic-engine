@@ -75,6 +75,18 @@ def path_lock(*paths: Path) -> Iterator[None]:
             lock.release()
 
 
+def benchmark_runner_run_root(work_dir: Path, run_subdir: str, *, label: str) -> Path:
+    """Resolve a benchmark runner directory without following a final symlink."""
+    work_root = Path(work_dir).resolve()
+    run_root = work_root / run_subdir
+    if run_root.is_symlink():
+        raise ValueError(f"{label} runner directory must not be a symlink: {run_root}")
+    resolved = run_root.resolve()
+    if not resolved.is_relative_to(work_root):
+        raise ValueError(f"{label} runner directory resolves outside work_dir: {run_root}")
+    return resolved
+
+
 GRAPH_STRUCTURE = """Graph files keep walk data separate from file bytes.
 Node ids are fingerprints of type, path, and name. Ingest creates them.
 
