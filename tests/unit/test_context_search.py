@@ -916,3 +916,23 @@ def test_ranking_scores_the_original_question_not_the_interpreted_one():
     assert package.question == "where is section 39 mentioned"
     assert [(hit.id, hit.score, hit.rank) for hit in package.ranked_documents] == [(runbook.id, 3, 1)]
     assert package.model_call_count == 1
+
+
+def test_edge_types_filter_the_walk_but_not_the_ranked_subtree():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    caller = graph.add_node(node("caller"))
+    runbook = graph.add_node(document("runbook", "docs/runbook.md"))
+    incident = graph.add_node(chunk("section 39 mentioned", "docs/runbook.md"))
+    link(graph, root, caller, "calls")
+    link(graph, root, runbook, "contains")
+    link(graph, runbook, incident, "contains")
+
+    package = context_search(graph, root.id, "where is section 39 mentioned", edge_types=["calls"])
+
+    assert [item.id for item in package.nodes] == [root.id]
+    assert package.interior_edges == ()
+    assert [(edge.type, edge.inside_id, edge.outside_id) for edge in package.boundary_edges] == [
+        ("calls", root.id, caller.id)
+    ]
+    assert [(hit.id, hit.score, hit.rank) for hit in package.ranked_documents] == [(runbook.id, 3, 1)]
