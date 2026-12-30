@@ -65,6 +65,17 @@ uv run --extra dev pytest tests/unit/test_open_rag_bench.py -q -m open_rag_bench
 # Optional: prepend EPISODIC_OPEN_RAG_BENCH_LIMIT=5 to throttle a full dataset run.
 ```
 
+### Human usefulness benchmark
+
+Fixed-task benchmark over committed legal/enterprise excerpts, comparing `context_search` with zero-cost BM25 full-text and hot-label keyword baselines. The default run is offline and includes the fixture comparison; the heavy distractor case is marked `benchmark`:
+
+```bash
+uv run --extra dev pytest tests/unit/test_human_usefulness_benchmark.py -q
+uv run --extra dev pytest tests/unit/test_human_usefulness_benchmark.py -q -m benchmark -o addopts=''
+```
+
+Task set, rubric, measured results, full-slice findings, and demo ideas: [`docs/benchmarks/human-usefulness.md`](docs/benchmarks/human-usefulness.md).
+
 ## Cross-repository graph-creation CI
 
 The `.github/workflows/episodic-ci.yml` workflow is the sole CI pipeline for testing Episodic Engine through mcp-sonar. Its first job runs the full Episodic test suite and CLI help checks. After it passes, a second job installs both projects in separate locked environments, runs mcp-sonar's full test suite, then checks creation-profile schemas, graph creation, Markdown and file ingestion, refresh/link preservation, neighbor lookup, and expected error codes over stdio. The Sonar JSON report is uploaded as a workflow artifact, including when the integration fails.
