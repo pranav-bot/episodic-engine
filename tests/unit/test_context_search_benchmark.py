@@ -210,6 +210,29 @@ def test_profiler_complements_the_runner_report(tmp_path: Path):
     ) in markdown
 
 
+def test_profiler_warms_up_each_strategy_before_timing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import episodic.search.benchmark as benchmark_module
+
+    calls: list[str] = []
+    real_search = benchmark_module._search
+
+    def spy(version, question, strategy, adapter):
+        calls.append(strategy)
+        return real_search(version, question, strategy, adapter)
+
+    monkeypatch.setattr(benchmark_module, "_search", spy)
+
+    report = profile_context_search_benchmark(tmp_path / "bench", documents=3, iterations=2)
+
+    questions = report["task_count"]
+    for strategy in ("algorithmic_walk", "system_one_hop_choice", "cooperative_walk"):
+        # The runner pass and the profiler pass each warm up once per question,
+        # then time ``iterations`` calls per question.
+        assert calls.count(strategy) == 2 * questions * (1 + 2)
+
+
 def test_profiler_counts_failing_adapter_without_fallback(tmp_path: Path):
     report = profile_context_search_benchmark(
         tmp_path / "bench", documents=3, iterations=2, adapter=_Down()

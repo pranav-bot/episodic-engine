@@ -147,34 +147,49 @@ def _sample_strategy(
     return tuple(timings)
 
 
-def _measure(version: Any, strategy: str, adapter: SystemOneAdapter | None, iterations: int) -> dict[str, float | int]:
-    timings = _sample_strategy(version, strategy, adapter, iterations)
+def _aggregate_timings(timings: tuple[_QuestionTiming, ...]) -> dict[str, float | int]:
     samples = [elapsed_ms for timing in timings for elapsed_ms in timing.samples_ms]
     recalls = [recall for timing in timings for recall in timing.recalls]
     irrelevant = [nodes for timing in timings for nodes in timing.irrelevant]
     model_calls = [calls for timing in timings for calls in timing.model_calls]
-    failed = sum(timing.failed for timing in timings)
-    on_target = missed_target = over_10s = 0
-    for elapsed_ms in samples:
-        bucket = _latency_bucket(elapsed_ms)
-        if bucket == "missed_target":
-            missed_target += 1
-        elif bucket == "over_10s":
-            over_10s += 1
-        else:
-            on_target += 1
     return {
+        "samples": len(samples),
+        "failed": sum(timing.failed for timing in timings),
         "p50_ms": _percentile(samples, 50),
         "p95_ms": _percentile(samples, 95),
         "max_ms": max(samples, default=0.0),
+        "mean_recall": _mean(recalls),
+        "mean_irrelevant_nodes": _mean(irrelevant),
+        "mean_model_calls": _mean(model_calls),
+        "total_model_calls": sum(model_calls),
+    }
+
+
+def _measure(version: Any, strategy: str, adapter: SystemOneAdapter | None, iterations: int) -> dict[str, float | int]:
+    timings = _sample_strategy(version, strategy, adapter, iterations)
+    aggregate = _aggregate_timings(timings)
+    on_target = missed_target = over_10s = 0
+    for timing in timings:
+        for elapsed_ms in timing.samples_ms:
+            bucket = _latency_bucket(elapsed_ms)
+            if bucket == "missed_target":
+                missed_target += 1
+            elif bucket == "over_10s":
+                over_10s += 1
+            else:
+                on_target += 1
+    return {
+        "p50_ms": aggregate["p50_ms"],
+        "p95_ms": aggregate["p95_ms"],
+        "max_ms": aggregate["max_ms"],
         "on_target": on_target,
         "missed_target": missed_target,
         "over_10s": over_10s,
-        "failed": failed,
-        "mean_recall": sum(recalls) / len(recalls) if recalls else 0.0,
-        "mean_irrelevant_nodes": sum(irrelevant) / len(irrelevant) if irrelevant else 0.0,
-        "mean_model_calls": sum(model_calls) / len(model_calls) if model_calls else 0.0,
-        "total_model_calls": sum(model_calls),
+        "failed": aggregate["failed"],
+        "mean_recall": aggregate["mean_recall"],
+        "mean_irrelevant_nodes": aggregate["mean_irrelevant_nodes"],
+        "mean_model_calls": aggregate["mean_model_calls"],
+        "total_model_calls": aggregate["total_model_calls"],
     }
 
 
@@ -262,47 +277,25 @@ def _profile_strategy(
     iterations: int,
 ) -> dict[str, Any]:
     timings = _sample_strategy(version, strategy, adapter, iterations)
-    samples: list[float] = []
-    recalls: list[float] = []
-    irrelevant: list[int] = []
-    model_calls: list[int] = []
-    per_question: list[dict[str, Any]] = []
-    failed = 0
-    for timing in timings:
-        samples.extend(timing.samples_ms)
-        recalls.extend(timing.recalls)
-        irrelevant.extend(timing.irrelevant)
-        model_calls.extend(timing.model_calls)
-        failed += timing.failed
-        per_question.append(
-            {
-                "question_index": timing.question_index,
-                "question": timing.question,
-                "root_id": timing.root_id,
-                "samples": len(timing.samples_ms),
-                "samples_ms": list(timing.samples_ms),
-                "failed": timing.failed,
-                "p50_ms": _percentile(timing.samples_ms, 50),
-                "p95_ms": _percentile(timing.samples_ms, 95),
-                "max_ms": max(timing.samples_ms, default=0.0),
-                "mean_recall": _mean(timing.recalls),
-                "mean_irrelevant_nodes": _mean(timing.irrelevant),
-                "mean_model_calls": _mean(timing.model_calls),
-                "total_model_calls": sum(timing.model_calls),
-            }
-        )
-    return {
-        "samples": len(samples),
-        "failed": failed,
-        "p50_ms": _percentile(samples, 50),
-        "p95_ms": _percentile(samples, 95),
-        "max_ms": max(samples, default=0.0),
-        "mean_recall": _mean(recalls),
-        "mean_irrelevant_nodes": _mean(irrelevant),
-        "mean_model_calls": _mean(model_calls),
-        "total_model_calls": sum(model_calls),
-        "per_question": per_question,
-    }
+    per_question = [
+        {
+            "question_index": timing.question_index,
+            "question": timing.question,
+            "root_id": timing.root_id,
+            "samples": len(timing.samples_ms),
+            "samples_ms": list(timing.samples_ms),
+            "failed": timing.failed,
+            "p50_ms": _percentile(timing.samples_ms, 50),
+            "p95_ms": _percentile(timing.samples_ms, 95),
+            "max_ms": max(timing.samples_ms, default=0.0),
+            "mean_recall": _mean(timing.recalls),
+            "mean_irrelevant_nodes": _mean(timing.irrelevant),
+            "mean_model_calls": _mean(timing.model_calls),
+            "total_model_calls": sum(timing.model_calls),
+        }
+        for timing in timings
+    ]
+    return {**_aggregate_timings(timings), "per_question": per_question}
 
 
 def _deltas(strategies: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -333,7 +326,7 @@ def _deltas(strategies: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
                 "p95_ms": first_question["p95_ms"] - second_question["p95_ms"],
             }
             for first_question, second_question in zip(
-                first["per_question"], second["per_question"]
+                first["per_question"], second["per_question"], strict=True
             )
         ]
         deltas[name] = {
@@ -404,7 +397,7 @@ def _profile_markdown(report: dict[str, Any]) -> str:
     lines = [
         f"# Context search profile {report['fingerprint']}",
         "",
-        "- driver=in-memory-adjacency",
+        f"- driver={report['driver']}",
         f"- documents: {report['documents']}",
         f"- iterations: {report['iterations']}",
         f"- tasks: {report['task_count']}",

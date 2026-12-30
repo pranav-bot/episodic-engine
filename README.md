@@ -52,7 +52,7 @@ uv run --extra dev pytest -q
 
 Context-search scale checks and profiler (offline, synthetic benchmark graph; the profiler records per-question and per-strategy p50/p95 with `driver=in-memory-adjacency`):
 
-Default-suite profiler tests:
+Default-suite benchmark and profiler tests:
 
 ```bash
 uv run --extra dev pytest tests/unit/test_context_search_benchmark.py -q
