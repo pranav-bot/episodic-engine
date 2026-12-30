@@ -1085,3 +1085,56 @@ def test_save_graph_cleanup_failure_keeps_committed_graph_and_bodies(tmp_path, m
     ) == sorted([f"{keep.id}.json", f"{added.id}.json"])
     assert not any(item.suffix == ".tmp" for item in store.iterdir())
     assert list(path.parent.glob(".*.tmp")) == []
+
+
+def test_save_graph_from_full_load_removes_removed_payload(tmp_path):
+    graph = memory_graph()
+    node = graph.add_node(hot_node("login", "login"))
+    graph.put_payload(node.id, b"old body")
+    path = tmp_path / "graph.json"
+    save_graph(path, "Code", graph)
+
+    _name, loaded = load_graph(path)
+    loaded.payloads.pop(node.id)
+    save_graph(path, "Code", loaded)
+
+    assert read_payload(path, node.id) is None
+    assert not (path.parent / "payloads" / f"{node.id}.json").exists()
+    assert load_graph(path)[1].payloads == {}
+
+
+def test_failed_body_restore_keeps_backup_instead_of_deleting_old_body(tmp_path):
+    import os
+
+    graph = memory_graph()
+    node = graph.add_node(hot_node("login", "login"))
+    graph.put_payload(node.id, b"old body")
+    path = tmp_path / "graph.json"
+    save_graph(path, "Code", graph)
+    store = path.parent / "payloads"
+    node_path = store / f"{node.id}.json"
+    original_graph = path.read_bytes()
+    original_body = node_path.read_bytes()
+
+    _name, loaded = load_graph(path)
+    loaded.put_payload(node.id, b"new body")
+    original_replace = os.replace
+
+    def fail_promotion_and_restore(src, dst):
+        if Path(src).suffix == ".tmp" and Path(dst) == node_path:
+            raise OSError("promote failed")
+        if Path(src).suffix == ".bak" and Path(dst) == node_path:
+            raise OSError("restore failed")
+        return original_replace(src, dst)
+
+    os.replace = fail_promotion_and_restore
+    try:
+        with pytest.raises(OSError, match="promote failed"):
+            save_graph(path, "Code", loaded)
+    finally:
+        os.replace = original_replace
+
+    backups = list(store.glob(f".{node_path.name}.*.bak"))
+    assert path.read_bytes() == original_graph
+    assert len(backups) == 1
+    assert backups[0].read_bytes() == original_body

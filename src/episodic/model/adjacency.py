@@ -12,6 +12,7 @@ class MemoryGraph:
         self.outgoing: dict[str, dict[str, dict[str, str]]] = {}
         self.incoming: dict[str, dict[str, dict[str, str]]] = {}
         self.payloads: dict[str, bytes] = {}
+        self._payloads_skipped = False
         self.extra_provenance: dict[str, list[Provenance]] = {}
         self.conflicts: list[MergeConflict] = []
 

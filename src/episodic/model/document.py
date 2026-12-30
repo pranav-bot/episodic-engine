@@ -285,6 +285,8 @@ def load_graph(path: Path, load_payloads: bool = True, *, load_edges: bool = Tru
         raise ValueError(f"invalid graph.json: {path}")
     try:
         graph = MemoryGraph()
+        if not load_payloads:
+            graph._payloads_skipped = True
         for raw_node in data["nodes"]:
             provenance = raw_node["provenance"]
             graph.add_node(
@@ -340,7 +342,8 @@ def save_graph(path: Path, name: str, graph: Any) -> None:
     if path.is_file():
         old_graph_text = path.read_text(encoding="utf-8")
         _merge_inline_payloads_for_save(graph, json.loads(old_graph_text))
-    _merge_side_store_payloads_for_save(path, graph, store)
+    if getattr(graph, "_payloads_skipped", False):
+        _merge_side_store_payloads_for_save(path, graph, store)
 
     targets: list[tuple[Path, str]] = []
     for node_id, body in graph.payloads.items():
@@ -488,10 +491,7 @@ def _rollback_payload_store(
             path.unlink(missing_ok=True)
     finally:
         _discard_staged(store, staged, created_store)
-        _cleanup_payload_backups(
-            [backup for backup in backups.values() if backup is not None]
-            + [backup for _item, backup in moved_stale]
-        )
+        # Keep any backup whose restore failed: it is the only copy of that old body.
 
 
 def _discard_staged(store: Path, staged: list[tuple[Path, Path]], created_store: bool) -> None:
