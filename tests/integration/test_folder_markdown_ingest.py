@@ -50,7 +50,11 @@ def test_ingest_folder_markdown_ingests_every_markdown_once(tmp_path):
     assert loaded.payloads[plain_id] == b"No headings here.\n"
 
 
-def test_ingest_folder_in_markdown_mode_yields_documents_chunks_and_cold_bodies(tmp_path):
+@pytest.mark.parametrize(
+    "mode_kwargs",
+    [pytest.param({}, id="default-mode"), pytest.param({"mode": "markdown"}, id="explicit-mode")],
+)
+def test_ingest_folder_in_markdown_mode_yields_documents_chunks_and_cold_bodies(tmp_path, mode_kwargs):
     folder = tmp_path / "notes"
     folder.mkdir()
     first = folder / "first.md"
@@ -59,7 +63,7 @@ def test_ingest_folder_in_markdown_mode_yields_documents_chunks_and_cold_bodies(
     second.write_text("# Second\n\nSecond body.\n\n## Details\n\nMore.\n", encoding="utf-8")
     registry = tmp_path / "home" / "graphs.json"
 
-    summary = ingest_folder(folder, "Notes", mode="markdown", registry=registry)
+    summary = ingest_folder(folder, "Notes", registry=registry, **mode_kwargs)
     _, graph = load_graph(Path(summary["path"]))
 
     assert summary["markdown_files"] == 2

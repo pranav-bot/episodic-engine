@@ -175,7 +175,7 @@ The `--tool-profile creation` profile exposes **9** graph-creation and discovery
 | Tool | Read-Only / Destructive | Description |
 |---|---|---|
 | `create_context_graph(name, folder, on_exists="error")` | Write | Walk a folder and initialize a skeleton of `directory` and `file` inventory nodes connected by `contains` edges (no Python AST parsing, no file-byte loading into `payloads`, and no automatic Markdown chunking), save `graph.json`, and return a compact summary (`name`, `path`, `root_id`, `node_count`, `edge_count`, `top_level_nodes`). Supports `on_exists` (`error`, `refresh` to preserve enrichments and manual links, `overwrite`). |
-| `ingest_folder_markdown(name, folder, on_exists="refresh")` | Write | Procedurally ingest every `.md` file under `folder` into the registered graph **without** sending file text in the tool call (low harness token cost). Refreshes the folder skeleton when needed and returns document/chunk counts. |
+| `ingest_folder_markdown(name, folder, mode="markdown", on_exists="refresh")` | Write | Procedurally ingest every `.md` file under `folder` into the registered graph **without** sending file text in the tool call (low harness token cost). `mode` selects the folder-ingest rule set (`markdown` is the current default; unknown modes fail before parsing). Refreshes the folder skeleton when needed and returns document/chunk counts. |
 | `list_graphs()` | Read-only | List registered graphs, node counts, and timestamps |
 | `create_graph(name, directory=None)` | Write | Create and register an empty graph (defaults to `~/.episodic/graphs/<name>` when `directory` is omitted) |
 | `ingest_node(name, source, edge_type="contains")` | Write | Ingest or update an existing `.md` file, pruning stale heading chunks on re-ingest |
@@ -219,7 +219,7 @@ episodic-engine/
 │   ├── eval/                        # ensure_eval_corpus, manifests, ingest cost records
 │   ├── ingest/
 │   │   ├── markdown_node.py         # Single .md ingest, token-bounded chunks & harness context ingest_file_context
-│   │   ├── folder.py                # Skeleton + ingest_folder_markdown
+│   │   ├── folder.py                # Skeleton + folder ingest modes
 │   │   └── tokens.py                # Harness-reported ingest token ledger (token counts store)
 │   └── model/
 │       ├── types.py                 # HotNode, Edge, Provenance, MergeConflict, locked EDGE_TYPES
