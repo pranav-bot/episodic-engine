@@ -99,7 +99,10 @@ Eval manifests and citation resolution live in [`episodic.eval.manifest`](src/ep
 
 ### Eval corpus media and domain coverage
 
-Every media/domain fixture enters through `ensure_eval_corpus`:
+The media/domain integration coverage in
+[`tests/integration/test_eval_media_coverage.py`](tests/integration/test_eval_media_coverage.py)
+drives every surface through `ensure_eval_corpus`. Focused unit tests also
+exercise the lower-level helpers directly:
 
 | Surface | Owner module | Default-suite tests |
 |---|---|---|

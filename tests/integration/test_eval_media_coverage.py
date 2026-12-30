@@ -71,6 +71,11 @@ def test_eval_corpus_exercises_markdown_spans_dynamic_api_and_search(tmp_path: P
         "docs/design.md",
         "# Section 39\n\nDesign notes about section 39.\n",
     )
+    _write_markdown(
+        root,
+        "docs/paged.md",
+        "# Page 1\n\nFirst page.\n\n# Page 2\n\nSecond page.\n",
+    )
     (root / "spans.csv").write_text(
         "filename,locator,page_start,page_end\ndocs/design.md,Section 39,39,40\n",
         encoding="utf-8",
@@ -108,6 +113,11 @@ def test_eval_corpus_exercises_markdown_spans_dynamic_api_and_search(tmp_path: P
                 "sources": [{"filename": "docs/design.md", "pages": [39]}],
             },
             {
+                "id": "page-heading-pages",
+                "question": "where is page two",
+                "sources": [{"filename": "docs/paged.md", "pages": [2]}],
+            },
+            {
                 "id": "dynamic-api",
                 "question": "what is the quote",
                 "sources": [{"filename": "finance_api"}],
@@ -125,16 +135,20 @@ def test_eval_corpus_exercises_markdown_spans_dynamic_api_and_search(tmp_path: P
     )
 
     assert corpus.ingest_cost.model_calls == 0
-    assert corpus.ingest_cost.markdown_files == 2
+    assert corpus.ingest_cost.markdown_files == 3
     assert corpus.graph.payloads == {}
     tasks = {task.id: task for task in corpus.tasks}
     front = tasks["front-matter-pages"].sources[0]
     sidecar = tasks["sidecar-pages"].sources[0]
+    page_heading = tasks["page-heading-pages"].sources[0]
     dynamic = tasks["dynamic-api"].sources[0]
     assert front.resolution == "chunk_by_page"
     assert front.node_ids
     assert sidecar.resolution == "chunk_by_page"
     assert sidecar.node_ids
+    assert page_heading.resolution == "chunk_by_page"
+    assert page_heading.node_ids
+    assert corpus.graph.nodes[page_heading.node_ids[0]].label == "Page 2"
     assert dynamic.resolution == "external_api"
     assert dynamic.registry_id == api_id
     assert dynamic.node_ids == (api_id,)
