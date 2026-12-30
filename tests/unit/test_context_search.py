@@ -811,6 +811,22 @@ def test_matching_folds_case_in_the_question_and_the_labels():
     assert upper.ranked_documents == lower.ranked_documents
 
 
+def test_question_punctuation_does_not_change_the_ranked_documents():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    design = graph.add_node(document("design notes", "docs/design.md"))
+    heading = graph.add_node(chunk("section 39", "docs/design.md"))
+    link(graph, root, design, "contains")
+    link(graph, design, heading, "contains")
+
+    plain = context_search(graph, root.id, "where is section 39")
+    punctuated = context_search(graph, root.id, "Where is section 39?")
+
+    assert punctuated.question == "Where is section 39?"
+    assert [(hit.id, hit.score, hit.rank) for hit in plain.ranked_documents] == [(design.id, 2, 1)]
+    assert punctuated.ranked_documents == plain.ranked_documents
+
+
 def test_terms_shorter_than_two_characters_are_ignored():
     graph = MemoryGraph()
     root = graph.add_node(node("root"))

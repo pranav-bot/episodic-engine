@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import string
 import time
 import warnings
 from collections.abc import Callable, Iterable, Mapping
@@ -192,7 +193,8 @@ def _subtree(graph: MemoryGraph, root_id: str) -> set[str]:
 
 
 def _question_terms(question: str) -> tuple[str, ...]:
-    return tuple(term for term in dict.fromkeys(question.casefold().split()) if len(term) >= 2)
+    stripped = (term.strip(string.punctuation) for term in question.casefold().split())
+    return tuple(term for term in dict.fromkeys(stripped) if len(term) >= 2)
 
 
 def _document_chunks(graph: MemoryGraph, document_id: str) -> list[HotNode]:
