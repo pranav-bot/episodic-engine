@@ -151,11 +151,18 @@ def _run_benchmark(
 ) -> dict[str, Any]:
     slice_ = load_open_rag_slice(dataset_dir)
     questions = slice_.questions[:limit] if limit is not None else slice_.questions
-    root = work_root.resolve()
-    corpus_dir = root / "corpus"
-    versions_dir = root / "versions"
-    if corpus_dir.exists():
-        shutil.rmtree(corpus_dir)
+    slice_root = _resolve_slice_root(dataset_dir)
+    run_root = (work_root.resolve() / "open_rag_bench").resolve()
+    if (
+        run_root == slice_root
+        or slice_root.is_relative_to(run_root)
+        or run_root.is_relative_to(slice_root)
+    ):
+        raise ValueError("Open RAG Bench work_dir must not overlap the dataset directory")
+    corpus_dir = run_root / "corpus"
+    versions_dir = run_root / "versions"
+    if run_root.exists():
+        shutil.rmtree(run_root)
     corpus_dir.mkdir(parents=True, exist_ok=True)
 
     tasks: list[dict[str, object]] = []
@@ -327,7 +334,7 @@ def _parse_document(raw: Any, path: Path) -> OpenRagDocument:
         sections.append(OpenRagSection(text=text, tables=tuple(tables)))
     return OpenRagDocument(
         id=doc_id,
-        title=title.strip(),
+        title=" ".join(title.split()),
         sections=tuple(sections),
     )
 

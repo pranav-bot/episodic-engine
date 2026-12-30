@@ -1,3 +1,4 @@
+import json
 import shutil
 import socket
 import sys
@@ -11,6 +12,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from benchmarks.open_rag_bench import (
     load_open_rag_slice,
+    render_document_markdown,
     resolve_open_rag_bench_env,
     run_open_rag_bench,
 )
@@ -81,11 +83,47 @@ def test_driver_writes_only_inside_the_work_dir(tmp_path: Path):
 
     assert report["mean_recall"] == pytest.approx(0.5)
     assert (registry.read_bytes() if registry.is_file() else None) == before
-    assert sorted(path.name for path in (work / "corpus").glob("*.md")) == [
+    assert sorted(path.name for path in (work / "open_rag_bench" / "corpus").glob("*.md")) == [
         "doc-cooking.md",
         "doc-gardening.md",
         "doc-quantum.md",
     ]
+
+
+def test_work_dir_never_overwrites_existing_corpus_or_dataset(tmp_path: Path):
+    work = tmp_path / "work"
+    (work / "corpus").mkdir(parents=True)
+    keep = work / "corpus" / "keep.json"
+    keep.write_text("{}", encoding="utf-8")
+    slice_dir = tmp_path / "slice"
+    shutil.copytree(FIXTURE, slice_dir)
+
+    report = run_open_rag_bench(FIXTURE, revision="safe", work_dir=work)
+
+    assert report["mean_recall"] == pytest.approx(0.5)
+    assert keep.read_text(encoding="utf-8") == "{}"
+    with pytest.raises(ValueError, match="must not overlap the dataset directory"):
+        run_open_rag_bench(slice_dir, revision="safe", work_dir=slice_dir)
+    assert sorted(path.name for path in (slice_dir / "corpus").iterdir()) == [
+        "doc-cooking.json",
+        "doc-gardening.json",
+        "doc-quantum.json",
+    ]
+
+
+def test_multiline_document_title_renders_as_one_markdown_heading(tmp_path: Path):
+    slice_dir = tmp_path / "slice"
+    shutil.copytree(FIXTURE, slice_dir)
+    quantum = slice_dir / "corpus" / "doc-quantum.json"
+    record = json.loads(quantum.read_text(encoding="utf-8"))
+    record["title"] = "Quantum Error Correction\n  for Surface Codes"
+    quantum.write_text(json.dumps(record), encoding="utf-8")
+
+    slice_ = load_open_rag_slice(slice_dir)
+    document = next(item for item in slice_.documents if item.id == "doc-quantum")
+
+    assert document.title == "Quantum Error Correction for Surface Codes"
+    assert render_document_markdown(document).splitlines()[0] == "# Quantum Error Correction for Surface Codes"
 
 
 def test_loader_rejects_missing_and_malformed_files(tmp_path: Path):
