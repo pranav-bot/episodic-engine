@@ -237,3 +237,21 @@ def test_load_rejects_a_hostile_payload_entry_without_writing_destination(tmp_pa
 
     assert not destination.exists()
     assert not (tmp_path.parent / "outside.json").exists()
+
+
+def test_save_epgraph_accepts_a_current_graph_json_path(tmp_path):
+    from episodic.model.document import save_graph
+
+    graph, document = _graph()
+    source = tmp_path / "graph.json"
+    save_graph(source, "Code", graph)
+    bundle = tmp_path / "from-source.epgraph"
+
+    info = save_epgraph(bundle, "Named", source)
+
+    destination = tmp_path / "loaded-from-source"
+    assert load_epgraph(bundle, destination) == info
+    name, loaded = load_graph(destination / "graph.json")
+    assert name == "Named"
+    assert loaded.nodes == graph.nodes
+    assert read_payload(destination / "graph.json", document.id) == b"cold body"
