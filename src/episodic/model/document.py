@@ -8,6 +8,8 @@ import json
 import mmap
 import os
 import re
+import tempfile
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +26,13 @@ _VALIDATION_CHUNK = 256 * 1024
 _EMPTY_PAYLOADS_MARKER = b'"payloads": {}'
 _EMPTY_PAYLOADS_TAIL_BYTES = 256 * 1024
 _SMALL_FILE_BYTES = 1024 * 1024
+
+
+def write_text_atomic(path: Path, text: str) -> None:
+    """Write through the graph module helper, resolved at call time."""
+    from episodic.graph import write_text_atomic as _write_text_atomic
+
+    _write_text_atomic(path, text)
 
 
 class _HotDocumentReader:
@@ -254,6 +263,7 @@ def empty_graph_text(name: str) -> str:
 
 
 def load_graph(path: Path, load_payloads: bool = True, *, load_edges: bool = True) -> tuple[str, Any]:
+    _validated_payload_store_dir(path)
     if not load_payloads:
         capture = set(_HOT_CAPTURE_FIELDS)
         if not load_edges:
@@ -332,12 +342,126 @@ def load_graph(path: Path, load_payloads: bool = True, *, load_edges: bool = Tru
 
 
 def save_graph(path: Path, name: str, graph: Any) -> None:
-    from episodic.graph import write_text_atomic
-
+    store = _validated_payload_store_dir(path)
+    old_graph_text: str | None = None
     if path.is_file():
-        _merge_inline_payloads_for_save(graph, json.loads(path.read_text(encoding="utf-8")))
-    _sync_payload_store(path, graph)
-    write_text_atomic(path, json.dumps(_document(name, graph), ensure_ascii=False, indent=2) + "\n")
+        old_graph_text = path.read_text(encoding="utf-8")
+        _merge_inline_payloads_for_save(graph, json.loads(old_graph_text))
+    _merge_side_store_payloads_for_save(path, graph, store)
+
+    targets: list[tuple[Path, str]] = []
+    for node_id, body in graph.payloads.items():
+        target = _payload_path(store, node_id, path.parent)
+        encoded_text = json.dumps(_encode_payload(body), ensure_ascii=False) + "\n"
+        targets.append((target, encoded_text))
+
+    changed: list[tuple[Path, str]] = []
+    for target, encoded_text in targets:
+        if target.is_symlink() or not target.is_file():
+            changed.append((target, encoded_text))
+            continue
+        try:
+            existing = target.read_text(encoding="utf-8")
+        except OSError:
+            changed.append((target, encoded_text))
+            continue
+        if existing != encoded_text:
+            changed.append((target, encoded_text))
+
+    document_text = json.dumps(_document(name, graph), ensure_ascii=False, indent=2) + "\n"
+
+    created_store = False
+    staged: list[tuple[Path, Path]] = []
+    try:
+        if not store.exists():
+            store.mkdir(parents=True, exist_ok=True)
+            created_store = True
+        elif not store.is_dir():
+            raise NotADirectoryError(f"payload store is not a directory: {store}")
+        for target, encoded_text in changed:
+            staged.append((_write_staging_file(store, target.name, encoded_text), target))
+        write_text_atomic(path, document_text)
+    except BaseException:
+        for staged_path, _target in staged:
+            staged_path.unlink(missing_ok=True)
+        if created_store:
+            _remove_dir_if_empty(store)
+        raise
+
+    backups: dict[Path, Path | None] = {}
+    promoted: list[Path] = []
+    moved_stale: list[tuple[Path, Path]] = []
+    try:
+        for staged_path, target in staged:
+            backup: Path | None = None
+            if target.exists() or target.is_symlink():
+                backup = _backup_path(store, target.name)
+                os.replace(target, backup)
+            backups[target] = backup
+            os.replace(staged_path, target)
+            promoted.append(target)
+
+        keep = set(graph.payloads)
+        for item in list(store.iterdir()):
+            if item.name.startswith("."):
+                continue
+            if item.suffix == ".json" and item.stem not in keep:
+                backup = _backup_path(store, item.name)
+                os.replace(item, backup)
+                moved_stale.append((item, backup))
+
+        for backup in backups.values():
+            if backup is not None:
+                backup.unlink(missing_ok=True)
+        for _item, backup in moved_stale:
+            backup.unlink(missing_ok=True)
+    except BaseException:
+        for target in reversed(promoted):
+            backup = backups.get(target)
+            try:
+                if target.exists() or target.is_symlink():
+                    target.unlink()
+            except OSError:
+                pass
+            if backup is not None and (backup.exists() or backup.is_symlink()):
+                try:
+                    os.replace(backup, target)
+                except OSError:
+                    pass
+        for target, backup in backups.items():
+            if target in promoted or backup is None:
+                continue
+            if backup.exists() or backup.is_symlink():
+                try:
+                    if target.exists() or target.is_symlink():
+                        target.unlink()
+                    os.replace(backup, target)
+                except OSError:
+                    pass
+        for item, backup in moved_stale:
+            try:
+                if backup.exists() or backup.is_symlink():
+                    if item.exists() or item.is_symlink():
+                        item.unlink()
+                    os.replace(backup, item)
+            except OSError:
+                pass
+        try:
+            if old_graph_text is not None:
+                _restore_text_atomic(path, old_graph_text)
+            else:
+                path.unlink(missing_ok=True)
+        finally:
+            for staged_path, _target in staged:
+                staged_path.unlink(missing_ok=True)
+            for backup in backups.values():
+                if backup is not None:
+                    backup.unlink(missing_ok=True)
+            for _item, backup in moved_stale:
+                backup.unlink(missing_ok=True)
+            if created_store:
+                _remove_dir_if_empty(store)
+        raise
 
 
 def _document(name: str, graph: Any) -> dict[str, Any]:
@@ -395,18 +519,32 @@ def payload_store_dir(graph_path: Path) -> Path:
     return graph_path.parent / "payloads"
 
 
-def _payload_path(store: Path, node_id: str) -> Path:
+def _validated_payload_store_dir(graph_path: Path) -> Path:
+    graph_dir = graph_path.parent.resolve()
+    store = payload_store_dir(graph_path)
+    if store.is_symlink():
+        raise ValueError(f"payload store cannot be a symlink: {store}")
+    resolved_store = store.resolve()
+    if not resolved_store.is_relative_to(graph_dir):
+        raise ValueError(f"payload store escapes graph directory: {store}")
+    return store
+
+
+def _payload_path(store: Path, node_id: str, graph_dir: Path | None = None) -> Path:
     resolved_store = store.resolve()
     candidate = store / f"{node_id}.json"
     resolved = candidate.resolve()
     if resolved == resolved_store or not resolved.is_relative_to(resolved_store):
         raise ValueError(f"payload id escapes payload store: {node_id}")
+    if graph_dir is not None and not resolved.is_relative_to(graph_dir.resolve()):
+        raise ValueError(f"payload path escapes graph directory: {node_id}")
     return candidate
 
 
 def read_payload(graph_path: Path, node_id: str) -> bytes | None:
     """Read one node's cold body; inline graph.json wins over the side store when both exist."""
-    side_path = _payload_path(payload_store_dir(graph_path), node_id)
+    store = _validated_payload_store_dir(graph_path)
+    side_path = _payload_path(store, node_id, graph_path.parent)
     if graph_path.is_file():
         encoded = (json.loads(graph_path.read_text(encoding="utf-8")).get("payloads") or {}).get(
             node_id
@@ -425,8 +563,77 @@ def _merge_inline_payloads_for_save(graph: Any, data: dict[str, Any]) -> None:
             graph.put_payload(str(node_id), _decode_payload(encoded))
 
 
+def _merge_side_store_payloads_for_save(graph_path: Path, graph: Any, store: Path) -> None:
+    if not store.is_dir():
+        return
+    resolved_store = store.resolve()
+    graph_dir = graph_path.parent.resolve()
+    for item in sorted(store.iterdir(), key=lambda path: path.name):
+        if item.name.startswith(".") or item.suffix != ".json":
+            continue
+        resolved_item = item.resolve()
+        if not resolved_item.is_relative_to(resolved_store) or not resolved_item.is_relative_to(
+            graph_dir
+        ):
+            raise ValueError(f"payload path escapes graph directory: {item}")
+        node_id = item.stem
+        if node_id not in graph.nodes or node_id in graph.payloads:
+            continue
+        graph.put_payload(node_id, _decode_payload(json.loads(item.read_text(encoding="utf-8"))))
+
+
+def _write_staging_file(store: Path, filename: str, text: str) -> Path:
+    handle = tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        dir=store,
+        prefix=f".{filename}.",
+        suffix=".tmp",
+        delete=False,
+    )
+    path = Path(handle.name)
+    try:
+        with handle:
+            handle.write(text)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+    return path
+
+
+def _backup_path(store: Path, filename: str) -> Path:
+    return store / f".{filename}.{os.getpid()}.{uuid.uuid4().hex[:8]}.bak"
+
+
+def _restore_text_atomic(path: Path, text: str) -> None:
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.restore.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            temporary = Path(handle.name)
+            handle.write(text)
+        os.replace(temporary, path)
+    except BaseException:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+        raise
+
+
+def _remove_dir_if_empty(path: Path) -> None:
+    try:
+        path.rmdir()
+    except OSError:
+        pass
+
+
 def _load_payload_store(graph_path: Path, graph: Any) -> None:
-    store = payload_store_dir(graph_path)
+    store = _validated_payload_store_dir(graph_path)
     if not store.is_dir():
         return
     resolved_store = store.resolve()
@@ -439,20 +646,3 @@ def _load_payload_store(graph_path: Path, graph: Any) -> None:
         if not item.resolve().is_relative_to(resolved_store):
             continue
         graph.put_payload(node_id, _decode_payload(json.loads(item.read_text(encoding="utf-8"))))
-
-
-def _sync_payload_store(graph_path: Path, graph: Any) -> None:
-    from episodic.graph import write_text_atomic
-
-    store = payload_store_dir(graph_path)
-    paths = {node_id: _payload_path(store, node_id) for node_id in graph.payloads}
-    store.mkdir(parents=True, exist_ok=True)
-    keep = set(graph.payloads)
-    for node_id, body in graph.payloads.items():
-        write_text_atomic(
-            paths[node_id],
-            json.dumps(_encode_payload(body), ensure_ascii=False) + "\n",
-        )
-    for item in store.iterdir():
-        if item.suffix == ".json" and item.stem not in keep:
-            item.unlink(missing_ok=True)
