@@ -1,0 +1,17 @@
+{
+  "q-quantum": {
+    "query": "How do surface codes correct quantum errors?",
+    "type": "extractive",
+    "source": "text"
+  },
+  "q-exoplanet": {
+    "query": "What is the orbital period of exoplanet Kepler?",
+    "type": "abstractive",
+    "source": "text"
+  },
+  "q-garden": {
+    "query": "How does composting improve urban gardening soil?",
+    "type": "abstractive",
+    "source": "text"
+  }
+}

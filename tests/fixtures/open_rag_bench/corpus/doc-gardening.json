@@ -1,0 +1,21 @@
+{
+  "id": "doc-gardening",
+  "title": "Urban Gardening",
+  "abstract": "Growing food in cities starts with healthy soil.",
+  "authors": ["Fixture Author"],
+  "categories": ["agri"],
+  "sections": [
+    {
+      "section_id": 0,
+      "text": "#### Abstract\n\nGrowing food in cities starts with healthy soil.",
+      "tables": {},
+      "images": {}
+    },
+    {
+      "section_id": 1,
+      "text": "## Composting\n\nComposting turns kitchen scraps into rich soil for urban gardening.",
+      "tables": {},
+      "images": {"img-0.jpeg": "%%not-base64-ignored%%"}
+    }
+  ]
+}

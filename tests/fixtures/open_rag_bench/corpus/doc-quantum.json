@@ -1,0 +1,21 @@
+{
+  "id": "doc-quantum",
+  "title": "Quantum Error Correction",
+  "abstract": "Quantum computers need error correction.",
+  "authors": ["Fixture Author"],
+  "categories": ["quant-ph"],
+  "sections": [
+    {
+      "section_id": 0,
+      "text": "#### Abstract\n\nQuantum computers need error correction.",
+      "tables": {},
+      "images": {"img-0.jpeg": "%%not-base64-ignored%%"}
+    },
+    {
+      "section_id": 1,
+      "text": "## Surface Codes\n\nSurface codes arrange qubits on a grid and correct quantum errors.",
+      "tables": {},
+      "images": {}
+    }
+  ]
+}
