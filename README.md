@@ -39,7 +39,7 @@ uv run --extra dev pytest -q
 Context-search scale checks (offline, synthetic benchmark graph):
 
 ```bash
-uv run --extra dev pytest tests/unit/test_context_search_benchmark.py -q
+uv run --extra dev pytest tests/unit/test_context_search_benchmark.py -q -m benchmark -o addopts=''
 ```
 
 ## Cross-repository graph-creation CI
@@ -61,7 +61,7 @@ Beyond CLI/MCP, the package exposes library APIs for harnesses and benchmarks:
 | [`run_context_search_benchmark`](src/episodic/search/benchmark.py) | Offline timing report over a benchmark graph version |
 | [`ensure_eval_corpus`](src/episodic/eval/corpus.py) | Procedural compile of a Markdown tree + eval manifest → versioned graph outside the user registry, with [`ingest_cost`](src/episodic/eval/corpus.py) metadata (`model_calls` must stay zero on the default path) |
 
-Eval manifests and citation resolution live in [`episodic.eval.manifest`](src/episodic/eval/manifest.py). Markdown ingest supports optional page-span metadata and procedural token-bounded chunks for eval parity (see [`ingest/tokens.py`](src/episodic/ingest/tokens.py)). Track open eval-corpus work under GitHub issue [#118](https://github.com/pranav-bot/episodic-engine/issues/118); agent triage rules are in [`docs/agents/triage-labels.md`](docs/agents/triage-labels.md).
+Eval manifests and citation resolution live in [`episodic.eval.manifest`](src/episodic/eval/manifest.py). Markdown ingest supports optional page-span metadata and procedural token-bounded chunks for eval parity (see [`ingest/markdown_node.py`](src/episodic/ingest/markdown_node.py)). Track open eval-corpus work under GitHub issue [#118](https://github.com/pranav-bot/episodic-engine/issues/118); agent triage rules are in [`docs/agents/triage-labels.md`](docs/agents/triage-labels.md).
 
 ---
 
@@ -193,9 +193,9 @@ episodic-engine/
 │   ├── search/                      # context_search, benchmark graph, offline search benchmark runner
 │   ├── eval/                        # ensure_eval_corpus, manifests, ingest cost records
 │   ├── ingest/
-│   │   ├── markdown_node.py         # Single .md ingest & harness context ingest_file_context
+│   │   ├── markdown_node.py         # Single .md ingest, token-bounded chunks & harness context ingest_file_context
 │   │   ├── folder.py                # Skeleton + ingest_folder_markdown
-│   │   └── tokens.py                # Procedural token-bounded chunks & ingest token ledger
+│   │   └── tokens.py                # Harness-reported ingest token ledger (token counts store)
 │   └── model/
 │       ├── types.py                 # HotNode, Edge, Provenance, MergeConflict, locked EDGE_TYPES
 │       ├── identity.py              # SHA-256 v1 node_id / edge_id fingerprints
