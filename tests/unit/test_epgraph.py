@@ -44,6 +44,14 @@ def _graph(label="Note", body=b"cold body", extra_nodes=()):
                 child.id,
             )
         )
+    graph.add_edge(
+        Edge(
+            edge_id(root.id, document.id, "references"),
+            "references",
+            root.id,
+            document.id,
+        )
+    )
     graph.put_payload(document.id, body)
     for node in extra_nodes:
         graph.add_node(node)
@@ -79,6 +87,38 @@ def test_first_save_round_trips_hot_graph_and_cold_body(tmp_path):
     assert loaded.edges == graph.edges
     assert loaded.nodes[document.id].provenance_ref == document.provenance_ref
     assert read_payload(destination / "graph.json", document.id) == b"cold body"
+
+
+def test_conflict_change_appends_a_new_episode(tmp_path):
+    from episodic.model import MergeConflict
+
+    graph, document = _graph()
+    bundle = tmp_path / "conflicts.epgraph"
+    first = save_epgraph(bundle, graph)
+
+    graph.conflicts.append(
+        MergeConflict(document.id, "label", "Note", "Other")
+    )
+    second = save_epgraph(bundle, graph)
+
+    assert second.fingerprint != first.fingerprint
+    assert len(read_manifest(bundle)["episodes"]) == 2
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        {"version": True, "episodes": []},
+        {"version": 1, "episodes": [{"fingerprint": "a" * 64, "saved_at": "2026-01-01T00:00:00+00:00"}]},
+    ],
+)
+def test_manifest_requires_version_one_and_utc_z_timestamp(tmp_path, manifest):
+    bundle = tmp_path / "bad.epgraph"
+    with zipfile.ZipFile(bundle, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(manifest))
+
+    with pytest.raises(ValueError):
+        read_manifest(bundle)
 
 
 def test_saving_the_same_graph_again_leaves_one_episode_and_file_unchanged(tmp_path):
