@@ -224,6 +224,8 @@ def _document_score(graph: MemoryGraph, document: HotNode, patterns: tuple[re.Pa
 
 def _rank_documents(graph: MemoryGraph, members: set[str], question: str) -> tuple[RankedDocument, ...]:
     terms = _question_terms(question)
+    if not terms:
+        return ()
     patterns = tuple(re.compile(rf"(?<!\w){re.escape(term)}(?!\w)") for term in terms)
     scored: list[tuple[int, str, HotNode]] = []
     for member_id in members:
