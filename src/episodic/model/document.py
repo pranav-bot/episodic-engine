@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import codecs
 import json
 import mmap
 import re
@@ -13,17 +14,20 @@ from episodic.model.adjacency import MemoryGraph
 from episodic.model.identity import edge_id
 from episodic.model.types import EDGE_TYPES, Edge, HotNode, MergeConflict, Provenance
 
-# Large legacy files may carry inline payloads; their hot load must not parse those strings.
-_HOT_SELECTIVE_MIN_BYTES = 1024 * 1024
 _HOT_CAPTURE_FIELDS = frozenset({"name", "nodes", "edges", "conflicts", "extra_provenance"})
 _JSON_NUMBER = re.compile(rb"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
 _HEX_DIGITS = frozenset(b"0123456789abcdefABCDEF")
+_CONTROL_BYTES = bytes(1 if byte < 0x20 else 0 for byte in range(256))
+_CONTAINER_TOKEN = re.compile(rb'"[^"\\]*(?:\\.[^"\\]*)*"|[\[\]{}]')
+_VALIDATION_CHUNK = 256 * 1024
+_EMPTY_PAYLOADS_MARKER = b'"payloads": {}'
+_EMPTY_PAYLOAD_CHECK_MAX_BYTES = 1024 * 1024
 
 
 class _HotDocumentReader:
     """Parse graph.json without materializing skipped cold payload strings."""
 
-    def __init__(self, raw: mmap.mmap, path: Path, capture: frozenset[str]) -> None:
+    def __init__(self, raw: mmap.mmap | bytes, path: Path, capture: frozenset[str]) -> None:
         self.raw = raw
         self.path = path
         self.size = len(raw)
@@ -49,11 +53,11 @@ class _HotDocumentReader:
                 pos = self._skip_ws(pos + 1)
                 if key in self.capture:
                     start = pos
-                    pos = self._skip_value(pos, validate_strings=False)
+                    pos = self._captured_value_end(pos)
                     try:
                         fields[key] = json.loads(self.raw[start:pos])
-                    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-                        raise ValueError(f"invalid graph.json: {self.path}") from exc
+                    except UnicodeDecodeError:
+                        self._fail()
                 else:
                     pos = self._skip_value(pos, validate_strings=True)
                 pos = self._skip_ws(pos)
@@ -69,12 +73,29 @@ class _HotDocumentReader:
             self._fail()
         return fields
 
+    def _captured_value_end(self, pos: int) -> int:
+        kind = self._byte(pos)
+        if kind == 0x22:
+            return self._string_end(pos, validate_strings=False)
+        if kind in (0x7B, 0x5B):
+            depth = 0
+            for match in _CONTAINER_TOKEN.finditer(self.raw, pos):
+                kind = self.raw[match.start()]
+                if kind in (0x7B, 0x5B):
+                    depth += 1
+                elif kind in (0x7D, 0x5D):
+                    depth -= 1
+                    if depth == 0:
+                        return match.end()
+            self._fail()
+        return self._skip_value(pos, validate_strings=False)
+
     def _read_key(self, pos: int) -> tuple[str, int]:
         end = self._string_end(pos, validate_strings=False)
         try:
             key = json.loads(self.raw[pos:end])
-        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-            raise ValueError(f"invalid graph.json: {self.path}") from exc
+        except UnicodeDecodeError:
+            self._fail()
         if not isinstance(key, str):
             self._fail()
         return key, end
@@ -93,6 +114,12 @@ class _HotDocumentReader:
             return self._skip_literal(pos, b"false")
         if kind == 0x6E:
             return self._skip_literal(pos, b"null")
+        if kind == 0x4E:
+            return self._skip_literal(pos, b"NaN")
+        if kind == 0x49:
+            return self._skip_literal(pos, b"Infinity")
+        if kind == 0x2D and self.raw[pos : pos + 9] == b"-Infinity":
+            return pos + 9
         if kind == 0x2D or (0x30 <= kind <= 0x39):
             match = _JSON_NUMBER.match(self.raw, pos)
             if match is None:
@@ -182,6 +209,32 @@ class _HotDocumentReader:
                 self._fail()
             pos = self.raw.find(b"\\", pos, end)
 
+        if end - start <= _VALIDATION_CHUNK:
+            self._validate_text_chunk(self.raw[start:end])
+            return
+        decoder = codecs.getincrementaldecoder("utf-8")()
+        chunk_start = start
+        while chunk_start < end:
+            chunk_end = min(chunk_start + _VALIDATION_CHUNK, end)
+            chunk = self.raw[chunk_start:chunk_end]
+            try:
+                decoder.decode(chunk, final=chunk_end == end)
+            except UnicodeDecodeError:
+                self._fail()
+            self._validate_control_bytes(chunk)
+            chunk_start = chunk_end
+
+    def _validate_text_chunk(self, chunk: bytes) -> None:
+        try:
+            chunk.decode("utf-8")
+        except UnicodeDecodeError:
+            self._fail()
+        self._validate_control_bytes(chunk)
+
+    def _validate_control_bytes(self, chunk: bytes) -> None:
+        if chunk.translate(_CONTROL_BYTES).find(b"\x01") != -1:
+            self._fail()
+
     def _skip_ws(self, pos: int) -> int:
         while pos < self.size and self.raw[pos] in b" \t\r\n":
             pos += 1
@@ -191,7 +244,7 @@ class _HotDocumentReader:
         return self.raw[pos] if pos < self.size else -1
 
     def _fail(self) -> None:
-        raise ValueError(f"invalid graph.json: {self.path}")
+        raise json.JSONDecodeError(f"invalid graph.json: {self.path}", "", 0)
 
 
 def empty_graph_text(name: str) -> str:
@@ -199,13 +252,23 @@ def empty_graph_text(name: str) -> str:
 
 
 def load_graph(path: Path, load_payloads: bool = True, *, load_edges: bool = True) -> tuple[str, Any]:
-    if not load_payloads and path.stat().st_size >= _HOT_SELECTIVE_MIN_BYTES:
+    if not load_payloads:
         capture = set(_HOT_CAPTURE_FIELDS)
         if not load_edges:
             capture.difference_update({"edges", "conflicts", "extra_provenance"})
+        size = path.stat().st_size
+        if size == 0:
+            json.loads("")
         with path.open("rb") as handle:
-            with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as raw:
-                data: Any = _HotDocumentReader(raw, path, frozenset(capture)).read()
+            if size < _EMPTY_PAYLOAD_CHECK_MAX_BYTES:
+                file_bytes = handle.read()
+                if _EMPTY_PAYLOADS_MARKER in file_bytes:
+                    data: Any = json.loads(file_bytes)
+                else:
+                    data = _HotDocumentReader(file_bytes, path, frozenset(capture)).read()
+            else:
+                with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as raw:
+                    data = _HotDocumentReader(raw, path, frozenset(capture)).read()
     else:
         data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict) or not isinstance(data.get("nodes"), list):

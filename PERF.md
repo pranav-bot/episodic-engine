@@ -45,12 +45,13 @@ warm-up loads, seven timed `load_graph(..., load_payloads=False)` samples.
 Median hot load fell below the 12.24 ms gate, so the split stays.
 These measurements are local microbenchmark results, not a CI latency budget.
 
-## Selective hot load for large inline graphs
+## Selective hot load for inline payload graphs
 
-`load_graph(..., load_payloads=False)` now uses an mmap-based selective reader
-for files of 1 MiB or more, so a legacy `graph.json` with inline bodies does not
-parse or materialize those payload strings. Smaller files, including current
-side-store graphs, keep the existing `json.loads` path.
+`load_graph(..., load_payloads=False)` now uses a selective JSON reader that
+skips the cold payload strings instead of turning them into Python strings. The
+reader still validates JSON structure, escapes, UTF-8, and control bytes.
+Current side-store files have an empty `"payloads": {}` and keep the existing
+`json.loads` fast path.
 
 The fixture is 128 nodes, 127 edges, and 128 base64 payloads of 128 KiB each
 (16 MiB raw, about 21.4 MiB encoded inline). Two warm-up loads, then seven timed
@@ -59,19 +60,19 @@ after.
 
 | Version | Samples (ms) | Median | Range |
 |---|---|---:|---:|
-| Before, full `json.loads` of inline graph | 15.15, 15.31, 16.01, 15.23, 15.93, 15.23, 16.39 | 15.31 ms | 15.15–16.39 ms |
-| After, selective hot load | 4.06, 4.28, 4.49, 4.48, 4.35, 4.41, 4.29 | 4.35 ms | 4.06–4.49 ms |
+| Before, full `json.loads` of inline graph | 14.32, 15.90, 15.22, 16.25, 15.16, 15.52, 16.19 | 15.52 ms | 14.32–16.25 ms |
+| After, selective hot load | 12.43, 12.37, 13.39, 12.41, 12.36, 13.24, 12.59 | 12.43 ms | 12.36–13.39 ms |
 
-Median hot load fell by 71.6% (10.96 ms) and the ranges do not overlap, so the
+Median hot load fell by 19.9% (3.09 ms) and the ranges do not overlap, so the
 change stays.
 
-The same fixture saved to the side store has a 65 KiB `graph.json` and stays on
-the existing small-file path:
+The same fixture saved to the side store has a 65 KiB `graph.json` and keeps
+the existing fast path:
 
 | Version | Samples (ms) | Median | Range |
 |---|---|---:|---:|
-| Before, `load_payloads=False` | 0.33, 0.79, 0.78, 0.59, 0.38, 0.35, 0.33 | 0.38 ms | 0.33–0.79 ms |
-| After, `load_payloads=False` | 0.33, 0.32, 0.32, 0.32, 0.32, 0.32, 0.32 | 0.32 ms | 0.32–0.33 ms |
+| Before, `load_payloads=False` | 0.33, 0.32, 0.32, 0.32, 0.32, 0.32, 0.32 | 0.32 ms | 0.32–0.33 ms |
+| After, `load_payloads=False` | 0.35, 0.34, 0.34, 0.34, 0.34, 0.34, 0.34 | 0.34 ms | 0.34–0.35 ms |
 
 The side-store hot load is already under 1 ms, so no second hot file is added.
 These measurements are local microbenchmark results, not a CI latency budget.

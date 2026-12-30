@@ -765,3 +765,18 @@ def test_load_graph_hot_rejects_invalid_json_inside_a_large_skipped_payload(tmp_
 
     with pytest.raises(ValueError, match="invalid graph.json"):
         load_graph(path, load_payloads=False)
+
+
+@pytest.mark.parametrize("payload_bytes", [b"bad\x01text", b"bad\xfftext"])
+def test_load_graph_hot_rejects_invalid_strings_in_a_skipped_payload(tmp_path, payload_bytes):
+    path = tmp_path / "graph.json"
+    path.write_bytes(
+        b'{"name": "Code", "nodes": [], "edges": [], "payloads": {"n": {"text": "'
+        + payload_bytes
+        + b'"}}}'
+    )
+
+    with pytest.raises(ValueError):
+        load_graph(path, load_payloads=False)
+    with pytest.raises(ValueError):
+        load_graph(path)
