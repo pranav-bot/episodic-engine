@@ -75,6 +75,18 @@ def path_lock(*paths: Path) -> Iterator[None]:
             lock.release()
 
 
+def benchmark_runner_run_root(work_dir: Path, run_subdir: str, *, label: str) -> Path:
+    """Resolve a benchmark runner directory without following a final symlink."""
+    work_root = Path(work_dir).resolve()
+    run_root = work_root / run_subdir
+    if run_root.is_symlink():
+        raise ValueError(f"{label} runner directory must not be a symlink: {run_root}")
+    resolved = run_root.resolve()
+    if not resolved.is_relative_to(work_root):
+        raise ValueError(f"{label} runner directory resolves outside work_dir: {run_root}")
+    return resolved
+
+
 GRAPH_STRUCTURE = """Graph files keep walk data separate from file bytes.
 Node ids are fingerprints of type, path, and name. Ingest creates them.
 
@@ -330,9 +342,18 @@ def delete_graph(name: str, path: Path | None = None) -> None:
 
         entries = _read_registry_entries(registry)
         clean, graph_path = _lookup_registered_path(entries, name)
-        resolved = str(graph_path.resolve())
+        registered_directory = graph_path.parent
+        if registered_directory.is_symlink():
+            raise ValueError(f"refusing to delete symlinked graph directory: {registered_directory}")
+        resolved_graph_path = graph_path.resolve()
+        registered_absolute_directory = Path(os.path.abspath(graph_path)).parent
+        if resolved_graph_path.parent != registered_absolute_directory:
+            raise ValueError(
+                f"refusing to delete graph that resolves to a different directory: {graph_path}"
+            )
+        resolved = str(resolved_graph_path)
 
-        graph_directory = graph_path.resolve().parent
+        graph_directory = resolved_graph_path.parent
         managed_root = (registry.parent / "graphs").resolve()
         if graph_directory in {Path("/"), Path.home().resolve(), Path.cwd().resolve(), managed_root}:
             raise ValueError(f"refusing to delete unsafe graph directory: {graph_directory}")
@@ -544,23 +565,17 @@ def list_registered_graphs(
 
         graphs: list[tuple[str, Path, int | None, str | None]] = []
         for item in data.values():
-            graph = Path(item)
-            if not graph.is_file():
-                graphs.append((graph.parent.name, graph, None, None))
+            graph_path = Path(item)
+            if not graph_path.is_file():
+                graphs.append((graph_path.parent.name, graph_path, None, None))
                 continue
             try:
-                content = json.loads(graph.read_text(encoding="utf-8"))
-                if not isinstance(content, dict):
-                    raise ValueError
-                name = content.get("name", graph.parent.name)
-                nodes = content["nodes"]
-                if not isinstance(name, str) or not name.strip():
-                    raise ValueError
-                if not isinstance(nodes, list):
+                name, graph = load_graph(graph_path, load_payloads=False, load_edges=False)
+                if not name.strip():
                     raise ValueError
             except (OSError, UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError, ValueError):
-                graphs.append((graph.parent.name, graph, None, None))
+                graphs.append((graph_path.parent.name, graph_path, None, None))
                 continue
-            updated = datetime.fromtimestamp(graph.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
-            graphs.append((name.strip(), graph, len(nodes), updated))
+            updated = datetime.fromtimestamp(graph_path.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+            graphs.append((name.strip(), graph_path, len(graph.nodes), updated))
         return graphs

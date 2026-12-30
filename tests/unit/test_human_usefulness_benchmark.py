@@ -351,6 +351,34 @@ def test_driver_writes_only_inside_the_work_dir(tmp_path: Path):
     assert list(work.rglob("graph.json"))
 
 
+@pytest.mark.parametrize("use_default_work_dir", [False, True], ids=["explicit", "default"])
+def test_benchmark_rejects_symlinked_runner_directory_without_touching_victim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_default_work_dir: bool
+):
+    if use_default_work_dir:
+        temp_root = tmp_path / "temp"
+        temp_root.mkdir()
+        work = temp_root / "episodic-human-usefulness"
+        work.mkdir()
+        monkeypatch.setattr(tempfile, "gettempdir", lambda: str(temp_root))
+        kwargs = {}
+    else:
+        work = tmp_path / "work"
+        work.mkdir()
+        kwargs = {"work_dir": work}
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    marker = victim / "keep.txt"
+    marker.write_text("keep", encoding="utf-8")
+    (work / "human_usefulness").symlink_to(victim, target_is_directory=True)
+
+    with pytest.raises(ValueError, match="symlink"):
+        run_human_usefulness_benchmark(FIXTURE, **kwargs)
+
+    assert marker.read_text(encoding="utf-8") == "keep"
+    assert sorted(path.name for path in victim.iterdir()) == ["keep.txt"]
+
+
 def test_work_dir_must_not_overlap_fixture(tmp_path: Path):
     fixture = _write_fixture(
         tmp_path / "fixture",

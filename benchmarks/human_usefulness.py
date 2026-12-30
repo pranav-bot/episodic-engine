@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from episodic.eval import ensure_eval_corpus
-from episodic.graph import path_lock
+from episodic.graph import benchmark_runner_run_root, path_lock
 from episodic.model.types import Provenance
 from episodic.search.context import ALGORITHMIC_WALK, context_search
 
@@ -290,12 +290,13 @@ def run_human_usefulness_benchmark(
         work_root = Path(tempfile.gettempdir()) / "episodic-human-usefulness"
     else:
         work_root = Path(work_dir)
+    run_root = _runner_run_root(work_root)
     with path_lock(work_root):
         try:
             return _run_benchmark(fixture, work_root=work_root)
         finally:
             if work_dir is None:
-                shutil.rmtree(work_root / _RUN_SUBDIR, ignore_errors=True)
+                shutil.rmtree(run_root, ignore_errors=True)
 
 
 def _load_fixture(fixture_dir: Path) -> _Fixture:
@@ -395,8 +396,12 @@ def _parse_task(raw: Any, datasets: Mapping[str, dict[str, str]]) -> FixedTask:
     )
 
 
+def _runner_run_root(work_root: Path) -> Path:
+    return benchmark_runner_run_root(work_root, _RUN_SUBDIR, label="human usefulness")
+
+
 def _run_benchmark(fixture: _Fixture, *, work_root: Path) -> dict[str, Any]:
-    run_root = (work_root.resolve() / _RUN_SUBDIR).resolve()
+    run_root = _runner_run_root(work_root)
     if (
         run_root == fixture.root
         or fixture.root.is_relative_to(run_root)

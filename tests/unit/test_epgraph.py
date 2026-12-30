@@ -225,6 +225,27 @@ def test_hostile_payload_node_id_is_rejected_without_writing_anything(tmp_path):
     assert not (tmp_path.parent / "outside.json").exists()
 
 
+def test_tampered_episode_fails_fingerprint_check_without_writing_destination(tmp_path):
+    graph, document = _graph()
+    bundle = tmp_path / "valid.epgraph"
+    info = save_epgraph(bundle, graph, name="Notes")
+    tampered = tmp_path / "tampered.epgraph"
+    payload_suffix = "/payloads/" + document.id + ".json"
+    with zipfile.ZipFile(bundle) as source, zipfile.ZipFile(tampered, "w") as target:
+        for item in source.infolist():
+            data = source.read(item)
+            if item.filename.endswith(payload_suffix):
+                data = json.dumps({"text": "tampered body"}).encode("utf-8")
+            target.writestr(item.filename, data)
+
+    assert read_manifest(tampered)["episodes"][0]["fingerprint"] == info.fingerprint
+    destination = tmp_path / "out"
+    with pytest.raises(ValueError, match="fingerprint"):
+        load_epgraph(tampered, destination, fingerprint=info.fingerprint)
+
+    assert not destination.exists()
+
+
 def test_load_rejects_a_hostile_payload_entry_without_writing_destination(tmp_path):
     graph, _document = _graph()
     bundle = tmp_path / "valid.epgraph"

@@ -126,7 +126,10 @@ def ensure_eval_corpus(
         else:
             version_dir.mkdir(parents=True, exist_ok=True)
             save_graph(graph_path, _GRAPH_NAME, graph)
-            write_text_atomic(manifest_path, _manifest_text(loaded_manifest, chunking, max_tokens))
+            write_text_atomic(
+                manifest_path,
+                _manifest_text(loaded_manifest, chunking, max_tokens, link_registry),
+            )
             write_text_atomic(tasks_path, _resolved_tasks_text(resolved))
             write_text_atomic(cost_path, _cost_text(cost))
             if covered:
@@ -290,8 +293,19 @@ def _load_version(
     cost_path = version_dir / "ingest_cost.json"
     if not all(path.is_file() for path in (graph_path, manifest_path, tasks_path, cost_path)):
         raise ValueError("eval corpus version is not on disk")
-    _assert_manifest_compatible(manifest_path, manifest, chunking, max_tokens)
-    _, graph = load_graph(graph_path, load_payloads=False)
+    stored = _assert_manifest_compatible(manifest_path, manifest, chunking, max_tokens)
+    _, graph = load_graph(graph_path)
+    expected = _fingerprint(
+        graph,
+        load_manifest(stored),
+        chunking,
+        max_tokens,
+        _read_registry_record(version_dir / "dynamic_sources.json"),
+        bool(stored.get("link_registry", False)),
+    )
+    if expected != fingerprint:
+        raise ValueError("eval corpus version fingerprint mismatch")
+    graph.payloads.clear()
     return EvalCorpus(
         graph,
         root_id,
@@ -302,10 +316,26 @@ def _load_version(
     )
 
 
+def _read_registry_record(path: Path) -> dict[str, object] | None:
+    if not path.is_file():
+        return None
+    loaded = json.loads(path.read_text(encoding="utf-8"))
+    return loaded if isinstance(loaded, dict) else None
+
+
 def _corpus_bytes_hash(corpus_root: Path, *, include_registry_file: bool) -> str:
     digest = hashlib.sha256()
-    for path in _iter_markdown_files(corpus_root):
-        digest.update(path.read_bytes())
+    for path in sorted(
+        _iter_markdown_files(corpus_root),
+        key=lambda item: item.relative_to(corpus_root).as_posix(),
+    ):
+        relative = path.relative_to(corpus_root).as_posix()
+        data = path.read_bytes()
+        digest.update(b"\0markdown\0")
+        digest.update(relative.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(len(data).to_bytes(8, "big"))
+        digest.update(data)
     spans = corpus_root / "spans.csv"
     if spans.is_file():
         digest.update(b"\0spans.csv\0")
@@ -351,7 +381,15 @@ def _fingerprint(
     if link_registry:
         payload["link_registry"] = True
     body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
-    return hashlib.sha256(body.encode()).hexdigest()
+    digest = hashlib.sha256(body.encode("utf-8"))
+    for node_id in sorted(graph.payloads):
+        cold_body = graph.payloads[node_id]
+        digest.update(b"\0payload\0")
+        digest.update(node_id.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(len(cold_body).to_bytes(8, "big"))
+        digest.update(cold_body)
+    return digest.hexdigest()
 
 
 def _manifest_record(manifest: EvalManifest) -> dict[str, object]:
@@ -372,8 +410,18 @@ def _manifest_record(manifest: EvalManifest) -> dict[str, object]:
     }
 
 
-def _manifest_text(manifest: EvalManifest, chunking: str, max_tokens: int | None) -> str:
-    record = {"chunking": chunking, "max_tokens": max_tokens, **_manifest_record(manifest)}
+def _manifest_text(
+    manifest: EvalManifest,
+    chunking: str,
+    max_tokens: int | None,
+    link_registry: bool = False,
+) -> str:
+    record = {
+        "chunking": chunking,
+        "max_tokens": max_tokens,
+        "link_registry": link_registry,
+        **_manifest_record(manifest),
+    }
     return json.dumps(record, indent=2) + "\n"
 
 
@@ -382,8 +430,10 @@ def _assert_manifest_compatible(
     manifest: EvalManifest,
     chunking: str,
     max_tokens: int | None,
-) -> None:
+) -> dict[str, Any]:
     stored = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(stored, dict):
+        raise ValueError("eval corpus manifest must be a JSON object")
     if stored.get("chunking") != chunking or stored.get("max_tokens") != max_tokens:
         raise ValueError("eval corpus chunking does not match the stored version")
     stored_record = {
@@ -393,6 +443,7 @@ def _assert_manifest_compatible(
     }
     if stored_record != _manifest_record(manifest):
         raise ValueError("eval manifest does not match the stored version")
+    return stored
 
 
 def _resolved_tasks_text(tasks: tuple[ResolvedEvalTask, ...]) -> str:

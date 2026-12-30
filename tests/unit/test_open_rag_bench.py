@@ -579,6 +579,189 @@ def test_concurrent_default_measurements_share_the_work_dir_safely(
     assert all(report["results"] == reports[0]["results"] for report in reports)
 
 
+def test_run_rejects_symlinked_runner_directory_without_touching_victim(tmp_path: Path):
+    work = tmp_path / "work"
+    work.mkdir()
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    marker = victim / "keep.txt"
+    marker.write_text("keep", encoding="utf-8")
+    (work / "open_rag_bench").symlink_to(victim, target_is_directory=True)
+
+    with pytest.raises(ValueError, match="symlink"):
+        run_open_rag_bench(FIXTURE, revision="unsafe", work_dir=work)
+
+    assert marker.read_text(encoding="utf-8") == "keep"
+    assert sorted(path.name for path in victim.iterdir()) == ["keep.txt"]
+
+
+def test_recall_measurement_rejects_symlinked_runner_directory_without_touching_victim(
+    tmp_path: Path,
+):
+    dataset = _write_synthetic_recall_dataset(tmp_path / "dataset")
+    work = tmp_path / "work"
+    work.mkdir()
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    marker = victim / "keep.txt"
+    marker.write_text("keep", encoding="utf-8")
+    (work / "open_rag_bench").symlink_to(victim, target_is_directory=True)
+
+    with pytest.raises(ValueError, match="symlink"):
+        measure_open_rag_bench_recall(
+            dataset,
+            revision="unsafe",
+            work_dir=work,
+            question_count=3,
+            extra_document_count=2,
+        )
+
+    assert marker.read_text(encoding="utf-8") == "keep"
+    assert sorted(path.name for path in victim.iterdir()) == ["keep.txt"]
+
+
+def test_default_recall_measurement_rejects_symlinked_runner_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    dataset = _write_synthetic_recall_dataset(tmp_path / "dataset")
+    temp_root = tmp_path / "temp"
+    temp_root.mkdir()
+    work_root = temp_root / "episodic-open-rag-bench-recall"
+    work_root.mkdir()
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    marker = victim / "keep.txt"
+    marker.write_text("keep", encoding="utf-8")
+    (work_root / "open_rag_bench").symlink_to(victim, target_is_directory=True)
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(temp_root))
+
+    with pytest.raises(ValueError, match="symlink"):
+        measure_open_rag_bench_recall(
+            dataset,
+            revision="unsafe",
+            question_count=3,
+            extra_document_count=2,
+        )
+
+    assert marker.read_text(encoding="utf-8") == "keep"
+    assert sorted(path.name for path in victim.iterdir()) == ["keep.txt"]
+
+
+def test_loader_rejects_traversal_doc_id_in_qrels(tmp_path: Path):
+    slice_dir = tmp_path / "slice"
+    shutil.copytree(FIXTURE, slice_dir)
+    qrels = json.loads((slice_dir / "qrels.json").read_text(encoding="utf-8"))
+    qrels["q-quantum"]["doc_id"] = "../victim"
+    (slice_dir / "qrels.json").write_text(json.dumps(qrels), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="document id"):
+        load_open_rag_slice(slice_dir)
+
+
+def test_loader_rejects_traversal_doc_id_in_queries_metadata(tmp_path: Path):
+    slice_dir = tmp_path / "slice"
+    shutil.copytree(FIXTURE, slice_dir)
+    queries = json.loads((slice_dir / "queries.json").read_text(encoding="utf-8"))
+    queries["q-quantum"]["doc_id"] = "../victim"
+    (slice_dir / "queries.json").write_text(json.dumps(queries), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="document id"):
+        load_open_rag_slice(slice_dir)
+
+
+def test_loader_rejects_traversal_doc_id_in_corpus_metadata(tmp_path: Path):
+    slice_dir = tmp_path / "slice"
+    shutil.copytree(FIXTURE, slice_dir)
+    corpus_doc = slice_dir / "corpus" / "doc-quantum.json"
+    record = json.loads(corpus_doc.read_text(encoding="utf-8"))
+    record["id"] = "../victim"
+    corpus_doc.write_text(json.dumps(record), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="document id"):
+        load_open_rag_slice(slice_dir)
+
+
+def test_loader_rejects_corpus_file_resolving_outside_corpus_dir(tmp_path: Path):
+    slice_dir = tmp_path / "slice"
+    shutil.copytree(FIXTURE, slice_dir)
+    outside = tmp_path / "outside.json"
+    shutil.copy(slice_dir / "corpus" / "doc-quantum.json", outside)
+    (slice_dir / "corpus" / "doc-quantum.json").unlink()
+    (slice_dir / "corpus" / "doc-quantum.json").symlink_to(outside)
+
+    with pytest.raises(ValueError, match="outside corpus"):
+        load_open_rag_slice(slice_dir)
+
+
+def test_recall_measurement_rejects_traversal_doc_id_before_reading_or_writing(tmp_path: Path):
+    dataset = _write_synthetic_recall_dataset(tmp_path / "dataset")
+    slice_root = dataset / "pdf" / "arxiv"
+    outside_doc = slice_root / "victim.json"
+    outside_doc.write_text("not json", encoding="utf-8")
+    qrels = json.loads((slice_root / "qrels.json").read_text(encoding="utf-8"))
+    qrels["q-01"]["doc_id"] = "../victim"
+    (slice_root / "qrels.json").write_text(json.dumps(qrels), encoding="utf-8")
+    work = tmp_path / "work"
+
+    with pytest.raises(ValueError, match="document id"):
+        measure_open_rag_bench_recall(
+            dataset,
+            revision="unsafe",
+            work_dir=work,
+            question_count=3,
+            extra_document_count=2,
+        )
+
+    assert outside_doc.read_text(encoding="utf-8") == "not json"
+    assert not (work / "open_rag_bench").exists()
+
+
+def test_recall_measurement_rejects_traversal_doc_id_in_pdf_urls_before_reading_or_writing(
+    tmp_path: Path,
+):
+    dataset = _write_synthetic_recall_dataset(tmp_path / "dataset")
+    slice_root = dataset / "pdf" / "arxiv"
+    pdf_urls = json.loads((slice_root / "pdf_urls.json").read_text(encoding="utf-8"))
+    pdf_urls = {"../victim": "https://example.invalid/victim", **pdf_urls}
+    (slice_root / "pdf_urls.json").write_text(json.dumps(pdf_urls), encoding="utf-8")
+    work = tmp_path / "work"
+
+    with pytest.raises(ValueError, match="document id"):
+        measure_open_rag_bench_recall(
+            dataset,
+            revision="unsafe",
+            work_dir=work,
+            question_count=3,
+            extra_document_count=2,
+        )
+
+    assert not (work / "open_rag_bench").exists()
+
+
+def test_recall_measurement_rejects_selected_corpus_file_resolving_outside_corpus(
+    tmp_path: Path,
+):
+    dataset = _write_synthetic_recall_dataset(tmp_path / "dataset")
+    slice_root = dataset / "pdf" / "arxiv"
+    corpus_doc = slice_root / "corpus" / "doc-gold-one.json"
+    outside_doc = slice_root / "victim.json"
+    shutil.copy(corpus_doc, outside_doc)
+    corpus_doc.unlink()
+    corpus_doc.symlink_to(outside_doc)
+    work = tmp_path / "work"
+
+    with pytest.raises(ValueError, match="outside corpus"):
+        measure_open_rag_bench_recall(
+            dataset,
+            revision="unsafe",
+            work_dir=work,
+            question_count=3,
+            extra_document_count=2,
+        )
+
+    assert not (work / "open_rag_bench").exists()
+
+
 @pytest.mark.open_rag_bench
 def test_opt_in_local_open_rag_bench_recall_measurement():
     env = resolve_open_rag_bench_env()
@@ -607,3 +790,24 @@ def test_opt_in_local_open_rag_bench_recall_measurement():
             assert math.isfinite(value) and 0.0 <= value <= 1.0
         assert scores["recall_at_1"] <= scores["recall_at_5"] <= scores["recall_at_20"]
     _assert_latency_report(report["latency_ms"])
+
+
+def test_loader_accepts_legitimate_document_id_with_double_dots(tmp_path: Path):
+    slice_dir = tmp_path / "slice"
+    shutil.copytree(FIXTURE, slice_dir)
+    for path in (slice_dir / "queries.json", slice_dir / "qrels.json"):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        text = json.dumps(data).replace("doc-quantum", "doc..quantum")
+        path.write_text(text, encoding="utf-8")
+    corpus_doc = slice_dir / "corpus" / "doc-quantum.json"
+    record = json.loads(corpus_doc.read_text(encoding="utf-8"))
+    record["id"] = "doc..quantum"
+    corpus_doc.write_text(json.dumps(record), encoding="utf-8")
+
+    slice_ = load_open_rag_slice(slice_dir)
+
+    assert [document.id for document in slice_.documents] == [
+        "doc-cooking",
+        "doc-gardening",
+        "doc..quantum",
+    ]

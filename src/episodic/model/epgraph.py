@@ -132,6 +132,8 @@ def load_epgraph(
                 except KeyError as exc:
                     raise ValueError(f"episode entry is missing: {prefix}{_GRAPH_NAME}") from exc
                 graph_name, graph = _graph_from_entries(archive, prefix, raw_graph, graph_path)
+                if _fingerprint(graph) != info.fingerprint:
+                    raise ValueError(f"epgraph episode fingerprint mismatch: {info.fingerprint}")
         except zipfile.BadZipFile as exc:
             raise ValueError(f"invalid epgraph: {graph_path}") from exc
     destination_graph = destination_dir / _GRAPH_NAME
