@@ -25,7 +25,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 import episodic.graph as graph_store
-from episodic.ingest.folder import OnExistsMode, create_context_graph, ingest_folder_markdown
+from episodic.ingest.folder import OnExistsMode, create_context_graph, ingest_folder
 from episodic.ingest.markdown_node import ingest_file_context, ingest_markdown_node
 from episodic.model.document import _encode_payload, load_graph, read_payload
 from episodic.model.types import EDGE_TYPES, Provenance
@@ -68,6 +68,13 @@ IngestFolderOnExistsInput = Annotated[
     Field(
         json_schema_extra={"enum": ["error", "refresh", "overwrite"]},
         description="error | refresh (default) | overwrite; same semantics as create_context_graph.",
+    ),
+]
+IngestFolderModeInput = Annotated[
+    str,
+    Field(
+        json_schema_extra={"enum": ["markdown"]},
+        description="Folder ingest mode; only markdown is currently supported.",
     ),
 ]
 
@@ -301,16 +308,18 @@ def ingest_folder_markdown_tool(
         str,
         Field(description="Path to the folder whose existing Markdown files to ingest."),
     ],
+    mode: IngestFolderModeInput = "markdown",
     on_exists: IngestFolderOnExistsInput = "refresh",
     edge_type: Annotated[
         EdgeType,
         Field(description="Default document-to-chunk edge type when a heading omits a tag."),
     ] = "contains",
 ) -> IngestFolderMarkdownResult:
-    """Ingest every Markdown file under a folder into an existing or new skeleton graph."""
-    return ingest_folder_markdown(  # type: ignore[return-value]
+    """Ingest every file under a folder for the selected mode into a skeleton graph."""
+    return ingest_folder(  # type: ignore[return-value]
         _http_workspace_path(folder),
         name,
+        mode=mode,
         on_exists=on_exists,
         edge_type=edge_type,
     )
@@ -754,7 +763,7 @@ _INGEST_FILE_DESCRIPTION = (
 )
 create_context_graph_tool.__doc__ = _CREATE_CONTEXT_GRAPH_DESCRIPTION
 ingest_folder_markdown_tool.__doc__ = (
-    "Ingest every Markdown file already on disk under a folder into a skeleton graph "
+    "Ingest every file under a folder using the selected mode into a skeleton graph "
     "without sending file text. Returns counts only."
 )
 create_graph_tool.__doc__ = _CREATE_GRAPH_DESCRIPTION

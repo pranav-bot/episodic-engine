@@ -18,6 +18,7 @@ def test_create_context_graph_seeds_all_files_without_reading_or_parsing(tmp_pat
     (folder / "src" / "broken.py").write_bytes(b"def broken(:\n\xff")
     (folder / "README.md").write_text("# Private title\n\nPrivate body.\n", encoding="utf-8")
     (folder / "asset.bin").write_bytes(b"\x00\xff")
+    (folder / "photo.png").write_bytes(b"\x89PNG\r\n\x1a\nfake")
     (folder / ".git" / "objects").mkdir(parents=True)
     (folder / ".git" / "objects" / "ignored").write_text("ignored", encoding="utf-8")
     (folder / "node_modules" / "pkg").mkdir(parents=True)
@@ -28,15 +29,17 @@ def test_create_context_graph_seeds_all_files_without_reading_or_parsing(tmp_pat
 
     assert set(result) == {"name", "path", "root_id", "node_count", "edge_count", "top_level_nodes"}
     assert result["root_id"] == node_id("directory", str(folder.resolve()), "repo")
-    assert result["node_count"] == 5
-    assert result["edge_count"] == 4
+    assert result["node_count"] == 6
+    assert result["edge_count"] == 5
     assert {(node.type, node.label) for node in graph.nodes.values()} == {
         ("directory", "repo"),
         ("directory", "src"),
         ("file", "README.md"),
         ("file", "asset.bin"),
+        ("file", "photo.png"),
         ("file", "broken.py"),
     }
+    assert {node.type for node in graph.nodes.values()} == {"directory", "file"}
     assert graph.payloads == {}
     assert {edge.type for edge in graph.edges.values()} == {"contains"}
     assert "Private body" not in json.dumps(result)

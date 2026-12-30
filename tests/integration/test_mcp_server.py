@@ -53,6 +53,32 @@ def test_create_context_graph_tool_returns_compact_summary(tmp_path):
     assert "nodes" not in payload and "edges" not in payload
 
 
+def test_ingest_folder_markdown_tool_passes_mode_and_rejects_unknown(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    (notes / "first.md").write_text("# First\n\nFirst body.\n", encoding="utf-8")
+    server = build_server()
+
+    summary = _call_tool(
+        server,
+        "ingest_folder_markdown",
+        {"name": "Notes", "folder": str(notes), "mode": "markdown"},
+    )
+    assert summary["markdown_files"] == 1
+    assert summary["document_count"] == 1
+    assert summary["chunk_count"] == 1
+
+    with pytest.raises(ToolError, match="VALIDATION_ERROR: unknown ingest mode: unknown"):
+        asyncio.run(
+            server.call_tool(
+                "ingest_folder_markdown",
+                {"name": "Bad", "folder": str(notes), "mode": "unknown"},
+            )
+        )
+    assert {row["name"] for row in _call_tool(server, "list_graphs", {})["graphs"]} == {"Notes"}
+
+
 def test_create_context_graph_initializes_only_the_folder_skeleton(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     repo = tmp_path / "repo"
@@ -2585,6 +2611,9 @@ def test_mcp_schemas_advertise_typed_enums_and_structured_outputs():
         "error",
         "refresh",
         "overwrite",
+    ]
+    assert tools["ingest_folder_markdown"].input_schema["properties"]["mode"]["enum"] == [
+        "markdown",
     ]
     link_def = tools["ingest_file"].input_schema["$defs"]["LinkSpec"]
     assert set(link_def["required"]) == {"target", "type"}
