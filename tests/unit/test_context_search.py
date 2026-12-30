@@ -872,3 +872,30 @@ def test_ranking_reads_no_payloads_and_returns_the_full_package(monkeypatch):
     assert "BODY-39-HIDDEN" not in repr(package)
     assert graph.get_payload(runbook.id) == b"BODY-39-HIDDEN"
     assert graph.get_payload(incident.id) == b"BODY-39-HIDDEN"
+
+
+def test_stop_score_wins_walks_one_node_but_ranks_other_subtree_documents():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    runbook = graph.add_node(document("runbook", "docs/runbook.md"))
+    incident = graph.add_node(chunk("section 39 mentioned", "docs/runbook.md"))
+    design = graph.add_node(document("design", "docs/design.md"))
+    heading = graph.add_node(chunk("section 39", "docs/design.md"))
+    link(graph, root, runbook, "contains")
+    link(graph, runbook, incident, "contains")
+    link(graph, root, design, "contains")
+    link(graph, design, heading, "contains")
+    adapter = FakeAdapter({})
+
+    package = context_search(graph, root.id, "where is section 39 mentioned", adapter=adapter)
+
+    assert package.strategy == "system_one_hop_choice"
+    assert [item.id for item in package.nodes] == [root.id]
+    assert package.interior_edges == ()
+    assert package.boundary_edges == ()
+    assert len(adapter.calls) == 1
+    assert package.model_call_count == 1
+    assert [(hit.id, hit.score, hit.rank) for hit in package.ranked_documents] == [
+        (runbook.id, 3, 1),
+        (design.id, 2, 2),
+    ]
