@@ -190,7 +190,7 @@ def _subtree(graph: MemoryGraph, root_id: str) -> set[str]:
 
 
 def _question_terms(question: str) -> tuple[str, ...]:
-    return tuple(dict.fromkeys(question.split()))
+    return tuple(dict.fromkeys(question.casefold().split()))
 
 
 def _document_chunks(graph: MemoryGraph, document_id: str) -> list[HotNode]:
@@ -209,7 +209,7 @@ def _document_texts(graph: MemoryGraph, document: HotNode) -> tuple[str, ...]:
 
 
 def _document_score(graph: MemoryGraph, document: HotNode, terms: tuple[str, ...]) -> int:
-    texts = _document_texts(graph, document)
+    texts = tuple(text.casefold() for text in _document_texts(graph, document))
     return sum(1 for term in terms if any(term in text for text in texts))
 
 

@@ -758,3 +758,20 @@ def test_locators_count_toward_the_score():
     package = context_search(graph, root.id, "section 39 mentioned")
 
     assert [(hit.id, hit.score, hit.rank) for hit in package.ranked_documents] == [(index.id, 3, 1)]
+
+
+def test_matching_folds_case_in_the_question_and_the_labels():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    design = graph.add_node(document("Design Notes", "docs/design.md"))
+    heading = graph.add_node(chunk("Section 39", "docs/design.md"))
+    link(graph, root, design, "contains")
+    link(graph, design, heading, "contains")
+
+    lower = context_search(graph, root.id, "section 39")
+    upper = context_search(graph, root.id, "SECTION 39")
+
+    assert [hit.id for hit in lower.ranked_documents] == [design.id]
+    assert lower.ranked_documents[0].score == 2
+    assert lower.ranked_documents[0].label == "Design Notes"
+    assert upper.ranked_documents == lower.ranked_documents
