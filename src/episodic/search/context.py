@@ -190,7 +190,7 @@ def _subtree(graph: MemoryGraph, root_id: str) -> set[str]:
 
 
 def _question_terms(question: str) -> tuple[str, ...]:
-    return tuple(dict.fromkeys(question.casefold().split()))
+    return tuple(term for term in dict.fromkeys(question.casefold().split()) if len(term) >= 2)
 
 
 def _document_chunks(graph: MemoryGraph, document_id: str) -> list[HotNode]:

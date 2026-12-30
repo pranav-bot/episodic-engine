@@ -775,3 +775,15 @@ def test_matching_folds_case_in_the_question_and_the_labels():
     assert lower.ranked_documents[0].score == 2
     assert lower.ranked_documents[0].label == "Design Notes"
     assert upper.ranked_documents == lower.ranked_documents
+
+
+def test_terms_shorter_than_two_characters_are_ignored():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    guide = graph.add_node(document("a i section 39", "docs/guide.md"))
+    link(graph, root, guide, "contains")
+
+    package = context_search(graph, root.id, "a i section 39")
+
+    assert [(hit.id, hit.score) for hit in package.ranked_documents] == [(guide.id, 2)]
+    assert context_search(graph, root.id, "a i").ranked_documents == ()
