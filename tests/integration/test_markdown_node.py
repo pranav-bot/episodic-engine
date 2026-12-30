@@ -420,3 +420,51 @@ def test_ingest_file_context_is_safe_across_concurrent_subprocesses(tmp_path):
     labels = {node.label for node in loaded.nodes.values() if node.type == "file"}
     assert labels == {f"mod_{index}.py" for index in range(4)}
 
+
+
+def test_ingest_file_context_rejects_symlinked_context_directory(tmp_path):
+    source = tmp_path / "app.ts"
+    source.write_text("export const x = 1;\n", encoding="utf-8")
+    graph_dir = tmp_path / "graph"
+    graph_dir.mkdir()
+    graph = graph_dir / "graph.json"
+    graph.write_text('{"name": "app", "nodes": [], "edges": [], "payloads": {}}\n', encoding="utf-8")
+    original_graph = graph.read_bytes()
+    outside = tmp_path / "outside-context"
+    outside.mkdir()
+    sentinel = outside / "sentinel.txt"
+    sentinel.write_text("keep", encoding="utf-8")
+    (graph_dir / "context").symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(ValueError):
+        ingest_file_context(source, graph, "# App\n\nDetails.\n")
+
+    assert graph.read_bytes() == original_graph
+    assert sentinel.read_text(encoding="utf-8") == "keep"
+    assert sorted(item.name for item in outside.iterdir()) == [sentinel.name]
+    assert (graph_dir / "context").is_symlink()
+
+
+def test_ingest_file_context_rejects_context_path_resolving_outside_graph(tmp_path):
+    source = tmp_path / "app.ts"
+    source.write_text("export const x = 1;\n", encoding="utf-8")
+    graph_dir = tmp_path / "graph"
+    graph_dir.mkdir()
+    graph = graph_dir / "graph.json"
+    graph.write_text('{"name": "app", "nodes": [], "edges": [], "payloads": {}}\n', encoding="utf-8")
+    original_graph = graph.read_bytes()
+    context_dir = graph_dir / "context"
+    context_dir.mkdir()
+    outside = tmp_path / "outside.md"
+    outside.write_text("# Outside\n", encoding="utf-8")
+    file_id = node_id("file", str(source.resolve()), source.name)
+    (context_dir / f"{source.name}-{file_id[:8]}.md").symlink_to(outside)
+
+    with pytest.raises(ValueError):
+        ingest_file_context(source, graph, "# App\n\nDetails.\n")
+
+    assert graph.read_bytes() == original_graph
+    assert outside.read_text(encoding="utf-8") == "# Outside\n"
+    assert sorted(item.name for item in context_dir.iterdir()) == [
+        f"{source.name}-{file_id[:8]}.md"
+    ]

@@ -3,6 +3,8 @@ import json
 import pytest
 
 from episodic.model import EDGE_TYPES, Edge, HotNode, MemoryGraph, Provenance, edge_id, node_id
+from pathlib import Path
+
 from episodic.model.document import load_graph, read_payload, save_graph
 
 
@@ -800,3 +802,240 @@ def test_load_graph_hot_loads_a_large_side_store_graph(tmp_path):
 
     assert hot.nodes == graph.nodes
     assert hot.nodes[note.id].label == graph.nodes[note.id].label
+
+
+def test_save_hot_loaded_graph_preserves_side_store_bodies(tmp_path):
+    graph = memory_graph()
+    caller = graph.add_node(hot_node("login", "login"))
+    callee = graph.add_node(hot_node("check", "check"))
+    graph.put_payload(caller.id, b"login body")
+    graph.put_payload(callee.id, b"check body")
+    path = tmp_path / "graph.json"
+    save_graph(path, "Code", graph)
+
+    _name, hot = load_graph(path, load_payloads=False)
+    assert hot.payloads == {}
+    hot.nodes[caller.id] = HotNode(
+        caller.id, caller.type, "Login renamed", caller.provenance_ref
+    )
+    save_graph(path, "Code", hot)
+
+    assert read_payload(path, caller.id) == b"login body"
+    assert read_payload(path, callee.id) == b"check body"
+    _, reloaded = load_graph(path)
+    assert reloaded.nodes[caller.id].label == "Login renamed"
+    assert reloaded.payloads == {caller.id: b"login body", callee.id: b"check body"}
+
+
+def test_save_hot_loaded_graph_uses_caller_supplied_body(tmp_path):
+    graph = memory_graph()
+    caller = graph.add_node(hot_node("login", "login"))
+    callee = graph.add_node(hot_node("check", "check"))
+    graph.put_payload(caller.id, b"login body")
+    graph.put_payload(callee.id, b"check body")
+    path = tmp_path / "graph.json"
+    save_graph(path, "Code", graph)
+
+    _name, hot = load_graph(path, load_payloads=False)
+    hot.put_payload(caller.id, b"new login body")
+    save_graph(path, "Code", hot)
+
+    assert read_payload(path, caller.id) == b"new login body"
+    assert read_payload(path, callee.id) == b"check body"
+
+
+def test_failed_save_keeps_old_graph_bodies_and_stale_body_with_no_temp_files(tmp_path):
+    graph = memory_graph()
+    keep = graph.add_node(hot_node("keep", "keep"))
+    stale = graph.add_node(hot_node("stale", "stale"))
+    graph.put_payload(keep.id, b"old keep body")
+    graph.put_payload(stale.id, b"stale body")
+    path = tmp_path / "graph.json"
+    save_graph(path, "Code", graph)
+    store = path.parent / "payloads"
+    original_graph = path.read_bytes()
+    original_keep = (store / f"{keep.id}.json").read_bytes()
+    original_stale = (store / f"{stale.id}.json").read_bytes()
+
+    _, hot = load_graph(path, load_payloads=False)
+    hot.remove_node(stale.id)
+    hot.put_payload(keep.id, b"new keep body")
+    new_node = hot.add_node(hot_node("new", "new"))
+    hot.put_payload(new_node.id, b"new node body")
+
+    import episodic.graph as graph_module
+
+    original_write = graph_module.write_text_atomic
+
+    def failing_graph_write(target, text):
+        if Path(target) == path:
+            raise OSError("graph write failed")
+        original_write(target, text)
+
+    graph_module.write_text_atomic = failing_graph_write
+    try:
+        with pytest.raises(OSError, match="graph write failed"):
+            save_graph(path, "Code", hot)
+    finally:
+        graph_module.write_text_atomic = original_write
+
+    assert path.read_bytes() == original_graph
+    assert (store / f"{keep.id}.json").read_bytes() == original_keep
+    assert (store / f"{stale.id}.json").read_bytes() == original_stale
+    assert sorted(item.name for item in store.iterdir()) == sorted(
+        [f"{keep.id}.json", f"{stale.id}.json"]
+    )
+    assert list(path.parent.glob(".*")) == []
+
+
+def test_save_writes_only_new_or_changed_body_files(tmp_path):
+    import os
+
+    graph = memory_graph()
+    unchanged = graph.add_node(hot_node("unchanged", "unchanged"))
+    changed = graph.add_node(hot_node("changed", "changed"))
+    graph.put_payload(unchanged.id, b"same body")
+    graph.put_payload(changed.id, b"old body")
+    path = tmp_path / "graph.json"
+    save_graph(path, "Code", graph)
+    store = path.parent / "payloads"
+    unchanged_path = store / f"{unchanged.id}.json"
+    changed_path = store / f"{changed.id}.json"
+    unchanged_path.chmod(0o644)
+    os.utime(unchanged_path, ns=(1_000_000_000, 1_000_000_000))
+    before_stat = unchanged_path.stat()
+    before_changed = changed_path.read_bytes()
+
+    graph.put_payload(changed.id, b"new body")
+    save_graph(path, "Code", graph)
+
+    after_stat = unchanged_path.stat()
+    assert after_stat.st_mtime_ns == before_stat.st_mtime_ns
+    assert after_stat.st_ino == before_stat.st_ino
+    assert unchanged_path.read_bytes() == b'{"text": "same body"}\n'
+    assert changed_path.read_bytes() != before_changed
+    assert read_payload(path, changed.id) == b"new body"
+    assert not any(item.name.startswith(".") for item in store.iterdir())
+
+
+def test_save_leaves_no_temp_files_after_success_and_removes_stale_after_commit(tmp_path):
+    graph = memory_graph()
+    keep = graph.add_node(hot_node("keep", "keep"))
+    stale = graph.add_node(hot_node("stale", "stale"))
+    graph.put_payload(keep.id, b"keep body")
+    graph.put_payload(stale.id, b"stale body")
+    path = tmp_path / "graph.json"
+    save_graph(path, "Code", graph)
+    stale_path = path.parent / "payloads" / f"{stale.id}.json"
+
+    graph.remove_node(stale.id)
+    save_graph(path, "Code", graph)
+
+    assert not stale_path.exists()
+    assert sorted(item.name for item in (path.parent / "payloads").iterdir()) == [
+        f"{keep.id}.json"
+    ]
+
+
+def test_load_save_and_read_reject_symlinked_payload_store(tmp_path):
+    graph = memory_graph()
+    caller = graph.add_node(hot_node("login", "login"))
+    graph.put_payload(caller.id, b"secret body")
+    path = tmp_path / "graph.json"
+    save_graph(path, "Code", graph)
+    store = path.parent / "payloads"
+    import shutil
+
+    shutil.rmtree(store)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    body_file = outside / f"{caller.id}.json"
+    body_file.write_text('{"text": "outside body"}\n', encoding="utf-8")
+    store.symlink_to(outside, target_is_directory=True)
+    original_graph = path.read_bytes()
+
+    with pytest.raises(ValueError):
+        load_graph(path)
+    with pytest.raises(ValueError):
+        load_graph(path, load_payloads=False)
+    with pytest.raises(ValueError):
+        read_payload(path, caller.id)
+    with pytest.raises(ValueError):
+        save_graph(path, "Code", graph)
+
+    assert path.read_bytes() == original_graph
+    assert body_file.read_text(encoding="utf-8") == '{"text": "outside body"}\n'
+    assert sorted(item.name for item in outside.iterdir()) == [body_file.name]
+    assert store.is_symlink()
+
+
+def test_save_rejects_payload_path_resolving_outside_graph_directory(tmp_path):
+    graph_dir = tmp_path / "graph"
+    graph_dir.mkdir()
+    path = graph_dir / "graph.json"
+    outside = tmp_path / "outside.json"
+    outside.write_text('{"text": "outside"}\n', encoding="utf-8")
+    graph = memory_graph()
+    caller = graph.add_node(hot_node("login", "login"))
+    graph.put_payload(caller.id, b"new body")
+    store = graph_dir / "payloads"
+    store.mkdir()
+    (store / f"{caller.id}.json").symlink_to(outside)
+    path.write_text(
+        json.dumps({"name": "Code", "nodes": [], "edges": [], "payloads": {}}),
+        encoding="utf-8",
+    )
+    original_graph = path.read_bytes()
+
+    with pytest.raises(ValueError):
+        save_graph(path, "Code", graph)
+
+    assert path.read_bytes() == original_graph
+    assert outside.read_text(encoding="utf-8") == '{"text": "outside"}\n'
+    assert (store / f"{caller.id}.json").is_symlink()
+
+
+def test_failed_body_promotion_restores_graph_and_previous_bodies(tmp_path):
+    import os
+
+    graph = memory_graph()
+    keep = graph.add_node(hot_node("keep", "keep"))
+    stale = graph.add_node(hot_node("stale", "stale"))
+    graph.put_payload(keep.id, b"old keep body")
+    graph.put_payload(stale.id, b"stale body")
+    path = tmp_path / "graph.json"
+    save_graph(path, "Code", graph)
+    store = path.parent / "payloads"
+    original_graph = path.read_bytes()
+    keep_path = store / f"{keep.id}.json"
+    original_keep = keep_path.read_bytes()
+    original_stale = (store / f"{stale.id}.json").read_bytes()
+
+    _, hot = load_graph(path, load_payloads=False)
+    hot.remove_node(stale.id)
+    hot.put_payload(keep.id, b"new keep body")
+    new_node = hot.add_node(hot_node("new", "new"))
+    hot.put_payload(new_node.id, b"new node body")
+
+    original_replace = os.replace
+
+    def fail_new_body_promotion(src, dst):
+        if Path(src).suffix == ".tmp" and Path(dst) == keep_path:
+            raise OSError("promote failed")
+        return original_replace(src, dst)
+
+    os.replace = fail_new_body_promotion
+    try:
+        with pytest.raises(OSError, match="promote failed"):
+            save_graph(path, "Code", hot)
+    finally:
+        os.replace = original_replace
+
+    assert path.read_bytes() == original_graph
+    assert keep_path.read_bytes() == original_keep
+    assert (store / f"{stale.id}.json").read_bytes() == original_stale
+    assert not (store / f"{new_node.id}.json").exists()
+    assert sorted(item.name for item in store.iterdir()) == sorted(
+        [f"{keep.id}.json", f"{stale.id}.json"]
+    )
+    assert list(path.parent.glob(".*")) == []

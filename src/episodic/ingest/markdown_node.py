@@ -218,6 +218,7 @@ def ingest_file_context(
         created = file_node.id not in graph.nodes
         context_dir = graph_path.parent / "context"
         context_path = context_dir / f"{resolved_source.name}-{file_node.id[:8]}.md"
+        _validate_context_path(graph_path, context_path)
         document_id = node_id("document", str(context_path.resolve()), context_path.name)
         known = set(graph.nodes) | {file_node.id, document_id}
         for src, dst, _kind in parsed_links:
@@ -258,6 +259,19 @@ def ingest_file_context(
             "created": created,
             "tokens": recorded,
         }
+
+
+def _validate_context_path(graph_path: Path, context_path: Path) -> None:
+    graph_dir = graph_path.parent.resolve()
+    context_dir = context_path.parent
+    if context_dir.is_symlink():
+        raise ValueError(f"context directory cannot be a symlink: {context_dir}")
+    resolved_context = context_dir.resolve()
+    if not resolved_context.is_relative_to(graph_dir):
+        raise ValueError(f"context directory escapes graph directory: {context_dir}")
+    resolved_path = context_path.resolve()
+    if not resolved_path.is_relative_to(graph_dir):
+        raise ValueError(f"context path escapes graph directory: {context_path}")
 
 
 def _require_token_count(tokens: int | None) -> None:
