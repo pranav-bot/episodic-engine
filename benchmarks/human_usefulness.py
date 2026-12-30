@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 from episodic.eval import ensure_eval_corpus
+from episodic.graph import path_lock
 from episodic.model.types import Provenance
 from episodic.search.context import ALGORITHMIC_WALK, context_search
 
@@ -31,7 +32,7 @@ BM25_K1 = 1.5
 BM25_B = 0.75
 BASELINE_BM25_FULL_TEXT = "bm25_full_text"
 BASELINE_HOT_LABEL_KEYWORD = "hot_label_keyword"
-_BASELINE_NAMES = (BASELINE_BM25_FULL_TEXT, BASELINE_HOT_LABEL_KEYWORD)
+BASELINE_NAMES = (BASELINE_BM25_FULL_TEXT, BASELINE_HOT_LABEL_KEYWORD)
 
 
 @dataclass(frozen=True)
@@ -115,6 +116,17 @@ class _Fixture:
     tasks: tuple[FixedTask, ...]
 
 
+@dataclass(frozen=True)
+class _RankMetrics:
+    matched: int
+    relevance: float
+    completeness: float
+    recall_at_1: bool
+    recall_at_5: bool
+    recall_at_20: bool
+    unnecessary_context: int
+
+
 def bm25_full_text(
     documents: Mapping[str, str],
     question: str,
@@ -123,11 +135,12 @@ def bm25_full_text(
 ) -> list[str]:
     """Rank document ids with BM25 (k1=1.5, b=0.75) over full Markdown text.
 
-    Document tokens are ``re.findall(r"\\w+", text.casefold())``; question terms
-    follow the product rule (casefold, whitespace split, strip edge punctuation,
-    drop terms shorter than two characters). Ties sort by ascending document id.
+    Document tokens are ``re.findall(r"\\w+", text.casefold())``; question tokens
+    are ``re.findall(r"\\w+", question.casefold())``, deduplicated in order and
+    dropping tokens shorter than two characters. Ties sort by ascending document
+    id.
     """
-    terms = _question_terms(question)
+    terms = _bm25_question_terms(question)
     if not documents or not terms or limit <= 0:
         return []
     tokenized = {
@@ -201,6 +214,13 @@ def _question_terms(question: str) -> tuple[str, ...]:
     return tuple(term for term in dict.fromkeys(stripped) if len(term) >= 2)
 
 
+def _bm25_question_terms(question: str) -> tuple[str, ...]:
+    # Mirrors the document tokenizer so hyphen/slash compounds like
+    # "openai-compatible" or "flip/rollback" become matchable tokens.
+    tokens = re.findall(r"\w+", question.casefold())
+    return tuple(token for token in dict.fromkeys(tokens) if len(token) >= 2)
+
+
 def _document_hot_texts(graph: Any, document_id: str) -> tuple[str, ...]:
     node = graph.nodes[document_id]
     texts = [node.label]
@@ -226,19 +246,25 @@ def run_human_usefulness_benchmark(
     *,
     work_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Run every fixed task through context search and score the rubric."""
+    """Run every fixed task through context search and score the rubric.
+
+    When ``work_dir`` is omitted, the run uses the fixed root
+    ``<tempdir>/episodic-human-usefulness`` under a cross-process
+    ``episodic.graph.path_lock`` and removes ``human_usefulness`` under that
+    root afterwards. Document and chunk node ids fingerprint the rendered
+    Markdown path, and ranking breaks equal-score ties by node id, so a fixed
+    default root keeps node ids, tie-breaks, and recall reproducible on one
+    machine. When ``work_dir`` is provided, the caller owns the artifacts there.
+    """
     fixture = _load_fixture(fixture_dir)
-    temporary: tempfile.TemporaryDirectory[str] | None = None
     if work_dir is None:
-        temporary = tempfile.TemporaryDirectory(prefix="episodic-human-usefulness-")
-        work_root = Path(temporary.name)
-    else:
-        work_root = Path(work_dir)
-    try:
-        return _run_benchmark(fixture, work_root=work_root)
-    finally:
-        if temporary is not None:
-            temporary.cleanup()
+        work_root = Path(tempfile.gettempdir()) / "episodic-human-usefulness"
+        with path_lock(work_root):
+            try:
+                return _run_benchmark(fixture, work_root=work_root)
+            finally:
+                shutil.rmtree(work_root / _RUN_SUBDIR, ignore_errors=True)
+    return _run_benchmark(fixture, work_root=Path(work_dir))
 
 
 def _load_fixture(fixture_dir: Path) -> _Fixture:
@@ -323,11 +349,13 @@ def _parse_task(raw: Any, datasets: Mapping[str, dict[str, str]]) -> FixedTask:
             raise ValueError(f"human usefulness task {task_id} repeats relevant doc id: {item}")
         doc_ids.append(item)
     source_relevant = raw.get("source_relevant_ids")
-    if source_relevant is not None and (
-        not isinstance(source_relevant, list)
-        or any(not isinstance(item, str) for item in source_relevant)
-    ):
-        raise ValueError(f"human usefulness task {task_id} source_relevant_ids must be a list of strings")
+    if not isinstance(source_relevant, list) or not source_relevant:
+        raise ValueError(f"human usefulness task {task_id} needs source_relevant_ids")
+    for item in source_relevant:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(
+                f"human usefulness task {task_id} source_relevant_ids must be non-empty strings"
+            )
     return FixedTask(
         id=task_id,
         dataset=dataset,
@@ -350,9 +378,9 @@ def _run_benchmark(fixture: _Fixture, *, work_root: Path) -> dict[str, Any]:
     dataset_order = list(dict.fromkeys(task.dataset for task in fixture.tasks))
     results: list[TaskScore] = []
     aggregates: dict[str, dict[str, Any]] = {}
-    baseline_scores: dict[str, list[BaselineScore]] = {name: [] for name in _BASELINE_NAMES}
+    baseline_scores: dict[str, list[BaselineScore]] = {name: [] for name in BASELINE_NAMES}
     baseline_aggregates: dict[str, dict[str, dict[str, Any]]] = {
-        name: {} for name in _BASELINE_NAMES
+        name: {} for name in BASELINE_NAMES
     }
     documents_total = 0
     for dataset in dataset_order:
@@ -416,11 +444,15 @@ def _run_benchmark(fixture: _Fixture, *, work_root: Path) -> dict[str, Any]:
 
         latencies: list[float] = []
         dataset_scores: list[TaskScore] = []
+        baseline_rankers = {
+            BASELINE_BM25_FULL_TEXT: lambda task: bm25_full_text(doc_texts, task.question),
+            BASELINE_HOT_LABEL_KEYWORD: lambda task: hot_label_keyword(doc_hot_texts, task.question),
+        }
         dataset_baseline_scores: dict[str, list[BaselineScore]] = {
-            name: [] for name in _BASELINE_NAMES
+            name: [] for name in BASELINE_NAMES
         }
         dataset_baseline_latencies: dict[str, list[float]] = {
-            name: [] for name in _BASELINE_NAMES
+            name: [] for name in BASELINE_NAMES
         }
         for task in dataset_tasks:
             started = time.perf_counter()
@@ -442,12 +474,9 @@ def _run_benchmark(fixture: _Fixture, *, work_root: Path) -> dict[str, Any]:
             )
             dataset_scores.append(score)
             results.append(score)
-            for name in _BASELINE_NAMES:
+            for name in BASELINE_NAMES:
                 baseline_started = time.perf_counter()
-                if name == BASELINE_BM25_FULL_TEXT:
-                    ranked = bm25_full_text(doc_texts, task.question)
-                else:
-                    ranked = hot_label_keyword(doc_hot_texts, task.question)
+                ranked = baseline_rankers[name](task)
                 baseline_latency_ms = (time.perf_counter() - baseline_started) * 1000.0
                 baseline_score = _score_baseline(task, ranked)
                 dataset_baseline_scores[name].append(baseline_score)
@@ -455,7 +484,7 @@ def _run_benchmark(fixture: _Fixture, *, work_root: Path) -> dict[str, Any]:
                 baseline_scores[name].append(baseline_score)
         documents_total += len(fixture_files)
         aggregates[dataset] = _aggregate(dataset_scores, documents=len(fixture_files), latencies=latencies)
-        for name in _BASELINE_NAMES:
+        for name in BASELINE_NAMES:
             baseline_aggregates[name][dataset] = _aggregate_baseline(
                 dataset_baseline_scores[name],
                 latencies=dataset_baseline_latencies[name],
@@ -477,7 +506,7 @@ def _run_benchmark(fixture: _Fixture, *, work_root: Path) -> dict[str, Any]:
                 "aggregates": baseline_aggregates[name],
                 "results": [score.as_dict() for score in baseline_scores[name]],
             }
-            for name in _BASELINE_NAMES
+            for name in BASELINE_NAMES
         },
     }
 
@@ -501,11 +530,7 @@ def _score_task(
         ranked_provenance[doc_id] = ranked.provenance
 
     expected = task.relevant_doc_ids
-    expected_set = set(expected)
-    ranked_set = set(ranked_doc_ids)
-    matched = len(ranked_set & expected_set)
-    relevance = matched / len(ranked_doc_ids) if ranked_doc_ids else 0.0
-    completeness = matched / len(expected)
+    metrics = _rank_metrics(expected, ranked_doc_ids)
 
     resolved_ranked = sum(
         1
@@ -541,27 +566,38 @@ def _score_task(
     )
     answerability = answerable / len(expected)
 
-    unnecessary_context = len(ranked_doc_ids) - matched
-    recall_at_1 = any(doc_id in expected_set for doc_id in ranked_doc_ids[:1])
-    recall_at_5 = any(doc_id in expected_set for doc_id in ranked_doc_ids[:5])
-    recall_at_20 = any(doc_id in expected_set for doc_id in ranked_doc_ids[:20])
-    passed = answerability == 1.0 and completeness == 1.0 and evidence_quality == 1.0
+    passed = answerability == 1.0 and metrics.completeness == 1.0 and evidence_quality == 1.0
     return TaskScore(
         id=task.id,
         dataset=task.dataset,
         question=task.question,
         relevant_doc_ids=expected,
         ranked_doc_ids=tuple(ranked_doc_ids),
-        relevance=relevance,
-        completeness=completeness,
+        relevance=metrics.relevance,
+        completeness=metrics.completeness,
         evidence_quality=evidence_quality,
         answerability=answerability,
-        unnecessary_context=unnecessary_context,
-        recall_at_1=recall_at_1,
-        recall_at_5=recall_at_5,
-        recall_at_20=recall_at_20,
+        unnecessary_context=metrics.unnecessary_context,
+        recall_at_1=metrics.recall_at_1,
+        recall_at_5=metrics.recall_at_5,
+        recall_at_20=metrics.recall_at_20,
         passed=passed,
         model_call_count=package.model_call_count,
+    )
+
+
+def _rank_metrics(expected_doc_ids: Iterable[str], ranked_doc_ids: list[str]) -> _RankMetrics:
+    expected_set = set(expected_doc_ids)
+    ranked_set = set(ranked_doc_ids)
+    matched = len(ranked_set & expected_set)
+    return _RankMetrics(
+        matched=matched,
+        relevance=matched / len(ranked_doc_ids) if ranked_doc_ids else 0.0,
+        completeness=matched / len(expected_set),
+        recall_at_1=any(doc_id in expected_set for doc_id in ranked_doc_ids[:1]),
+        recall_at_5=any(doc_id in expected_set for doc_id in ranked_doc_ids[:5]),
+        recall_at_20=any(doc_id in expected_set for doc_id in ranked_doc_ids[:20]),
+        unnecessary_context=len(ranked_doc_ids) - matched,
     )
 
 
@@ -593,23 +629,41 @@ def _provenance_resolves(
 
 def _score_baseline(task: FixedTask, ranked_doc_ids: list[str]) -> BaselineScore:
     expected = task.relevant_doc_ids
-    expected_set = set(expected)
-    ranked_set = set(ranked_doc_ids)
-    matched = len(ranked_set & expected_set)
-    relevance = matched / len(ranked_doc_ids) if ranked_doc_ids else 0.0
-    completeness = matched / len(expected)
+    metrics = _rank_metrics(expected, ranked_doc_ids)
     return BaselineScore(
         id=task.id,
         dataset=task.dataset,
         relevant_doc_ids=expected,
         ranked_doc_ids=tuple(ranked_doc_ids),
-        relevance=relevance,
-        completeness=completeness,
-        recall_at_1=any(doc_id in expected_set for doc_id in ranked_doc_ids[:1]),
-        recall_at_5=any(doc_id in expected_set for doc_id in ranked_doc_ids[:5]),
-        recall_at_20=any(doc_id in expected_set for doc_id in ranked_doc_ids[:20]),
-        unnecessary_context=len(ranked_doc_ids) - matched,
+        relevance=metrics.relevance,
+        completeness=metrics.completeness,
+        recall_at_1=metrics.recall_at_1,
+        recall_at_5=metrics.recall_at_5,
+        recall_at_20=metrics.recall_at_20,
+        unnecessary_context=metrics.unnecessary_context,
     )
+
+
+def _mean(values: list[float]) -> float:
+    return sum(values) / len(values) if values else 0.0
+
+
+def _ranking_aggregates(scores: list[TaskScore] | list[BaselineScore]) -> dict[str, Any]:
+    return {
+        "relevance": _mean([score.relevance for score in scores]),
+        "completeness": _mean([score.completeness for score in scores]),
+        "recall_at_1": _mean([1.0 if score.recall_at_1 else 0.0 for score in scores]),
+        "recall_at_5": _mean([1.0 if score.recall_at_5 else 0.0 for score in scores]),
+        "recall_at_20": _mean([1.0 if score.recall_at_20 else 0.0 for score in scores]),
+        "unnecessary_context": _mean([float(score.unnecessary_context) for score in scores]),
+    }
+
+
+def _latency_summary(latencies: list[float]) -> dict[str, float]:
+    return {
+        "p50": _percentile(latencies, 50),
+        "p95": _percentile(latencies, 95),
+    }
 
 
 def _aggregate_baseline(
@@ -617,23 +671,10 @@ def _aggregate_baseline(
     *,
     latencies: list[float],
 ) -> dict[str, Any]:
-    count = len(scores)
-
-    def mean(values: list[float]) -> float:
-        return sum(values) / count if count else 0.0
-
     return {
-        "tasks": count,
-        "relevance": mean([score.relevance for score in scores]),
-        "completeness": mean([score.completeness for score in scores]),
-        "recall_at_1": mean([1.0 if score.recall_at_1 else 0.0 for score in scores]),
-        "recall_at_5": mean([1.0 if score.recall_at_5 else 0.0 for score in scores]),
-        "recall_at_20": mean([1.0 if score.recall_at_20 else 0.0 for score in scores]),
-        "unnecessary_context": mean([float(score.unnecessary_context) for score in scores]),
-        "latency_ms": {
-            "p50": _percentile(latencies, 50),
-            "p95": _percentile(latencies, 95),
-        },
+        "tasks": len(scores),
+        **_ranking_aggregates(scores),
+        "latency_ms": _latency_summary(latencies),
     }
 
 
@@ -643,28 +684,15 @@ def _aggregate(
     documents: int,
     latencies: list[float],
 ) -> dict[str, Any]:
-    count = len(scores)
-
-    def mean(values: list[float]) -> float:
-        return sum(values) / count if count else 0.0
-
     return {
         "documents": documents,
-        "tasks": count,
-        "relevance": mean([score.relevance for score in scores]),
-        "completeness": mean([score.completeness for score in scores]),
-        "evidence_quality": mean([score.evidence_quality for score in scores]),
-        "answerability": mean([score.answerability for score in scores]),
-        "unnecessary_context": mean([float(score.unnecessary_context) for score in scores]),
-        "recall_at_1": mean([1.0 if score.recall_at_1 else 0.0 for score in scores]),
-        "recall_at_5": mean([1.0 if score.recall_at_5 else 0.0 for score in scores]),
-        "recall_at_20": mean([1.0 if score.recall_at_20 else 0.0 for score in scores]),
+        "tasks": len(scores),
+        **_ranking_aggregates(scores),
+        "evidence_quality": _mean([score.evidence_quality for score in scores]),
+        "answerability": _mean([score.answerability for score in scores]),
         "passed": bool(scores) and all(score.passed for score in scores),
         "model_call_count": sum(score.model_call_count for score in scores),
-        "latency_ms": {
-            "p50": _percentile(latencies, 50),
-            "p95": _percentile(latencies, 95),
-        },
+        "latency_ms": _latency_summary(latencies),
     }
 
 

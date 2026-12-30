@@ -2,6 +2,7 @@ import json
 import shutil
 import socket
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,9 @@ if str(REPO_ROOT) not in sys.path:
 
 import benchmarks.human_usefulness as human_usefulness
 from benchmarks.human_usefulness import (
+    BASELINE_BM25_FULL_TEXT,
+    BASELINE_HOT_LABEL_KEYWORD,
+    BASELINE_NAMES,
     FixedTask,
     bm25_full_text,
     hot_label_keyword,
@@ -301,6 +305,40 @@ def test_benchmark_is_deterministic_for_one_checkout_path(tmp_path: Path):
     assert second["passed"] is True
 
 
+def _without_baseline_latency(report: dict) -> dict:
+    return {
+        name: {
+            dataset: {key: value for key, value in aggregate.items() if key != "latency_ms"}
+            for dataset, aggregate in baseline["aggregates"].items()
+        }
+        for name, baseline in report["baselines"].items()
+    }
+
+
+def test_default_benchmark_run_is_reproducible_without_work_dir():
+    first = run_human_usefulness_benchmark(FIXTURE)
+    second = run_human_usefulness_benchmark(FIXTURE)
+
+    assert first["passed"] is True
+    assert second["passed"] is True
+    assert first["results"] == second["results"]
+    assert _without_latency(first) == _without_latency(second)
+    for name in BASELINE_NAMES:
+        assert first["baselines"][name]["results"] == second["baselines"][name]["results"]
+    assert _without_baseline_latency(first) == _without_baseline_latency(second)
+
+
+def test_default_benchmark_run_does_not_use_a_random_temp_dir(monkeypatch: pytest.MonkeyPatch):
+    def fail(*args, **kwargs):
+        raise AssertionError("random TemporaryDirectory used for the default run")
+
+    monkeypatch.setattr(tempfile, "TemporaryDirectory", fail)
+
+    report = run_human_usefulness_benchmark(FIXTURE)
+
+    assert report["passed"] is True
+
+
 def test_driver_writes_only_inside_the_work_dir(tmp_path: Path):
     registry = registry_path()
     before = registry.read_bytes() if registry.is_file() else None
@@ -322,6 +360,39 @@ def test_work_dir_must_not_overlap_fixture(tmp_path: Path):
 
     with pytest.raises(ValueError, match="must not overlap the fixture directory"):
         run_human_usefulness_benchmark(fixture, work_dir=fixture)
+
+
+def test_tasks_require_source_relevant_ids(tmp_path: Path):
+    tasks = json.loads((FIXTURE / "tasks.json").read_text(encoding="utf-8"))
+    del tasks["tasks"][0]["source_relevant_ids"]
+    fixture = tmp_path / "fixture"
+    fixture.mkdir()
+    (fixture / "tasks.json").write_text(json.dumps(tasks), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="needs source_relevant_ids"):
+        load_fixed_tasks(fixture)
+
+
+def test_source_relevant_ids_must_be_non_empty_strings(tmp_path: Path):
+    tasks = json.loads((FIXTURE / "tasks.json").read_text(encoding="utf-8"))
+    tasks["tasks"][0]["source_relevant_ids"] = [""]
+    fixture = tmp_path / "fixture"
+    fixture.mkdir()
+    (fixture / "tasks.json").write_text(json.dumps(tasks), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="source_relevant_ids"):
+        load_fixed_tasks(fixture)
+
+
+def test_source_relevant_ids_must_be_a_non_empty_list(tmp_path: Path):
+    tasks = json.loads((FIXTURE / "tasks.json").read_text(encoding="utf-8"))
+    tasks["tasks"][0]["source_relevant_ids"] = []
+    fixture = tmp_path / "fixture"
+    fixture.mkdir()
+    (fixture / "tasks.json").write_text(json.dumps(tasks), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="needs source_relevant_ids"):
+        load_fixed_tasks(fixture)
 
 
 def test_benchmark_module_is_not_referenced_by_shipped_package():
@@ -346,6 +417,17 @@ def test_bm25_full_text_ranks_rare_term_above_common_term():
 
     assert ranked[0] == "alpha"
     assert ranked == bm25_full_text(documents, "rare common")
+
+
+def test_bm25_full_text_matches_hyphenated_and_slashed_question_terms():
+    documents = {
+        "alpha": "# Alpha\n\nopenai compatible api rollback procedure\n",
+        "beta": "# Beta\n\nunrelated body\n",
+    }
+
+    ranked = bm25_full_text(documents, "openai-compatible flip/rollback")
+
+    assert ranked == ["alpha"]
 
 
 def test_bm25_full_text_breaks_ties_by_doc_id_deterministically():
@@ -388,7 +470,6 @@ def test_hot_label_keyword_ignores_cold_body_text(tmp_path: Path):
     assert hot_row["ranked_doc_ids"] == ["beta"]
 
 
-BASELINE_NAMES = {"bm25_full_text", "hot_label_keyword"}
 BASELINE_AGGREGATE_KEYS = {
     "relevance",
     "completeness",
@@ -422,7 +503,7 @@ EXPECTED_TASKS_PER_DATASET = {
 def test_benchmark_report_includes_baseline_structure(tmp_path: Path):
     report = run_human_usefulness_benchmark(FIXTURE, work_dir=tmp_path / "work")
 
-    assert set(report["baselines"]) == BASELINE_NAMES
+    assert set(report["baselines"]) == set(BASELINE_NAMES)
     for name in BASELINE_NAMES:
         baseline = report["baselines"][name]
         assert set(baseline) == {"aggregates", "results"}
