@@ -899,3 +899,20 @@ def test_stop_score_wins_walks_one_node_but_ranks_other_subtree_documents():
         (runbook.id, 3, 1),
         (design.id, 2, 2),
     ]
+
+
+def test_ranking_scores_the_original_question_not_the_interpreted_one():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    runbook = graph.add_node(document("runbook", "docs/runbook.md"))
+    incident = graph.add_node(chunk("section 39 mentioned", "docs/runbook.md"))
+    link(graph, root, runbook, "contains")
+    link(graph, runbook, incident, "contains")
+    interpreter = FakeInterpreter("completely unrelated wording")
+
+    package = context_search(graph, root.id, "where is section 39 mentioned", interpreter=interpreter)
+
+    assert interpreter.calls == [("where is section 39 mentioned", root.id)]
+    assert package.question == "where is section 39 mentioned"
+    assert [(hit.id, hit.score, hit.rank) for hit in package.ranked_documents] == [(runbook.id, 3, 1)]
+    assert package.model_call_count == 1
