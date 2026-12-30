@@ -18,6 +18,7 @@ from episodic.graph import (
     merge_graphs,
     resolve_registered_graph,
 )
+from episodic.epgraph import load_epgraph, save_epgraph
 from episodic.ingest.markdown_node import ingest_markdown_node
 from episodic.model.document import load_graph
 from episodic.search.context import context_search
@@ -282,6 +283,63 @@ def context_search_cmd(
         f"strategy={package.strategy} latency_class={package.latency_class} "
         f"model_call_count={package.model_call_count} question={package.question}"
     )
+
+
+@app.command("save-epgraph")
+def save_epgraph_cmd(
+    file: Path = typer.Option(..., "--file", help="Output .epgraph file"),
+    graph: str = typer.Option(
+        ...,
+        "--graph",
+        help="Path to a graph.json or graph directory, or a registered graph name",
+    ),
+) -> None:
+    """Save a context graph into an .epgraph file as a new episode.
+
+    Saving the same graph again leaves the latest episode unchanged.
+    """
+    try:
+        source = Path(graph).expanduser()
+        if not source.exists():
+            source = resolve_registered_graph(graph)
+        info = save_epgraph(file, source)
+    except (FileNotFoundError, KeyError, OSError, ValueError, json.JSONDecodeError) as exc:
+        typer.secho(str(exc), fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    typer.echo(f"saved: {file} fingerprint={info.fingerprint} saved_at={info.saved_at}")
+
+
+@app.command("load-epgraph")
+def load_epgraph_cmd(
+    file: Path = typer.Option(..., "--file", help="Input .epgraph file"),
+    directory: Path = typer.Option(
+        ...,
+        "--directory",
+        "--destination",
+        help="Directory to write graph.json and payloads/ into",
+    ),
+    fingerprint: str | None = typer.Option(
+        None,
+        "--fingerprint",
+        help="Open only the episode with this fingerprint",
+    ),
+    at: str | None = typer.Option(
+        None,
+        "--at",
+        "--time",
+        help="UTC ISO-8601 time; open the last episode saved at or before it",
+    ),
+) -> None:
+    """Load one episode from an .epgraph file as a normal context graph."""
+    try:
+        info = load_epgraph(file, directory, fingerprint=fingerprint, at=at)
+    except (FileNotFoundError, KeyError, OSError, ValueError, json.JSONDecodeError) as exc:
+        typer.secho(str(exc), fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    typer.echo(f"fingerprint: {info.fingerprint}")
+    typer.echo(f"saved_at: {info.saved_at}")
 
 
 @app.command("merge-graphs")

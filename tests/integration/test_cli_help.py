@@ -558,3 +558,129 @@ def test_context_search_cli_prints_ranked_documents_then_counts(monkeypatch, tmp
     )
     assert no_model.exit_code == 1
     assert "system one hop choice needs a model" in no_model.output
+
+
+def test_cli_save_and_load_epgraph_round_trip(monkeypatch, tmp_path):
+    from episodic.epgraph import read_manifest
+    from episodic.model import Edge, HotNode, Provenance, edge_id
+    from episodic.model.document import load_graph, read_payload, save_graph
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    graph_dir = tmp_path / "project" / "knowledge"
+    runner = CliRunner()
+    assert runner.invoke(
+        app, ["create-graph", "--name", "Knowledge", "--directory", str(graph_dir)]
+    ).exit_code == 0
+    graph_name, graph = load_graph(graph_dir / "graph.json")
+    root = graph.add_node(
+        HotNode(
+            node_id("directory", "docs", "docs"),
+            "directory",
+            "docs",
+            Provenance("docs", None),
+        )
+    )
+    note = graph.add_node(
+        HotNode(
+            node_id("document", "docs/note.md", "note.md"),
+            "document",
+            "Note",
+            Provenance("docs/note.md", None),
+        )
+    )
+    graph.add_edge(Edge(edge_id(root.id, note.id, "contains"), "contains", root.id, note.id))
+    graph.put_payload(note.id, b"cold body")
+    save_graph(graph_dir / "graph.json", graph_name, graph)
+    bundle = tmp_path / "share.epgraph"
+
+    saved = runner.invoke(
+        app, ["save-epgraph", "--graph", "Knowledge", "--file", str(bundle)]
+    )
+
+    assert saved.exit_code == 0
+    assert bundle.is_file()
+    episode = read_manifest(bundle)["episodes"][-1]
+    assert episode["fingerprint"] in saved.stdout
+    assert episode["saved_at"] in saved.stdout
+
+    latest_dir = tmp_path / "latest"
+    loaded = runner.invoke(
+        app, ["load-epgraph", "--file", str(bundle), "--directory", str(latest_dir)]
+    )
+
+    assert loaded.exit_code == 0
+    assert episode["fingerprint"] in loaded.stdout
+    assert episode["saved_at"] in loaded.stdout
+    assert loaded.stdout.index("fingerprint:") < loaded.stdout.index("saved_at:")
+    restored_name, restored = load_graph(latest_dir / "graph.json")
+    assert restored_name == "Knowledge"
+    assert restored.nodes == graph.nodes
+    assert restored.edges == graph.edges
+    assert read_payload(latest_dir / "graph.json", note.id) == b"cold body"
+
+    by_fingerprint = tmp_path / "by-fingerprint"
+    fingerprint_result = runner.invoke(
+        app,
+        [
+            "load-epgraph",
+            "--file",
+            str(bundle),
+            "--destination",
+            str(by_fingerprint),
+            "--fingerprint",
+            episode["fingerprint"],
+        ],
+    )
+    assert fingerprint_result.exit_code == 0
+    assert episode["fingerprint"] in fingerprint_result.stdout
+
+    by_time = tmp_path / "by-time"
+    time_result = runner.invoke(
+        app,
+        [
+            "load-epgraph",
+            "--file",
+            str(bundle),
+            "--directory",
+            str(by_time),
+            "--time",
+            episode["saved_at"],
+        ],
+    )
+    assert time_result.exit_code == 0
+    assert episode["saved_at"] in time_result.stdout
+
+
+def test_cli_load_epgraph_missing_fingerprint_fails_without_writing(monkeypatch, tmp_path):
+    from episodic.model.document import load_graph, save_graph
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    graph_dir = tmp_path / "project" / "knowledge"
+    runner = CliRunner()
+    assert runner.invoke(
+        app, ["create-graph", "--name", "Knowledge", "--directory", str(graph_dir)]
+    ).exit_code == 0
+    graph_name, graph = load_graph(graph_dir / "graph.json")
+    save_graph(graph_dir / "graph.json", graph_name, graph)
+    bundle = tmp_path / "share.epgraph"
+    assert runner.invoke(
+        app, ["save-epgraph", "--graph", str(graph_dir), "--file", str(bundle)]
+    ).exit_code == 0
+    destination = tmp_path / "missing"
+
+    result = runner.invoke(
+        app,
+        [
+            "load-epgraph",
+            "--file",
+            str(bundle),
+            "--directory",
+            str(destination),
+            "--fingerprint",
+            "0" * 64,
+        ],
+    )
+
+    assert result.exit_code == 1
+    assert "episode fingerprint not found" in result.output
+    assert not (destination / "graph.json").exists()
