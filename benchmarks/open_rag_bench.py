@@ -8,15 +8,20 @@ the MCP server, CLI, or context search. It consumes a local Open RAG Bench slice
 from __future__ import annotations
 
 import json
+import math
 import os
+import re
 import shutil
+import string
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from episodic.eval import ensure_eval_corpus
-from episodic.search.context import context_search
+from episodic.ingest.markdown_node import _sections
+from episodic.search.context import ALGORITHMIC_WALK, context_search
 
 DATASET_NAME = "vectara/open_ragbench"
 OPEN_RAG_BENCH_DIR_ENV = "EPISODIC_OPEN_RAG_BENCH_DIR"
@@ -24,6 +29,8 @@ OPEN_RAG_BENCH_REVISION_ENV = "EPISODIC_OPEN_RAG_BENCH_REVISION"
 OPEN_RAG_BENCH_LIMIT_ENV = "EPISODIC_OPEN_RAG_BENCH_LIMIT"
 _SLICE_SUBDIR = ("pdf", "arxiv")
 _LIMIT_ERROR = "Open RAG Bench limit must be a positive integer"
+_QUERY_COUNT_ERROR = "Open RAG Bench query count must be a positive integer"
+_EXTRA_DOCUMENT_COUNT_ERROR = "Open RAG Bench extra document count must be a positive integer"
 
 
 @dataclass(frozen=True)
@@ -142,6 +149,46 @@ def run_open_rag_bench(
             temporary.cleanup()
 
 
+def measure_open_rag_bench_recall(
+    dataset_dir: Path,
+    *,
+    revision: str | None = None,
+    work_dir: Path | None = None,
+    query_count: int = 50,
+    extra_document_count: int = 50,
+) -> dict[str, Any]:
+    """Measure product and cold-text recall plus search latency on an Open RAG Bench slice."""
+    if revision is not None and not isinstance(revision, str):
+        raise ValueError("Open RAG Bench revision must be a string")
+    _require_positive_int(query_count, _QUERY_COUNT_ERROR)
+    _require_positive_int(extra_document_count, _EXTRA_DOCUMENT_COUNT_ERROR)
+    resolved_revision = revision
+    if resolved_revision is None:
+        resolved_revision = resolve_open_rag_bench_env().revision or "unknown"
+    temporary: tempfile.TemporaryDirectory[str] | None = None
+    if work_dir is None:
+        temporary = tempfile.TemporaryDirectory(prefix="episodic-open-rag-bench-")
+        work_root = Path(temporary.name)
+    else:
+        work_root = Path(work_dir)
+    try:
+        return _measure_recall(
+            Path(dataset_dir),
+            revision=resolved_revision,
+            work_root=work_root,
+            query_count=query_count,
+            extra_document_count=extra_document_count,
+        )
+    finally:
+        if temporary is not None:
+            temporary.cleanup()
+
+
+def _require_positive_int(value: Any, message: str) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(message)
+
+
 def _run_benchmark(
     dataset_dir: Path,
     *,
@@ -152,34 +199,8 @@ def _run_benchmark(
     slice_ = load_open_rag_slice(dataset_dir)
     questions = slice_.questions[:limit] if limit is not None else slice_.questions
     slice_root = _resolve_slice_root(dataset_dir)
-    run_root = (work_root.resolve() / "open_rag_bench").resolve()
-    if (
-        run_root == slice_root
-        or slice_root.is_relative_to(run_root)
-        or run_root.is_relative_to(slice_root)
-    ):
-        raise ValueError("Open RAG Bench work_dir must not overlap the dataset directory")
-    corpus_dir = run_root / "corpus"
-    versions_dir = run_root / "versions"
-    if run_root.exists():
-        shutil.rmtree(run_root)
-    corpus_dir.mkdir(parents=True, exist_ok=True)
-
-    tasks: list[dict[str, object]] = []
-    for document in slice_.documents:
-        filename = _markdown_filename(document.id)
-        path = (corpus_dir / filename).resolve()
-        path.write_text(render_document_markdown(document), encoding="utf-8")
-        tasks.append({"id": document.id, "sources": [{"filename": filename}]})
-
-    manifest = {"version": 1, "tasks": tasks}
-    corpus = ensure_eval_corpus(corpus_dir, manifest, versions_dir=versions_dir)
-    node_to_doc_id = {
-        node_id: task.id
-        for task in corpus.tasks
-        for source in task.sources
-        for node_id in source.node_ids
-    }
+    run_root = _prepare_run_root(work_root, slice_root)
+    corpus, node_to_doc_id = _build_eval_corpus(run_root, slice_.documents)
 
     results: list[dict[str, Any]] = []
     for question in questions:
@@ -212,6 +233,230 @@ def _run_benchmark(
         "mean_recall": mean_recall,
         "results": results,
     }
+
+
+def _measure_recall(
+    dataset_dir: Path,
+    *,
+    revision: str,
+    work_root: Path,
+    query_count: int,
+    extra_document_count: int,
+) -> dict[str, Any]:
+    slice_root = _resolve_slice_root(dataset_dir)
+    queries_raw = _read_json(slice_root / "queries.json", "queries.json")
+    qrels_raw = _read_json(slice_root / "qrels.json", "qrels.json")
+    pdf_urls_raw = _read_json(slice_root / "pdf_urls.json", "pdf_urls.json")
+    qrels = _normalize_qrels(qrels_raw)
+    questions = _select_questions(queries_raw, qrels, query_count)
+    gold_ids = list(dict.fromkeys(doc_id for question in questions for doc_id in question.relevant_doc_ids))
+    extra_ids = _select_extra_document_ids(pdf_urls_raw, gold_ids, extra_document_count)
+    document_ids = gold_ids + extra_ids
+    documents = _load_selected_documents(slice_root, document_ids)
+
+    run_root = _prepare_run_root(work_root, slice_root)
+    corpus, node_to_doc_id = _build_eval_corpus(run_root, documents)
+
+    for question in questions:
+        context_search(
+            corpus.graph,
+            corpus.root_id,
+            question.question,
+            strategy=ALGORITHMIC_WALK,
+        )
+
+    product_counts = {1: 0, 5: 0, 20: 0}
+    latency_samples: list[float] = []
+    for question in questions:
+        started = time.perf_counter()
+        package = context_search(
+            corpus.graph,
+            corpus.root_id,
+            question.question,
+            strategy=ALGORITHMIC_WALK,
+        )
+        latency_samples.append((time.perf_counter() - started) * 1000.0)
+        ranked_doc_ids = []
+        for ranked in package.ranked_documents:
+            doc_id = node_to_doc_id.get(ranked.id)
+            if doc_id is None:
+                raise ValueError(f"ranked document is not a dataset document: {ranked.id}")
+            ranked_doc_ids.append(doc_id)
+        for k in product_counts:
+            if any(gold_id in ranked_doc_ids[:k] for gold_id in question.relevant_doc_ids):
+                product_counts[k] += 1
+
+    product = {
+        f"recall_at_{k}": product_counts[k] / len(questions) for k in (1, 5, 20)
+    }
+    cold_bodies = _cold_text_bodies(documents)
+    cold_counts = {1: 0, 5: 0, 20: 0}
+    for question, ranked_doc_ids in _cold_text_rankings(questions, cold_bodies):
+        for k in cold_counts:
+            if any(gold_id in ranked_doc_ids[:k] for gold_id in question.relevant_doc_ids):
+                cold_counts[k] += 1
+    cold_text = {
+        f"recall_at_{k}": cold_counts[k] / len(questions) for k in (1, 5, 20)
+    }
+    return {
+        "dataset": DATASET_NAME,
+        "revision": revision,
+        "queries": len(questions),
+        "documents": len(documents),
+        "product": product,
+        "cold_text": cold_text,
+        "latency_ms": {
+            "p50": _percentile(latency_samples, 50),
+            "p95": _percentile(latency_samples, 95),
+        },
+    }
+
+
+def _cold_text_bodies(documents: tuple[OpenRagDocument, ...]) -> dict[str, str]:
+    bodies: dict[str, str] = {}
+    for document in documents:
+        markdown = render_document_markdown(document)
+        bodies[document.id] = "\n".join(body for _heading, body in _sections(markdown)).casefold()
+    return bodies
+
+
+def _question_terms(question: str) -> tuple[str, ...]:
+    stripped = (term.strip(string.punctuation) for term in question.casefold().split())
+    return tuple(term for term in dict.fromkeys(stripped) if len(term) >= 2)
+
+
+def _cold_text_rankings(
+    questions: tuple[OpenRagQuestion, ...],
+    cold_bodies: dict[str, str],
+) -> list[tuple[OpenRagQuestion, list[str]]]:
+    rankings: list[tuple[OpenRagQuestion, list[str]]] = []
+    for question in questions:
+        terms = _question_terms(question.question)
+        patterns = tuple(
+            re.compile(rf"(?<!\w){re.escape(term)}(?!\w)") for term in terms
+        )
+        scored: list[tuple[int, str]] = []
+        for doc_id, body in cold_bodies.items():
+            score = sum(1 for pattern in patterns if pattern.search(body))
+            if score > 0:
+                scored.append((score, doc_id))
+        scored.sort(key=lambda item: (-item[0], item[1]))
+        rankings.append((question, [doc_id for _score, doc_id in scored[:20]]))
+    return rankings
+
+
+def _select_questions(
+    queries_raw: Any,
+    qrels: dict[str, tuple[str, ...]],
+    query_count: int,
+) -> tuple[OpenRagQuestion, ...]:
+    if not isinstance(queries_raw, dict) or not queries_raw:
+        raise ValueError("Open RAG Bench queries.json must be a non-empty JSON object")
+    text_ids = sorted(
+        question_id
+        for question_id, record in queries_raw.items()
+        if isinstance(record, dict) and record.get("source") == "text"
+    )
+    if len(text_ids) < query_count:
+        raise ValueError(
+            f"Open RAG Bench needs {query_count} text queries, found {len(text_ids)}"
+        )
+    selected: list[OpenRagQuestion] = []
+    for question_id in text_ids[:query_count]:
+        record = queries_raw[question_id]
+        text = record.get("query")
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError(f"Open RAG Bench query {question_id} needs a query string")
+        relevant = qrels.get(question_id)
+        if not relevant:
+            raise ValueError(f"Open RAG Bench qrels missing for query: {question_id}")
+        selected.append(
+            OpenRagQuestion(id=question_id, question=text, relevant_doc_ids=relevant)
+        )
+    return tuple(selected)
+
+
+def _select_extra_document_ids(
+    pdf_urls_raw: Any,
+    gold_ids: list[str],
+    extra_document_count: int,
+) -> list[str]:
+    if not isinstance(pdf_urls_raw, dict):
+        raise ValueError("Open RAG Bench pdf_urls.json must be a JSON object")
+    gold_set = set(gold_ids)
+    extra = [doc_id for doc_id in pdf_urls_raw if doc_id not in gold_set][:extra_document_count]
+    if len(extra) < extra_document_count:
+        raise ValueError(
+            f"Open RAG Bench needs {extra_document_count} non-gold papers in pdf_urls.json, "
+            f"found {len(extra)}"
+        )
+    return extra
+
+
+def _load_selected_documents(
+    slice_root: Path,
+    document_ids: list[str],
+) -> tuple[OpenRagDocument, ...]:
+    corpus_dir = slice_root / "corpus"
+    if not corpus_dir.is_dir():
+        raise FileNotFoundError(f"Open RAG Bench corpus directory not found: {corpus_dir}")
+    documents: list[OpenRagDocument] = []
+    for doc_id in document_ids:
+        path = corpus_dir / f"{doc_id}.json"
+        raw = _read_json(path, f"corpus/{doc_id}.json")
+        document = _parse_document(raw, path)
+        if document.id != doc_id:
+            raise ValueError(
+                f"Open RAG Bench corpus document id does not match file name: {doc_id}"
+            )
+        documents.append(document)
+    return tuple(documents)
+
+
+def _prepare_run_root(work_root: Path, slice_root: Path) -> Path:
+    run_root = (work_root.resolve() / "open_rag_bench").resolve()
+    if (
+        run_root == slice_root
+        or slice_root.is_relative_to(run_root)
+        or run_root.is_relative_to(slice_root)
+    ):
+        raise ValueError("Open RAG Bench work_dir must not overlap the dataset directory")
+    if run_root.exists():
+        shutil.rmtree(run_root)
+    (run_root / "corpus").mkdir(parents=True, exist_ok=True)
+    return run_root
+
+
+def _build_eval_corpus(
+    run_root: Path,
+    documents: tuple[OpenRagDocument, ...],
+) -> tuple[Any, dict[str, str]]:
+    corpus_dir = run_root / "corpus"
+    versions_dir = run_root / "versions"
+    tasks: list[dict[str, object]] = []
+    for document in documents:
+        filename = _markdown_filename(document.id)
+        path = (corpus_dir / filename).resolve()
+        path.write_text(render_document_markdown(document), encoding="utf-8")
+        tasks.append({"id": document.id, "sources": [{"filename": filename}]})
+
+    manifest = {"version": 1, "tasks": tasks}
+    corpus = ensure_eval_corpus(corpus_dir, manifest, versions_dir=versions_dir)
+    node_to_doc_id = {
+        node_id: task.id
+        for task in corpus.tasks
+        for source in task.sources
+        for node_id in source.node_ids
+    }
+    return corpus, node_to_doc_id
+
+
+def _percentile(samples: list[float], percent: int) -> float:
+    if not samples:
+        return 0.0
+    ordered = sorted(samples)
+    index = min(len(ordered) - 1, max(0, math.ceil(percent / 100 * len(ordered)) - 1))
+    return ordered[index]
 
 
 def _resolve_slice_root(dataset_dir: Path) -> Path:

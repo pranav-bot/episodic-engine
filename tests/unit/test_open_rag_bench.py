@@ -1,4 +1,5 @@
 import json
+import math
 import shutil
 import socket
 import sys
@@ -12,6 +13,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from benchmarks.open_rag_bench import (
     load_open_rag_slice,
+    measure_open_rag_bench_recall,
     render_document_markdown,
     resolve_open_rag_bench_env,
     run_open_rag_bench,
@@ -264,3 +266,220 @@ def test_opt_in_local_open_rag_bench_run(tmp_path: Path):
     assert report["results"]
     if env.limit is not None:
         assert len(report["results"]) <= env.limit
+
+
+def _write_synthetic_recall_dataset(root: Path) -> Path:
+    slice_root = root / "pdf" / "arxiv"
+    corpus = slice_root / "corpus"
+    corpus.mkdir(parents=True)
+    queries = {
+        "q-02": {"query": "alpha beta", "type": "abstractive", "source": "text"},
+        "q-00": {"query": "ignored image query", "type": "extractive", "source": "text-image"},
+        "q-03": {"query": "hiddenneedle tunnel", "type": "extractive", "source": "text"},
+        "q-01": {"query": "gamma delta", "type": "abstractive", "source": "text"},
+    }
+    qrels = {
+        "q-00": {"doc_id": "doc-ignored", "section_id": 0},
+        "q-01": {"doc_id": "doc-gold-one", "section_id": 0},
+        "q-02": {"doc_id": "doc-gold-two", "section_id": 0},
+        "q-03": {"doc_id": "doc-gold-three", "section_id": 0},
+    }
+    pdf_urls = {
+        "doc-extra-one": "https://example.invalid/doc-extra-one",
+        "doc-gold-one": "https://example.invalid/doc-gold-one",
+        "doc-extra-two": "https://example.invalid/doc-extra-two",
+        "doc-extra-three": "https://example.invalid/doc-extra-three",
+        "doc-gold-two": "https://example.invalid/doc-gold-two",
+        "doc-gold-three": "https://example.invalid/doc-gold-three",
+    }
+    documents = {
+        "doc-gold-one": {
+            "id": "doc-gold-one",
+            "title": "Gamma Delta Study",
+            "sections": [{"text": "#### Overview\n\ngamma delta analysis", "tables": {}, "images": {}}],
+        },
+        "doc-gold-two": {
+            "id": "doc-gold-two",
+            "title": "Alpha Notes",
+            "sections": [{"text": "#### Alpha Notes\n\nalpha beta details", "tables": {}, "images": {}}],
+        },
+        "doc-gold-three": {
+            "id": "doc-gold-three",
+            "title": "Opaque Manuscript",
+            "sections": [
+                {
+                    "text": "#### Exposure\n\nThe hiddenneedle and tunnel are discussed here.",
+                    "tables": {},
+                    "images": {},
+                }
+            ],
+        },
+        "doc-extra-one": {
+            "id": "doc-extra-one",
+            "title": "Alpha Beta Handbook",
+            "sections": [{"text": "#### Intro\n\nunrelated narrative", "tables": {}, "images": {}}],
+        },
+        "doc-extra-two": {
+            "id": "doc-extra-two",
+            "title": "Unrelated Extra",
+            "sections": [{"text": "#### Notes\n\nnothing relevant", "tables": {}, "images": {}}],
+        },
+        "doc-extra-three": {
+            "id": "doc-extra-three",
+            "title": "Never Selected",
+            "sections": [{"text": "#### Notes\n\nnot part of the slice", "tables": {}, "images": {}}],
+        },
+        "doc-ignored": {
+            "id": "doc-ignored",
+            "title": "Ignored Source",
+            "sections": [{"text": "#### Notes\n\nnot in qrels tests", "tables": {}, "images": {}}],
+        },
+    }
+    (slice_root / "queries.json").write_text(json.dumps(queries), encoding="utf-8")
+    (slice_root / "qrels.json").write_text(json.dumps(qrels), encoding="utf-8")
+    (slice_root / "pdf_urls.json").write_text(json.dumps(pdf_urls), encoding="utf-8")
+    for doc_id, record in documents.items():
+        (corpus / f"{doc_id}.json").write_text(json.dumps(record), encoding="utf-8")
+    return root
+
+
+def test_recall_measurement_selects_slice_and_scores_product_ranked_documents(tmp_path: Path):
+    dataset = _write_synthetic_recall_dataset(tmp_path / "dataset")
+
+    report = measure_open_rag_bench_recall(
+        dataset,
+        revision="fixture-v1",
+        work_dir=tmp_path / "work",
+        query_count=3,
+        extra_document_count=2,
+    )
+
+    assert report["dataset"] == "vectara/open_ragbench"
+    assert report["revision"] == "fixture-v1"
+    assert report["queries"] == 3
+    assert report["documents"] == 5
+    assert report["product"]["recall_at_1"] == pytest.approx(1 / 3)
+    assert report["product"]["recall_at_5"] == pytest.approx(2 / 3)
+    assert report["product"]["recall_at_20"] == pytest.approx(2 / 3)
+    assert set(report["latency_ms"]) == {"p50", "p95"}
+    for value in report["latency_ms"].values():
+        assert isinstance(value, (int, float)) and not isinstance(value, bool)
+        assert math.isfinite(value) and value >= 0
+    assert report["latency_ms"]["p50"] <= report["latency_ms"]["p95"]
+    rendered = sorted(
+        path.name for path in (tmp_path / "work" / "open_rag_bench" / "corpus").glob("*.md")
+    )
+    assert rendered == [
+        "doc-extra-one.md",
+        "doc-extra-two.md",
+        "doc-gold-one.md",
+        "doc-gold-three.md",
+        "doc-gold-two.md",
+    ]
+
+
+def test_recall_measurement_cold_text_diagnostic_scores_section_bodies(tmp_path: Path):
+    dataset = _write_synthetic_recall_dataset(tmp_path / "dataset")
+
+    report = measure_open_rag_bench_recall(
+        dataset,
+        revision="fixture-v1",
+        work_dir=tmp_path / "work",
+        query_count=3,
+        extra_document_count=2,
+    )
+
+    assert report["product"]["recall_at_1"] == pytest.approx(1 / 3)
+    assert report["cold_text"]["recall_at_1"] == pytest.approx(1.0)
+    assert report["cold_text"]["recall_at_5"] == pytest.approx(1.0)
+    assert report["cold_text"]["recall_at_20"] == pytest.approx(1.0)
+    assert report["cold_text"]["recall_at_1"] > report["product"]["recall_at_1"]
+
+
+def test_recall_measurement_runs_without_network(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    def blocked(*args, **kwargs):
+        raise AssertionError("network access attempted")
+
+    monkeypatch.setattr(socket, "create_connection", blocked)
+    monkeypatch.setattr(socket.socket, "connect", blocked)
+    monkeypatch.setattr(socket.socket, "connect_ex", blocked)
+    dataset = _write_synthetic_recall_dataset(tmp_path / "dataset")
+
+    report = measure_open_rag_bench_recall(
+        dataset,
+        revision="offline",
+        work_dir=tmp_path / "work",
+        query_count=3,
+        extra_document_count=2,
+    )
+
+    assert report["revision"] == "offline"
+    assert report["queries"] == 3
+    assert report["documents"] == 5
+    assert report["cold_text"]["recall_at_1"] == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("bad_count", [0, -1, True, "2", 1.5])
+@pytest.mark.parametrize("key", ["query_count", "extra_document_count"])
+def test_recall_measurement_rejects_non_positive_counts(tmp_path: Path, key: str, bad_count):
+    dataset = _write_synthetic_recall_dataset(tmp_path / "dataset")
+
+    with pytest.raises(ValueError, match="positive integer"):
+        measure_open_rag_bench_recall(dataset, work_dir=tmp_path / "work", **{key: bad_count})
+
+
+def test_recall_measurement_revision_comes_from_env_or_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    dataset = _write_synthetic_recall_dataset(tmp_path / "dataset")
+    monkeypatch.setenv("EPISODIC_OPEN_RAG_BENCH_REVISION", "env-sha")
+    report = measure_open_rag_bench_recall(
+        dataset,
+        work_dir=tmp_path / "from-env",
+        query_count=1,
+        extra_document_count=1,
+    )
+    assert report["revision"] == "env-sha"
+
+    monkeypatch.delenv("EPISODIC_OPEN_RAG_BENCH_REVISION")
+    report = measure_open_rag_bench_recall(
+        dataset,
+        work_dir=tmp_path / "unknown",
+        query_count=1,
+        extra_document_count=1,
+    )
+    assert report["revision"] == "unknown"
+
+
+@pytest.mark.open_rag_bench
+def test_opt_in_local_open_rag_bench_recall_measurement(tmp_path: Path):
+    env = resolve_open_rag_bench_env()
+    if env.dataset_dir is None:
+        pytest.skip(
+            "set EPISODIC_OPEN_RAG_BENCH_DIR to a local copy of vectara/open_ragbench "
+            "(dataset root or pdf/arxiv) to run the Open RAG Bench recall measurement; "
+            "optionally set EPISODIC_OPEN_RAG_BENCH_REVISION"
+        )
+
+    report = measure_open_rag_bench_recall(
+        env.dataset_dir,
+        revision=env.revision,
+        work_dir=tmp_path / "work",
+    )
+    print(json.dumps(report, indent=2))
+
+    assert report["dataset"] == "vectara/open_ragbench"
+    assert report["revision"] == (env.revision or "unknown")
+    assert report["queries"] >= 1
+    assert report["documents"] >= 1
+    for section in ("product", "cold_text"):
+        scores = report[section]
+        assert set(scores) == {"recall_at_1", "recall_at_5", "recall_at_20"}
+        for value in scores.values():
+            assert math.isfinite(value) and 0.0 <= value <= 1.0
+        assert scores["recall_at_1"] <= scores["recall_at_5"] <= scores["recall_at_20"]
+    assert set(report["latency_ms"]) == {"p50", "p95"}
+    for value in report["latency_ms"].values():
+        assert isinstance(value, (int, float)) and not isinstance(value, bool)
+        assert math.isfinite(value) and value >= 0
+    assert report["latency_ms"]["p50"] <= report["latency_ms"]["p95"]
