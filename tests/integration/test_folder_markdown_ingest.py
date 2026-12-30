@@ -50,7 +50,7 @@ def test_ingest_folder_markdown_ingests_every_markdown_once(tmp_path):
     assert loaded.payloads[plain_id] == b"No headings here.\n"
 
 
-def test_ingest_folder_markdown_mode_yields_documents_chunks_and_cold_bodies(tmp_path):
+def test_ingest_folder_in_markdown_mode_yields_documents_chunks_and_cold_bodies(tmp_path):
     folder = tmp_path / "notes"
     folder.mkdir()
     first = folder / "first.md"
@@ -79,7 +79,7 @@ def test_unknown_ingest_mode_fails_before_parsing_and_leaves_graph_unchanged(mon
     (folder / "note.md").write_text("# Note\n\nBody.\n", encoding="utf-8")
     registry = tmp_path / "home" / "graphs.json"
 
-    existing = ingest_folder_markdown(folder, "Existing", registry=registry)
+    existing = ingest_folder(folder, "Existing", mode="markdown", registry=registry)
     graph_path = Path(existing["path"])
     before = graph_path.read_bytes()
     registry_before = registry.read_bytes()
@@ -90,21 +90,18 @@ def test_unknown_ingest_mode_fails_before_parsing_and_leaves_graph_unchanged(mon
     monkeypatch.setattr("episodic.ingest.markdown_node.add_markdown_file", fail_parse)
     monkeypatch.setattr("episodic.ingest.markdown_node.parse_markdown_node", fail_parse)
 
-    with pytest.raises(ValueError, match="unknown ingest mode"):
-        ingest_folder(folder, "New", mode="unknown", registry=registry)
-    with pytest.raises(ValueError, match="unknown ingest mode"):
-        ingest_folder(folder, "Existing", mode="unknown", registry=registry)
-    with pytest.raises(ValueError, match="unknown ingest mode"):
-        ingest_folder_markdown(folder, "Existing", mode="unknown", registry=registry)
-    with pytest.raises(ValueError, match="unknown ingest mode"):
-        ingest_folder(
-            folder / "missing",
-            "New",
-            mode="unknown",
-            on_exists="invalid",
-            edge_type="invalid",
-            registry=registry,
-        )
+    bad_calls = [
+        ((folder, "New"), {"mode": "unknown"}),
+        ((folder, "Existing"), {"mode": "unknown"}),
+        ((folder, "New"), {"mode": []}),
+        (
+            (folder / "missing", "New"),
+            {"mode": "unknown", "on_exists": "invalid", "edge_type": "invalid"},
+        ),
+    ]
+    for args, kwargs in bad_calls:
+        with pytest.raises(ValueError, match="unknown ingest mode"):
+            ingest_folder(*args, registry=registry, **kwargs)
 
     assert not (registry.parent / "graphs" / "New" / "graph.json").exists()
     assert graph_path.read_bytes() == before
