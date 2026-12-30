@@ -787,3 +787,18 @@ def test_terms_shorter_than_two_characters_are_ignored():
 
     assert [(hit.id, hit.score) for hit in package.ranked_documents] == [(guide.id, 2)]
     assert context_search(graph, root.id, "a i").ranked_documents == ()
+
+
+def test_ranked_documents_break_ties_by_id_and_cap_at_twenty():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    guides = [graph.add_node(document(f"guide {index}", f"docs/guide{index}.md")) for index in range(22)]
+    for guide in guides:
+        link(graph, root, guide, "contains")
+
+    package = context_search(graph, root.id, "guide")
+
+    assert len(package.ranked_documents) == 20
+    assert [hit.id for hit in package.ranked_documents] == sorted(guide.id for guide in guides)[:20]
+    assert [hit.score for hit in package.ranked_documents] == [1] * 20
+    assert [hit.rank for hit in package.ranked_documents] == list(range(1, 21))

@@ -18,6 +18,7 @@ DEPTH_CAP = 5
 NODE_CAP = 2000
 BEAM_WIDTH = 3
 CALL_BUDGET = 8
+RANKED_DOCUMENT_CAP = 20
 
 
 class ContextSearchError(ValueError):
@@ -226,7 +227,7 @@ def _rank_documents(graph: MemoryGraph, members: set[str], question: str) -> tup
     scored.sort(key=lambda item: (-item[0], item[1]))
     return tuple(
         RankedDocument(node.id, node.type, node.label, node.provenance_ref, score, rank)
-        for rank, (score, _member_id, node) in enumerate(scored, start=1)
+        for rank, (score, _member_id, node) in enumerate(scored[:RANKED_DOCUMENT_CAP], start=1)
     )
 
 
