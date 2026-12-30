@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+import string
 import time
 import warnings
 from collections.abc import Callable, Iterable, Mapping
@@ -10,7 +12,7 @@ from typing import Protocol
 
 from episodic.model.adjacency import MemoryGraph
 from episodic.model.identity import edge_id
-from episodic.model.types import EDGE_TYPES, HotNode
+from episodic.model.types import EDGE_TYPES, HotNode, Provenance
 
 ALGORITHMIC_WALK = "algorithmic_walk"
 SYSTEM_ONE_HOP_CHOICE = "system_one_hop_choice"
@@ -18,6 +20,7 @@ DEPTH_CAP = 5
 NODE_CAP = 2000
 BEAM_WIDTH = 3
 CALL_BUDGET = 8
+RANKED_DOCUMENT_CAP = 20
 
 
 class ContextSearchError(ValueError):
@@ -65,6 +68,16 @@ class QuestionInterpreter(Protocol):
 
 
 @dataclass(frozen=True)
+class RankedDocument:
+    id: str
+    type: str
+    label: str
+    provenance: Provenance
+    score: int
+    rank: int
+
+
+@dataclass(frozen=True)
 class ContextPackage:
     nodes: tuple[HotNode, ...]
     interior_edges: tuple[InteriorEdge, ...]
@@ -73,6 +86,7 @@ class ContextPackage:
     strategy: str
     model_call_count: int
     latency_class: str
+    ranked_documents: tuple[RankedDocument, ...] = ()
 
 
 def context_search(
@@ -113,6 +127,7 @@ def context_search(
         nodes, interior, boundary = _algorithmic_walk(graph, root_id, members, allowed_edge_types)
         calls = 0
         strategy_name = ALGORITHMIC_WALK
+    ranked_documents = _rank_documents(graph, members, question)
     return ContextPackage(
         nodes=nodes,
         interior_edges=interior,
@@ -121,6 +136,7 @@ def context_search(
         strategy=strategy_name,
         model_call_count=calls + interpret_calls,
         latency_class=_latency_class(now() - started),
+        ranked_documents=ranked_documents,
     )
 
 
@@ -175,6 +191,55 @@ def _subtree(graph: MemoryGraph, root_id: str) -> set[str]:
             members.add(child_id)
             stack.append(child_id)
     return members
+
+
+def _question_terms(question: str) -> tuple[str, ...]:
+    stripped = (term.strip(string.punctuation) for term in question.casefold().split())
+    return tuple(term for term in dict.fromkeys(stripped) if len(term) >= 2)
+
+
+def _document_chunks(graph: MemoryGraph, document_id: str) -> list[HotNode]:
+    chunk_ids = graph.neighbors(document_id, edge_type="contains", direction="out")
+    return [graph.nodes[nid] for nid in chunk_ids if graph.nodes[nid].type == "chunk"]
+
+
+def _label_and_locator(node: HotNode) -> tuple[str, ...]:
+    texts = [node.label]
+    if node.provenance_ref.locator is not None:
+        texts.append(node.provenance_ref.locator)
+    return tuple(texts)
+
+
+def _document_texts(graph: MemoryGraph, document: HotNode) -> tuple[str, ...]:
+    texts = list(_label_and_locator(document))
+    for chunk in _document_chunks(graph, document.id):
+        texts.extend(_label_and_locator(chunk))
+    return tuple(texts)
+
+
+def _document_score(graph: MemoryGraph, document: HotNode, patterns: tuple[re.Pattern[str], ...]) -> int:
+    texts = tuple(text.casefold() for text in _document_texts(graph, document))
+    return sum(1 for pattern in patterns if any(pattern.search(text) for text in texts))
+
+
+def _rank_documents(graph: MemoryGraph, members: set[str], question: str) -> tuple[RankedDocument, ...]:
+    terms = _question_terms(question)
+    if not terms:
+        return ()
+    patterns = tuple(re.compile(rf"(?<!\w){re.escape(term)}(?!\w)") for term in terms)
+    scored: list[tuple[int, str, HotNode]] = []
+    for member_id in members:
+        node = graph.nodes[member_id]
+        if node.type != "document":
+            continue
+        score = _document_score(graph, node, patterns)
+        if score > 0:
+            scored.append((score, member_id, node))
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return tuple(
+        RankedDocument(node.id, node.type, node.label, node.provenance_ref, score, rank)
+        for rank, (score, _member_id, node) in enumerate(scored[:RANKED_DOCUMENT_CAP], start=1)
+    )
 
 
 def _incident(

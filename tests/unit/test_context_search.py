@@ -2,6 +2,7 @@ import warnings
 
 import pytest
 
+import episodic.search.context
 from episodic.model import Edge, HotNode, MemoryGraph, Provenance, edge_id, node_id
 from episodic.search.context import (
     ContextSearchError,
@@ -667,3 +668,380 @@ def test_interpreter_latency_counts_inside_search_clock():
             clock=clock_at(0.0, 10.01),
         )
     assert package.latency_class == "missed_target"
+
+
+def document(name: str, path: str, locator: str | None = None) -> HotNode:
+    return HotNode(node_id("document", path, name), "document", name, Provenance(path, locator))
+
+
+def chunk(name: str, path: str, locator: str | None = None) -> HotNode:
+    return HotNode(node_id("chunk", path, name), "chunk", name, Provenance(path, locator))
+
+
+def test_question_with_no_matching_terms_returns_an_empty_ranked_list():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    guide = graph.add_node(document("guide", "docs/guide.md"))
+    link(graph, root, guide, "contains")
+
+    package = context_search(graph, root.id, "unrelated vocabulary")
+
+    assert [item.id for item in package.nodes] == [root.id, guide.id]
+    assert package.ranked_documents == ()
+
+
+def test_ranked_documents_list_every_matching_document_best_first():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    runbook = graph.add_node(document("runbook", "docs/runbook.md"))
+    config = graph.add_node(chunk("where is the config stored", "docs/runbook.md"))
+    incident = graph.add_node(chunk("section 39 mentioned", "docs/runbook.md"))
+    design = graph.add_node(document("design notes", "docs/design.md"))
+    heading = graph.add_node(chunk("section 39", "docs/design.md"))
+    glossary = graph.add_node(document("glossary", "docs/glossary.md"))
+    terms = graph.add_node(chunk("terms and definitions", "docs/glossary.md"))
+    link(graph, root, runbook, "contains")
+    link(graph, root, design, "contains")
+    link(graph, root, glossary, "contains")
+    link(graph, runbook, config, "contains")
+    link(graph, runbook, incident, "contains")
+    link(graph, design, heading, "contains")
+    link(graph, glossary, terms, "contains")
+
+    package = context_search(graph, root.id, "where is section 39 mentioned")
+
+    assert [hit.id for hit in package.ranked_documents] == [runbook.id, design.id]
+    first, second = package.ranked_documents
+    assert first.id == runbook.id
+    assert first.type == "document"
+    assert first.label == "runbook"
+    assert first.provenance == runbook.provenance_ref
+    assert first.score == 5
+    assert first.rank == 1
+    assert second.id == design.id
+    assert second.type == "document"
+    assert second.label == "design notes"
+    assert second.provenance == design.provenance_ref
+    assert second.score == 2
+    assert second.rank == 2
+    assert glossary.id not in {hit.id for hit in package.ranked_documents}
+    assert {item.id for item in package.nodes} == {
+        root.id,
+        runbook.id,
+        design.id,
+        glossary.id,
+        config.id,
+        incident.id,
+        heading.id,
+        terms.id,
+    }
+    repeat = context_search(graph, root.id, "where is section 39 mentioned")
+    assert repeat.ranked_documents == package.ranked_documents
+
+
+def test_the_root_counts_when_itself_a_document():
+    graph = MemoryGraph()
+    root = graph.add_node(document("section 39 overview", "docs/overview.md"))
+
+    package = context_search(graph, root.id, "section 39")
+
+    assert [(hit.id, hit.score, hit.rank) for hit in package.ranked_documents] == [(root.id, 2, 1)]
+
+
+def test_locators_count_toward_the_score():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    index = graph.add_node(document("index", "docs/index.md", "section 39"))
+    intro = graph.add_node(chunk("intro", "docs/index.md", "mentioned"))
+    link(graph, root, index, "contains")
+    link(graph, index, intro, "contains")
+
+    package = context_search(graph, root.id, "section 39 mentioned")
+
+    assert [(hit.id, hit.score, hit.rank) for hit in package.ranked_documents] == [(index.id, 3, 1)]
+
+
+def test_a_describes_linked_chunk_gives_no_credit_to_the_document():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    guide = graph.add_node(document("guide", "docs/guide.md"))
+    heading = graph.add_node(chunk("section 39", "docs/guide.md"))
+    link(graph, root, guide, "contains")
+    link(graph, guide, heading, "describes")
+
+    package = context_search(graph, root.id, "where is section 39 mentioned")
+
+    assert [item.id for item in package.nodes] == [root.id, guide.id]
+    assert [(edge.type, edge.inside_id, edge.outside_id) for edge in package.boundary_edges] == [
+        ("describes", guide.id, heading.id)
+    ]
+    assert package.ranked_documents == ()
+
+
+def test_a_references_edge_to_another_documents_chunk_gives_no_credit():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    alpha = graph.add_node(document("alpha", "docs/alpha.md"))
+    design = graph.add_node(document("design", "docs/design.md"))
+    heading = graph.add_node(chunk("section 39", "docs/design.md"))
+    link(graph, root, alpha, "contains")
+    link(graph, root, design, "contains")
+    link(graph, design, heading, "contains")
+    link(graph, alpha, heading, "references")
+
+    package = context_search(graph, root.id, "where is section 39 mentioned")
+
+    assert [(hit.id, hit.score) for hit in package.ranked_documents] == [(design.id, 2)]
+
+
+def test_matching_folds_case_in_the_question_and_the_labels():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    design = graph.add_node(document("Design Notes", "docs/design.md"))
+    heading = graph.add_node(chunk("Section 39", "docs/design.md"))
+    link(graph, root, design, "contains")
+    link(graph, design, heading, "contains")
+
+    lower = context_search(graph, root.id, "section 39")
+    upper = context_search(graph, root.id, "SECTION 39")
+
+    assert [hit.id for hit in lower.ranked_documents] == [design.id]
+    assert lower.ranked_documents[0].score == 2
+    assert lower.ranked_documents[0].label == "Design Notes"
+    assert upper.ranked_documents == lower.ranked_documents
+
+
+def test_question_punctuation_does_not_change_the_ranked_documents():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    design = graph.add_node(document("design notes", "docs/design.md"))
+    heading = graph.add_node(chunk("section 39", "docs/design.md"))
+    link(graph, root, design, "contains")
+    link(graph, design, heading, "contains")
+
+    plain = context_search(graph, root.id, "where is section 39")
+    punctuated = context_search(graph, root.id, "Where is section 39?")
+
+    assert punctuated.question == "Where is section 39?"
+    assert [(hit.id, hit.score, hit.rank) for hit in plain.ranked_documents] == [(design.id, 2, 1)]
+    assert punctuated.ranked_documents == plain.ranked_documents
+
+
+def test_a_term_only_matches_on_word_boundaries():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    near = graph.add_node(document("section 39", "docs/near.md"))
+    far = graph.add_node(document("section 1399", "docs/far.md"))
+    link(graph, root, near, "contains")
+    link(graph, root, far, "contains")
+
+    package = context_search(graph, root.id, "where is section 39 mentioned")
+
+    assert [(hit.id, hit.score, hit.rank) for hit in package.ranked_documents] == [
+        (near.id, 2, 1),
+        (far.id, 1, 2),
+    ]
+
+
+def test_terms_shorter_than_two_characters_are_ignored():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    guide = graph.add_node(document("a i section 39", "docs/guide.md"))
+    link(graph, root, guide, "contains")
+
+    package = context_search(graph, root.id, "a i section 39")
+
+    assert [(hit.id, hit.score) for hit in package.ranked_documents] == [(guide.id, 2)]
+    assert context_search(graph, root.id, "a i").ranked_documents == ()
+
+
+def test_ranked_documents_break_ties_by_id_and_cap_at_twenty():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    guides = [graph.add_node(document(f"guide {index}", f"docs/guide{index}.md")) for index in range(22)]
+    for guide in guides:
+        link(graph, root, guide, "contains")
+
+    package = context_search(graph, root.id, "guide")
+
+    assert len(package.ranked_documents) == 20
+    assert [hit.id for hit in package.ranked_documents] == sorted(guide.id for guide in guides)[:20]
+    assert [hit.score for hit in package.ranked_documents] == [1] * 20
+    assert [hit.rank for hit in package.ranked_documents] == list(range(1, 21))
+
+
+class NoPayloadReads:
+    """Any read of graph.payloads during a search fails the test."""
+
+    def __getattr__(self, name: str) -> object:
+        raise AssertionError(f"graph.payloads.{name} was read during the search")
+
+    def __getitem__(self, key: str) -> bytes:
+        raise AssertionError("graph.payloads was read during the search")
+
+
+def test_ranking_reads_no_payloads_and_returns_the_full_package(monkeypatch):
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    runbook = graph.add_node(document("runbook", "docs/runbook.md"))
+    incident = graph.add_node(chunk("section 39 mentioned", "docs/runbook.md"))
+    design = graph.add_node(document("design", "docs/design.md"))
+    heading = graph.add_node(chunk("section 39", "docs/design.md"))
+    glossary = graph.add_node(document("glossary", "docs/glossary.md"))
+    definitions = graph.add_node(chunk("terms and definitions", "docs/glossary.md"))
+    link(graph, root, runbook, "contains")
+    link(graph, root, design, "contains")
+    link(graph, root, glossary, "contains")
+    link(graph, runbook, incident, "contains")
+    link(graph, design, heading, "contains")
+    link(graph, glossary, definitions, "contains")
+    graph.put_payload(runbook.id, b"BODY-39-HIDDEN")
+    graph.put_payload(incident.id, b"BODY-39-HIDDEN")
+
+    def refuse(self, node_id):
+        raise AssertionError("a payload was read during the search")
+
+    monkeypatch.setattr(MemoryGraph, "get_payload", refuse)
+    kept_payloads = graph.payloads
+    graph.payloads = NoPayloadReads()
+
+    package = context_search(graph, root.id, "where is section 39 mentioned")
+
+    graph.payloads = kept_payloads
+    monkeypatch.undo()
+
+    assert package.strategy == "algorithmic_walk"
+    assert package.nodes[0].id == root.id
+    assert {item.id for item in package.nodes} == {
+        root.id,
+        runbook.id,
+        design.id,
+        glossary.id,
+        incident.id,
+        heading.id,
+        definitions.id,
+    }
+    assert {(edge.type, edge.source_id, edge.target_id) for edge in package.interior_edges} == {
+        ("contains", root.id, runbook.id),
+        ("contains", root.id, design.id),
+        ("contains", root.id, glossary.id),
+        ("contains", runbook.id, incident.id),
+        ("contains", design.id, heading.id),
+        ("contains", glossary.id, definitions.id),
+    }
+    assert package.boundary_edges == ()
+    assert [(hit.id, hit.score, hit.rank) for hit in package.ranked_documents] == [
+        (runbook.id, 3, 1),
+        (design.id, 2, 2),
+    ]
+    assert package.ranked_documents[0].provenance == runbook.provenance_ref
+    assert "BODY-39-HIDDEN" not in repr(package)
+    assert graph.get_payload(runbook.id) == b"BODY-39-HIDDEN"
+    assert graph.get_payload(incident.id) == b"BODY-39-HIDDEN"
+
+
+def test_stop_score_wins_walks_one_node_but_ranks_other_subtree_documents():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    runbook = graph.add_node(document("runbook", "docs/runbook.md"))
+    incident = graph.add_node(chunk("section 39 mentioned", "docs/runbook.md"))
+    design = graph.add_node(document("design", "docs/design.md"))
+    heading = graph.add_node(chunk("section 39", "docs/design.md"))
+    link(graph, root, runbook, "contains")
+    link(graph, runbook, incident, "contains")
+    link(graph, root, design, "contains")
+    link(graph, design, heading, "contains")
+    adapter = FakeAdapter({})
+
+    package = context_search(graph, root.id, "where is section 39 mentioned", adapter=adapter)
+
+    assert package.strategy == "system_one_hop_choice"
+    assert [item.id for item in package.nodes] == [root.id]
+    assert package.interior_edges == ()
+    assert package.boundary_edges == ()
+    assert len(adapter.calls) == 1
+    assert package.model_call_count == 1
+    assert [(hit.id, hit.score, hit.rank) for hit in package.ranked_documents] == [
+        (runbook.id, 3, 1),
+        (design.id, 2, 2),
+    ]
+
+
+def test_ranking_scores_the_original_question_not_the_interpreted_one():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    runbook = graph.add_node(document("runbook", "docs/runbook.md"))
+    incident = graph.add_node(chunk("section 39 mentioned", "docs/runbook.md"))
+    link(graph, root, runbook, "contains")
+    link(graph, runbook, incident, "contains")
+    interpreter = FakeInterpreter("completely unrelated wording")
+
+    package = context_search(graph, root.id, "where is section 39 mentioned", interpreter=interpreter)
+
+    assert interpreter.calls == [("where is section 39 mentioned", root.id)]
+    assert package.question == "where is section 39 mentioned"
+    assert [(hit.id, hit.score, hit.rank) for hit in package.ranked_documents] == [(runbook.id, 3, 1)]
+    assert package.model_call_count == 1
+
+
+def test_edge_types_filter_the_walk_but_not_the_ranked_subtree():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    caller = graph.add_node(node("caller"))
+    runbook = graph.add_node(document("runbook", "docs/runbook.md"))
+    incident = graph.add_node(chunk("section 39 mentioned", "docs/runbook.md"))
+    link(graph, root, caller, "calls")
+    link(graph, root, runbook, "contains")
+    link(graph, runbook, incident, "contains")
+
+    package = context_search(graph, root.id, "where is section 39 mentioned", edge_types=["calls"])
+
+    assert [item.id for item in package.nodes] == [root.id]
+    assert package.interior_edges == ()
+    assert [(edge.type, edge.inside_id, edge.outside_id) for edge in package.boundary_edges] == [
+        ("calls", root.id, caller.id)
+    ]
+    assert [(hit.id, hit.score, hit.rank) for hit in package.ranked_documents] == [(runbook.id, 3, 1)]
+
+
+def test_ranking_time_counts_inside_the_latency_clock(monkeypatch):
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    guide = graph.add_node(document("guide", "docs/guide.md"))
+    link(graph, root, guide, "contains")
+    real_rank_documents = episodic.search.context._rank_documents
+    fake_clock = {"elapsed": 0.0}
+
+    def slow_rank_documents(graph_argument, members, question):
+        ranked = real_rank_documents(graph_argument, members, question)
+        fake_clock["elapsed"] += 11.0
+        return ranked
+
+    monkeypatch.setattr(episodic.search.context, "_rank_documents", slow_rank_documents)
+
+    with pytest.warns(RuntimeWarning, match="search exceeded 10 seconds"):
+        package = context_search(graph, root.id, "guide", clock=lambda: fake_clock["elapsed"])
+
+    assert package.latency_class == "missed_target"
+    assert [hit.id for hit in package.ranked_documents] == [guide.id]
+
+
+def test_missing_root_fails_before_ranking_runs(monkeypatch):
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    runbook = graph.add_node(document("runbook", "docs/runbook.md"))
+    incident = graph.add_node(chunk("section 39 mentioned", "docs/runbook.md"))
+    link(graph, root, runbook, "contains")
+    link(graph, runbook, incident, "contains")
+    graph.put_payload(runbook.id, b"BODY-39-HIDDEN")
+
+    def refuse(self, node_id):
+        raise AssertionError("a payload was read during the search")
+
+    monkeypatch.setattr(MemoryGraph, "get_payload", refuse)
+
+    with pytest.raises(ContextSearchError, match="subtree root is unknown"):
+        context_search(graph, "missing-root", "where is section 39 mentioned")
+
+    monkeypatch.undo()
+    assert graph.get_payload(runbook.id) == b"BODY-39-HIDDEN"

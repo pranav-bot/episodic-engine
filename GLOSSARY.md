@@ -26,6 +26,10 @@ _Avoid_: search result, prompt
 An ordinary-language question that returns one context package.
 _Avoid_: natural-language routing, query
 
+**Ranked documents**:
+Every document in the searched subtree whose hot label or locator matches the question, ordered by score, carried on the context package.
+_Avoid_: search results, hit list
+
 **System One hop choice**:
 A choice among the real edges at the current node, returned as a distribution plus a stop score.
 _Avoid_: Jev, type-one model
