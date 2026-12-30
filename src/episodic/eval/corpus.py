@@ -293,8 +293,7 @@ def _load_version(
     cost_path = version_dir / "ingest_cost.json"
     if not all(path.is_file() for path in (graph_path, manifest_path, tasks_path, cost_path)):
         raise ValueError("eval corpus version is not on disk")
-    _assert_manifest_compatible(manifest_path, manifest, chunking, max_tokens)
-    stored = json.loads(manifest_path.read_text(encoding="utf-8"))
+    stored = _assert_manifest_compatible(manifest_path, manifest, chunking, max_tokens)
     _, graph = load_graph(graph_path)
     expected = _fingerprint(
         graph,
@@ -431,8 +430,10 @@ def _assert_manifest_compatible(
     manifest: EvalManifest,
     chunking: str,
     max_tokens: int | None,
-) -> None:
+) -> dict[str, Any]:
     stored = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(stored, dict):
+        raise ValueError("eval corpus manifest must be a JSON object")
     if stored.get("chunking") != chunking or stored.get("max_tokens") != max_tokens:
         raise ValueError("eval corpus chunking does not match the stored version")
     stored_record = {
@@ -442,6 +443,7 @@ def _assert_manifest_compatible(
     }
     if stored_record != _manifest_record(manifest):
         raise ValueError("eval manifest does not match the stored version")
+    return stored
 
 
 def _resolved_tasks_text(tasks: tuple[ResolvedEvalTask, ...]) -> str:

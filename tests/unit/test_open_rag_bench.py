@@ -790,3 +790,24 @@ def test_opt_in_local_open_rag_bench_recall_measurement():
             assert math.isfinite(value) and 0.0 <= value <= 1.0
         assert scores["recall_at_1"] <= scores["recall_at_5"] <= scores["recall_at_20"]
     _assert_latency_report(report["latency_ms"])
+
+
+def test_loader_accepts_legitimate_document_id_with_double_dots(tmp_path: Path):
+    slice_dir = tmp_path / "slice"
+    shutil.copytree(FIXTURE, slice_dir)
+    for path in (slice_dir / "queries.json", slice_dir / "qrels.json"):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        text = json.dumps(data).replace("doc-quantum", "doc..quantum")
+        path.write_text(text, encoding="utf-8")
+    corpus_doc = slice_dir / "corpus" / "doc-quantum.json"
+    record = json.loads(corpus_doc.read_text(encoding="utf-8"))
+    record["id"] = "doc..quantum"
+    corpus_doc.write_text(json.dumps(record), encoding="utf-8")
+
+    slice_ = load_open_rag_slice(slice_dir)
+
+    assert [document.id for document in slice_.documents] == [
+        "doc-cooking",
+        "doc-gardening",
+        "doc..quantum",
+    ]

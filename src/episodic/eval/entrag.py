@@ -94,13 +94,13 @@ def _source(raw: object, domain: object, task_id: str) -> EvalSource:
     if not isinstance(raw, dict) or not isinstance(raw.get("filename"), str):
         raise ValueError(f"entrag task {task_id} source needs a filename")
     filename = entrag_corpus_relative_path(str(domain), raw["filename"])
-    pages = raw.get("pages")
-    if pages is None:
-        pages = []
-    if not isinstance(pages, list):
-        raise ValueError(f"entrag task {task_id} pages must be a list")
-    try:
-        page_numbers = tuple(int(page) for page in pages)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"entrag task {task_id} pages must be integers") from exc
+    if "pages" not in raw:
+        page_numbers: tuple[int, ...] = ()
+    else:
+        pages = raw["pages"]
+        if not isinstance(pages, list):
+            raise ValueError(f"entrag task {task_id} pages must be a list")
+        if any(isinstance(page, bool) or not isinstance(page, int) for page in pages):
+            raise ValueError(f"entrag task {task_id} pages must be integers")
+        page_numbers = tuple(pages)
     return EvalSource(filename=filename, pages=page_numbers)

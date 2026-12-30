@@ -121,7 +121,7 @@ def test_manifest_version_must_be_one():
         load_manifest({"version": 2, "tasks": []})
 
 
-@pytest.mark.parametrize("pages", ["1", "12", True, 1, {"1": 1}, [True], ["1"]])
+@pytest.mark.parametrize("pages", [None, "1", "12", True, 1, {"1": 1}, [True], ["1"]])
 def test_manifest_pages_must_be_a_list_of_integers(pages):
     manifest = {
         "version": 1,
@@ -130,3 +130,11 @@ def test_manifest_pages_must_be_a_list_of_integers(pages):
 
     with pytest.raises(ValueError, match="pages"):
         load_manifest(manifest)
+
+
+def test_manifest_absent_pages_default_to_empty_tuple():
+    manifest = load_manifest(
+        {"version": 1, "tasks": [{"id": "default", "sources": [{"filename": "docs/a.md"}]}]}
+    )
+
+    assert manifest.tasks[0].sources[0].pages == ()

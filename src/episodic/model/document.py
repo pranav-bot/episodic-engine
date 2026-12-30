@@ -28,13 +28,6 @@ _EMPTY_PAYLOADS_TAIL_BYTES = 256 * 1024
 _SMALL_FILE_BYTES = 1024 * 1024
 
 
-def write_text_atomic(path: Path, text: str) -> None:
-    """Write through the graph module helper, resolved at call time."""
-    from episodic.graph import write_text_atomic as _write_text_atomic
-
-    _write_text_atomic(path, text)
-
-
 class _HotDocumentReader:
     """Parse graph.json without materializing skipped cold payload strings."""
 
@@ -370,6 +363,8 @@ def save_graph(path: Path, name: str, graph: Any) -> None:
 
     document_text = json.dumps(_document(name, graph), ensure_ascii=False, indent=2) + "\n"
 
+    from episodic.graph import write_text_atomic
+
     created_store = False
     staged: list[tuple[Path, Path]] = []
     try:
@@ -382,12 +377,29 @@ def save_graph(path: Path, name: str, graph: Any) -> None:
             staged.append((_write_staging_file(store, target.name, encoded_text), target))
         write_text_atomic(path, document_text)
     except BaseException:
-        for staged_path, _target in staged:
-            staged_path.unlink(missing_ok=True)
-        if created_store:
-            _remove_dir_if_empty(store)
+        _discard_staged(store, staged, created_store)
         raise
 
+    _commit_payload_store(
+        path=path,
+        store=store,
+        staged=staged,
+        keep=set(graph.payloads),
+        old_graph_text=old_graph_text,
+        created_store=created_store,
+    )
+
+
+def _commit_payload_store(
+    *,
+    path: Path,
+    store: Path,
+    staged: list[tuple[Path, Path]],
+    keep: set[str],
+    old_graph_text: str | None,
+    created_store: bool,
+) -> None:
+    """Promote staged bodies and retire stale ones, rolling back before the commit point."""
     backups: dict[Path, Path | None] = {}
     promoted: list[Path] = []
     moved_stale: list[tuple[Path, Path]] = []
@@ -401,7 +413,6 @@ def save_graph(path: Path, name: str, graph: Any) -> None:
             os.replace(staged_path, target)
             promoted.append(target)
 
-        keep = set(graph.payloads)
         for item in list(store.iterdir()):
             if item.name.startswith("."):
                 continue
@@ -409,59 +420,93 @@ def save_graph(path: Path, name: str, graph: Any) -> None:
                 backup = _backup_path(store, item.name)
                 os.replace(item, backup)
                 moved_stale.append((item, backup))
-
-        for backup in backups.values():
-            if backup is not None:
-                backup.unlink(missing_ok=True)
-        for _item, backup in moved_stale:
-            backup.unlink(missing_ok=True)
     except BaseException:
-        for target in reversed(promoted):
-            backup = backups.get(target)
+        _rollback_payload_store(
+            path=path,
+            store=store,
+            staged=staged,
+            old_graph_text=old_graph_text,
+            created_store=created_store,
+            backups=backups,
+            promoted=promoted,
+            moved_stale=moved_stale,
+        )
+        raise
+
+    # The graph and new bodies are committed; backup cleanup failures cannot roll back.
+    _cleanup_payload_backups(
+        [backup for backup in backups.values() if backup is not None]
+        + [backup for _item, backup in moved_stale]
+    )
+
+
+def _rollback_payload_store(
+    *,
+    path: Path,
+    store: Path,
+    staged: list[tuple[Path, Path]],
+    old_graph_text: str | None,
+    created_store: bool,
+    backups: dict[Path, Path | None],
+    promoted: list[Path],
+    moved_stale: list[tuple[Path, Path]],
+) -> None:
+    for target in reversed(promoted):
+        backup = backups.get(target)
+        try:
+            if target.exists() or target.is_symlink():
+                target.unlink()
+        except OSError:
+            pass
+        if backup is not None and (backup.exists() or backup.is_symlink()):
+            try:
+                os.replace(backup, target)
+            except OSError:
+                pass
+    for target, backup in backups.items():
+        if target in promoted or backup is None:
+            continue
+        if backup.exists() or backup.is_symlink():
             try:
                 if target.exists() or target.is_symlink():
                     target.unlink()
+                os.replace(backup, target)
             except OSError:
                 pass
-            if backup is not None and (backup.exists() or backup.is_symlink()):
-                try:
-                    os.replace(backup, target)
-                except OSError:
-                    pass
-        for target, backup in backups.items():
-            if target in promoted or backup is None:
-                continue
-            if backup.exists() or backup.is_symlink():
-                try:
-                    if target.exists() or target.is_symlink():
-                        target.unlink()
-                    os.replace(backup, target)
-                except OSError:
-                    pass
-        for item, backup in moved_stale:
-            try:
-                if backup.exists() or backup.is_symlink():
-                    if item.exists() or item.is_symlink():
-                        item.unlink()
-                    os.replace(backup, item)
-            except OSError:
-                pass
+    for item, backup in moved_stale:
         try:
-            if old_graph_text is not None:
-                _restore_text_atomic(path, old_graph_text)
-            else:
-                path.unlink(missing_ok=True)
-        finally:
-            for staged_path, _target in staged:
-                staged_path.unlink(missing_ok=True)
-            for backup in backups.values():
-                if backup is not None:
-                    backup.unlink(missing_ok=True)
-            for _item, backup in moved_stale:
-                backup.unlink(missing_ok=True)
-            if created_store:
-                _remove_dir_if_empty(store)
-        raise
+            if backup.exists() or backup.is_symlink():
+                if item.exists() or item.is_symlink():
+                    item.unlink()
+                os.replace(backup, item)
+        except OSError:
+            pass
+    try:
+        if old_graph_text is not None:
+            _restore_text_atomic(path, old_graph_text)
+        else:
+            path.unlink(missing_ok=True)
+    finally:
+        _discard_staged(store, staged, created_store)
+        _cleanup_payload_backups(
+            [backup for backup in backups.values() if backup is not None]
+            + [backup for _item, backup in moved_stale]
+        )
+
+
+def _discard_staged(store: Path, staged: list[tuple[Path, Path]], created_store: bool) -> None:
+    for staged_path, _target in staged:
+        staged_path.unlink(missing_ok=True)
+    if created_store:
+        _remove_dir_if_empty(store)
+
+
+def _cleanup_payload_backups(backups: list[Path]) -> None:
+    for backup in backups:
+        try:
+            backup.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _document(name: str, graph: Any) -> dict[str, Any]:
@@ -530,13 +575,13 @@ def _validated_payload_store_dir(graph_path: Path) -> Path:
     return store
 
 
-def _payload_path(store: Path, node_id: str, graph_dir: Path | None = None) -> Path:
+def _payload_path(store: Path, node_id: str, graph_dir: Path) -> Path:
     resolved_store = store.resolve()
     candidate = store / f"{node_id}.json"
     resolved = candidate.resolve()
     if resolved == resolved_store or not resolved.is_relative_to(resolved_store):
         raise ValueError(f"payload id escapes payload store: {node_id}")
-    if graph_dir is not None and not resolved.is_relative_to(graph_dir.resolve()):
+    if not resolved.is_relative_to(graph_dir.resolve()):
         raise ValueError(f"payload path escapes graph directory: {node_id}")
     return candidate
 
@@ -606,22 +651,11 @@ def _backup_path(store: Path, filename: str) -> Path:
 
 
 def _restore_text_atomic(path: Path, text: str) -> None:
-    temporary: Path | None = None
+    temporary = _write_staging_file(path.parent, f"{path.name}.restore", text)
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=path.parent,
-            prefix=f".{path.name}.restore.",
-            suffix=".tmp",
-            delete=False,
-        ) as handle:
-            temporary = Path(handle.name)
-            handle.write(text)
         os.replace(temporary, path)
     except BaseException:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+        temporary.unlink(missing_ok=True)
         raise
 
 
@@ -640,9 +674,9 @@ def _load_payload_store(graph_path: Path, graph: Any) -> None:
     for item in store.iterdir():
         if item.suffix != ".json" or item.name.startswith("."):
             continue
+        if not item.resolve().is_relative_to(resolved_store):
+            raise ValueError(f"payload path escapes payload store: {item}")
         node_id = item.stem
         if node_id not in graph.nodes or node_id in graph.payloads:
-            continue
-        if not item.resolve().is_relative_to(resolved_store):
             continue
         graph.put_payload(node_id, _decode_payload(json.loads(item.read_text(encoding="utf-8"))))

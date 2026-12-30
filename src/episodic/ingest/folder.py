@@ -15,7 +15,7 @@ from episodic.graph import (
     registry_path,
     resolve_registered_graph,
 )
-from episodic.ingest.tokens import drop_ingest_tokens, load_ingest_tokens
+from episodic.ingest.tokens import prune_ingest_tokens
 from episodic.model import MemoryGraph
 from episodic.model.document import load_graph, save_graph
 from episodic.model.identity import edge_id, node_id
@@ -79,7 +79,7 @@ def create_context_graph(
                     target = fresh
                 save_graph(graph_path, graph_name, target)
                 if on_exists == "overwrite":
-                    _drop_stale_ingest_tokens(graph_path, target)
+                    prune_ingest_tokens(graph_path, target.nodes)
             for owned_path in owned_context_files:
                 owned_path.unlink(missing_ok=True)
 
@@ -168,7 +168,7 @@ def ingest_folder(
                     _attach_to_folder(target, md_path, document_id)
                 save_graph(graph_path, graph_name, target)
                 if on_exists == "overwrite":
-                    _drop_stale_ingest_tokens(graph_path, target)
+                    prune_ingest_tokens(graph_path, target.nodes)
             for owned_path in owned_context_files:
                 owned_path.unlink(missing_ok=True)
 
@@ -240,16 +240,6 @@ def _iter_markdown_files(folder: Path) -> list[Path]:
             if path is not None:
                 paths.append(path)
     return paths
-
-
-def _drop_stale_ingest_tokens(graph_path: Path, graph: Any) -> None:
-    stale = [
-        node_id
-        for node_id in load_ingest_tokens(graph_path).nodes
-        if node_id not in graph.nodes
-    ]
-    if stale:
-        drop_ingest_tokens(graph_path, stale)
 
 
 def _find_registered_graph(name: str, registry: Path) -> Path | None:

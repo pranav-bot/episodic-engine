@@ -80,3 +80,26 @@ def test_entrag_manifest_rejects_unknown_preprocessor():
     records = load_entrag_fixture(FIXTURE)
     with pytest.raises(ValueError, match="preprocessor"):
         entrag_manifest_from_records(records, preprocessor="bogus")
+
+
+@pytest.mark.parametrize("pages", [None, "1", "16", True, 16, {"1": 16}, [True], ["16"]])
+def test_entrag_manifest_rejects_invalid_pages(pages):
+    record = {
+        "id": 1,
+        "domain": "Environment",
+        "sources": [{"filename": "Report.pdf", "pages": pages}],
+    }
+    with pytest.raises(ValueError, match="pages"):
+        entrag_manifest_from_records([record])
+
+
+def test_entrag_manifest_absent_pages_defaults_to_empty_tuple():
+    record = {
+        "id": 1,
+        "domain": "Environment",
+        "sources": [{"filename": "Report.pdf"}],
+    }
+
+    manifest = entrag_manifest_from_records([record])
+
+    assert manifest.tasks[0].sources[0].pages == ()

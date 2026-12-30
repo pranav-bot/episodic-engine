@@ -40,13 +40,35 @@ def drop_ingest_tokens(graph_path: Path, node_ids: Iterable[str]) -> IngestToken
     path = graph_path.resolve()
     ledger = _ledger_path(path)
     with path_lock(path):
+        return _remove_from_ledger(ledger, _read(ledger), node_ids)
+
+
+def prune_ingest_tokens(graph_path: Path, known_node_ids: Iterable[str]) -> IngestTokens:
+    """Remove harness token counts for ledger nodes no longer in the graph."""
+    known = set(known_node_ids)
+    path = graph_path.resolve()
+    ledger = _ledger_path(path)
+    with path_lock(path):
         current = _read(ledger)
-        for node_id in node_ids:
-            current.pop(node_id, None)
-        if not current and ledger.is_file():
-            ledger.unlink()
-            return IngestTokens(0, {})
-        return _write(ledger, current) if current else IngestTokens(0, {})
+        stale = [
+            ledger_node_id for ledger_node_id in current if ledger_node_id not in known
+        ]
+        if not stale:
+            return IngestTokens(sum(current.values()), dict(current))
+        return _remove_from_ledger(ledger, current, stale)
+
+
+def _remove_from_ledger(
+    ledger: Path,
+    current: dict[str, int],
+    node_ids: Iterable[str],
+) -> IngestTokens:
+    for ledger_node_id in node_ids:
+        current.pop(ledger_node_id, None)
+    if not current and ledger.is_file():
+        ledger.unlink()
+        return IngestTokens(0, {})
+    return _write(ledger, current) if current else IngestTokens(0, {})
 
 
 def _ledger_path(graph_path: Path) -> Path:

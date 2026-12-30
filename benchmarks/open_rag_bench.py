@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from episodic.eval import ensure_eval_corpus
-from episodic.graph import path_lock
+from episodic.graph import benchmark_runner_run_root, path_lock
 from episodic.model.document import load_graph
 from episodic.search.context import ALGORITHMIC_WALK, context_search
 
@@ -467,8 +467,7 @@ def _validate_document_id(doc_id: Any, *, label: str) -> str:
         "/" in doc_id
         or "\\" in doc_id
         or "\x00" in doc_id
-        or doc_id == "."
-        or ".." in doc_id
+        or doc_id in {".", ".."}
     ):
         raise ValueError(
             f"Open RAG Bench {label} document id contains a path separator or traversal: {doc_id!r}"
@@ -544,16 +543,7 @@ def _load_document_file(path: Path) -> OpenRagDocument:
 
 
 def _runner_run_root(work_dir: Path) -> Path:
-    work_root = Path(work_dir).resolve()
-    run_root = work_root / "open_rag_bench"
-    if run_root.is_symlink():
-        raise ValueError(f"Open RAG Bench runner directory must not be a symlink: {run_root}")
-    resolved = run_root.resolve()
-    if not resolved.is_relative_to(work_root):
-        raise ValueError(
-            f"Open RAG Bench runner directory resolves outside work_dir: {run_root}"
-        )
-    return resolved
+    return benchmark_runner_run_root(work_dir, "open_rag_bench", label="Open RAG Bench")
 
 
 def _prepare_run_root(work_dir: Path, slice_root: Path) -> Path:

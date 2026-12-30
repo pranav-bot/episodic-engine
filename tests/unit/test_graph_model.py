@@ -1,10 +1,9 @@
 import json
+from pathlib import Path
 
 import pytest
 
 from episodic.model import EDGE_TYPES, Edge, HotNode, MemoryGraph, Provenance, edge_id, node_id
-from pathlib import Path
-
 from episodic.model.document import load_graph, read_payload, save_graph
 
 
@@ -558,7 +557,7 @@ def test_read_payload_rejects_id_climbing_out_of_store(tmp_path):
     assert bad_id in str(excinfo.value)
 
 
-def test_load_graph_skips_payload_symlink_escaping_store(tmp_path):
+def test_load_graph_rejects_payload_symlink_escaping_store(tmp_path):
     graph = memory_graph()
     caller = graph.add_node(hot_node("login", "login"))
     callee = graph.add_node(hot_node("check", "check"))
@@ -566,18 +565,23 @@ def test_load_graph_skips_payload_symlink_escaping_store(tmp_path):
     graph.put_payload(callee.id, b"other bytes")
     path = tmp_path / "graph.json"
     save_graph(path, "Code", graph)
+    original_graph = path.read_bytes()
 
     outside = tmp_path / "outside.json"
-    outside.write_text(json.dumps({"text": "outside secret"}), encoding="utf-8")
+    outside.write_text("outside secret not json", encoding="utf-8")
     link = path.parent / "payloads" / f"{caller.id}.json"
     link.unlink()
     link.symlink_to(outside)
 
-    _name, loaded = load_graph(path, load_payloads=True)
+    with pytest.raises(ValueError, match="escapes"):
+        load_graph(path, load_payloads=True)
 
-    assert caller.id not in loaded.payloads
-    assert loaded.payloads == {callee.id: b"other bytes"}
+    assert path.read_bytes() == original_graph
     assert link.is_symlink()
+    assert outside.read_text(encoding="utf-8") == "outside secret not json"
+    _name, hot = load_graph(path, load_payloads=False)
+    assert hot.payloads == {}
+    assert set(hot.nodes) == {caller.id, callee.id}
 
 
 def test_read_payload_rejects_symlink_escaping_store(tmp_path):
@@ -1039,3 +1043,45 @@ def test_failed_body_promotion_restores_graph_and_previous_bodies(tmp_path):
         [f"{keep.id}.json", f"{stale.id}.json"]
     )
     assert list(path.parent.glob(".*")) == []
+
+
+def test_save_graph_cleanup_failure_keeps_committed_graph_and_bodies(tmp_path, monkeypatch):
+    graph = memory_graph()
+    keep = graph.add_node(hot_node("keep", "keep"))
+    stale = graph.add_node(hot_node("stale", "stale"))
+    graph.put_payload(keep.id, b"old keep body")
+    graph.put_payload(stale.id, b"stale body")
+    path = tmp_path / "graph.json"
+    save_graph(path, "Code", graph)
+    store = path.parent / "payloads"
+
+    _, hot = load_graph(path, load_payloads=False)
+    hot.remove_node(stale.id)
+    hot.put_payload(keep.id, b"new keep body")
+    added = hot.add_node(hot_node("new", "new"))
+    hot.put_payload(added.id, b"new node body")
+
+    original_unlink = Path.unlink
+    failures = {"remaining": 1}
+
+    def fail_backup_cleanup(self, *args, **kwargs):
+        if self.suffix == ".bak" and failures["remaining"]:
+            failures["remaining"] -= 1
+            raise OSError("backup cleanup failed")
+        return original_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", fail_backup_cleanup)
+
+    save_graph(path, "Code", hot)
+
+    name, reloaded = load_graph(path)
+    assert name == "Code"
+    assert set(reloaded.nodes) == {keep.id, added.id}
+    assert read_payload(path, keep.id) == b"new keep body"
+    assert read_payload(path, added.id) == b"new node body"
+    assert read_payload(path, stale.id) is None
+    assert sorted(
+        item.name for item in store.iterdir() if not item.name.startswith(".")
+    ) == sorted([f"{keep.id}.json", f"{added.id}.json"])
+    assert not any(item.suffix == ".tmp" for item in store.iterdir())
+    assert list(path.parent.glob(".*.tmp")) == []
