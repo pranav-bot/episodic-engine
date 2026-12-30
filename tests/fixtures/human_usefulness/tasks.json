@@ -1,0 +1,162 @@
+{
+  "version": 1,
+  "datasets": {
+    "isaacus/legal-rag-bench": {
+      "name": "Legal RAG Bench (Isaacus)",
+      "url": "https://huggingface.co/datasets/isaacus/legal-rag-bench",
+      "revision": "ed079010242cc3e3279c291bde98e622da5deb2c",
+      "license": "CC BY-NC-SA 4.0",
+      "corpus": "isaacus"
+    },
+    "reglab/housing_qa": {
+      "name": "HousingQA (RegLab)",
+      "url": "https://huggingface.co/datasets/reglab/housing_qa",
+      "revision": "761550cc974fa1d9141ffd39014db89efa2a7230",
+      "license": "CC BY-SA 4.0",
+      "corpus": "housing_qa"
+    },
+    "reglab/barexam_qa": {
+      "name": "Bar Exam QA (RegLab)",
+      "url": "https://huggingface.co/datasets/reglab/barexam_qa",
+      "revision": "b7c245a7e4739f6c785faa2489e283c8daa449d1",
+      "license": "CC BY-SA 4.0",
+      "corpus": "barexam_qa"
+    },
+    "onyx-dot-app/EnterpriseRAG-Bench": {
+      "name": "EnterpriseRAG-Bench (Onyx)",
+      "url": "https://github.com/onyx-dot-app/EnterpriseRAG-Bench",
+      "revision": "d36685e273713975ee20299bbf1ab64165575b3c",
+      "license": "MIT",
+      "corpus": "enterprise_rag"
+    }
+  },
+  "tasks": [
+    {
+      "id": "isaacus-16",
+      "dataset": "isaacus/legal-rag-bench",
+      "question": "Can the defence use good character evidence to argue the accused is innocent?",
+      "relevant_doc_ids": [
+        "4-3-evidence-of-good-character"
+      ],
+      "source_relevant_ids": [
+        "4.3-c2-s2"
+      ]
+    },
+    {
+      "id": "isaacus-17",
+      "dataset": "isaacus/legal-rag-bench",
+      "question": "Can the prosecution freely use bad character evidence to argue the accused is guilty?",
+      "relevant_doc_ids": [
+        "4-3-evidence-of-bad-character"
+      ],
+      "source_relevant_ids": [
+        "4.3-c3-s1"
+      ]
+    },
+    {
+      "id": "isaacus-56",
+      "dataset": "isaacus/legal-rag-bench",
+      "question": "During an argument outside a bar in 2016, Taylor swings once at Jordan\u2019s jaw; Jordan falls backwards, hits their head on the curb and dies from the head injury. For manslaughter by an unlawful and dangerous act, which element of the offence does Crimes Act 1958 s 4A(4) help the jury assess?",
+      "relevant_doc_ids": [
+        "7-2-2-the-elements"
+      ],
+      "source_relevant_ids": [
+        "7.2.2-c2-s1"
+      ]
+    },
+    {
+      "id": "housing-wy-inclement-weather",
+      "dataset": "reglab/housing_qa",
+      "question": "Does inclement weather postpone the execution of a writ of eviction?",
+      "relevant_doc_ids": [
+        "1074966"
+      ],
+      "source_relevant_ids": [
+        "1074966"
+      ]
+    },
+    {
+      "id": "barexam-mbe_2624",
+      "dataset": "reglab/barexam_qa",
+      "question": "On a foggy night, Vera was clubbed from behind by a man wielding a blackjack. Damon was arrested in the vicinity shortly thereafter. As they were booking Damon, the police took his photograph. They promptly showed that photograph, along with the photographs of seven people who have the same general features as Damon, to Vera. Vera identifled Damon as the culprit. At trial, Damon objects to the introduction into evidence of his out-of-court identification. His objection should be",
+      "relevant_doc_ids": [
+        "mbe_2624"
+      ],
+      "source_relevant_ids": [
+        "mbe_2624"
+      ]
+    },
+    {
+      "id": "barexam-mbe_2653",
+      "dataset": "reglab/barexam_qa",
+      "question": "When Denton heard that his neighbor, Prout, intended to sell his home to a minority purchaser, Denton told Prout that Prout and his wife and children would meet with \"accidents\" if he did so. Prout then called the prospective purchaser and told him that he was taking the house off the market. If Prout asserts a claim against Denton for intentional infliction of emotional distress, Prout will",
+      "relevant_doc_ids": [
+        "mbe_2653"
+      ],
+      "source_relevant_ids": [
+        "mbe_2653"
+      ]
+    },
+    {
+      "id": "enterprise-qst_0001",
+      "dataset": "onyx-dot-app/EnterpriseRAG-Bench",
+      "question": "What are the default size limits for file uploads and total request size for the new multipart upload support on the OpenAI-compatible API endpoints?",
+      "relevant_doc_ids": [
+        "dsid_ae068ee4aa9640159427cd941bef0238"
+      ],
+      "source_relevant_ids": [
+        "dsid_ae068ee4aa9640159427cd941bef0238"
+      ]
+    },
+    {
+      "id": "enterprise-qst_0301",
+      "dataset": "onyx-dot-app/EnterpriseRAG-Bench",
+      "question": "During the 2025-02-10 capacity incident, what two thresholds should trigger noisy-tenant detection in the runbook update, and how long were SLA targets breached?",
+      "relevant_doc_ids": [
+        "dsid_ca18eee975d34f4da7b1b880ea5ac271"
+      ],
+      "source_relevant_ids": [
+        "dsid_ca18eee975d34f4da7b1b880ea5ac271"
+      ]
+    },
+    {
+      "id": "enterprise-qst_0341",
+      "dataset": "onyx-dot-app/EnterpriseRAG-Bench",
+      "question": "For the Proxima Bank 429 spike after priority routing rollout, what caused the throttling and what temporary policy exception did we apply, and how do we verify it is not burning the enterprise route SLOs?",
+      "relevant_doc_ids": [
+        "dsid_1980f45c3fb4455f943a2b030892ae90",
+        "dsid_49fa5cfd95624dbeb6eaa535f9959470"
+      ],
+      "source_relevant_ids": [
+        "dsid_1980f45c3fb4455f943a2b030892ae90",
+        "dsid_49fa5cfd95624dbeb6eaa535f9959470"
+      ]
+    },
+    {
+      "id": "enterprise-qst_0381",
+      "dataset": "onyx-dot-app/EnterpriseRAG-Bench",
+      "question": "In the planned controlled failover game day on 2026-01-15 (Hosted API us-east \u2192 eu-west), what caused the routing automation to oscillate (flip/rollback), and what follow-up ticket and target ship date were created to fix the streaming disconnect/reconnect behavior clients saw during cross-region redirects?",
+      "relevant_doc_ids": [
+        "dsid_d844cc30147b49c69ea5275b4993b571",
+        "dsid_865449ae95b044768f33773263bfeaad"
+      ],
+      "source_relevant_ids": [
+        "dsid_d844cc30147b49c69ea5275b4993b571",
+        "dsid_865449ae95b044768f33773263bfeaad"
+      ]
+    },
+    {
+      "id": "enterprise-qst_0431",
+      "dataset": "onyx-dot-app/EnterpriseRAG-Bench",
+      "question": "What is the procedure for an emergency rollback of a Serving Runtime release (Hosted and Dedicated)?",
+      "relevant_doc_ids": [
+        "dsid_f6e3b7ad413142019dbb5a5fed07f548",
+        "dsid_840703a1cc37438a84e9beb68029d80b"
+      ],
+      "source_relevant_ids": [
+        "dsid_f6e3b7ad413142019dbb5a5fed07f548",
+        "dsid_840703a1cc37438a84e9beb68029d80b"
+      ]
+    }
+  ]
+}
