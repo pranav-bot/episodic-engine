@@ -119,3 +119,14 @@ def test_dynamic_source_registry_version_must_be_one():
 def test_manifest_version_must_be_one():
     with pytest.raises(ValueError, match="version"):
         load_manifest({"version": 2, "tasks": []})
+
+
+@pytest.mark.parametrize("pages", ["1", "12", True, 1, {"1": 1}, [True], ["1"]])
+def test_manifest_pages_must_be_a_list_of_integers(pages):
+    manifest = {
+        "version": 1,
+        "tasks": [{"id": "bad", "sources": [{"filename": "docs/a.md", "pages": pages}]}],
+    }
+
+    with pytest.raises(ValueError, match="pages"):
+        load_manifest(manifest)

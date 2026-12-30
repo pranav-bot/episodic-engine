@@ -61,6 +61,8 @@ def ensure_benchmark_graph(
     with path_lock(graph_path, catalog_path, latest_path):
         if graph_path.is_file():
             _, loaded = load_graph(graph_path)
+            if _fingerprint(loaded) != digest:
+                raise ValueError("benchmark version fingerprint mismatch")
             if questions_path.is_file():
                 stored_questions = _read_questions(questions_path)
             else:
@@ -120,6 +122,8 @@ def _load_version(directory: Path, fingerprint: str) -> BenchmarkGraph:
         raise ValueError("benchmark version is not on disk")
     record = json.loads(questions_path.read_text(encoding="utf-8"))
     _, graph = load_graph(graph_path)
+    if _fingerprint(graph) != fingerprint:
+        raise ValueError("benchmark version fingerprint mismatch")
     return BenchmarkGraph(graph, str(record["root_id"]), fingerprint, _questions_from(record))
 
 
