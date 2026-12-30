@@ -56,6 +56,15 @@ Context-search scale checks (offline, synthetic benchmark graph):
 uv run --extra dev pytest tests/unit/test_context_search_benchmark.py -q -m benchmark -o addopts=''
 ```
 
+Profiler over the benchmark runner (per-query and per-strategy p50/p95, `driver=in-memory-adjacency`):
+
+```bash
+uv run --extra dev pytest tests/unit/test_context_search_benchmark.py -q -k profile
+uv run --extra dev pytest tests/unit/test_context_search_benchmark.py -q -m benchmark -o addopts=''
+```
+
+The first command selects the profiler tests; the second selects the benchmark-marked 10k scale check.
+
 Open RAG Bench opt-in (uses a local copy of `vectara/open_ragbench`; never downloaded by the default suite; point the dir at the dataset root or its `pdf/arxiv/` directory). By default it runs every question in the local copy; set `EPISODIC_OPEN_RAG_BENCH_LIMIT` (e.g. `5`) to throttle a full run:
 
 ```bash
@@ -93,6 +102,7 @@ Beyond CLI/MCP, the package exposes library APIs for harnesses and benchmarks:
 | [`context_search`](src/episodic/search/context.py) | One ordinary-language question → one bounded [`ContextPackage`](src/episodic/search/context.py) (`algorithmic_walk`, `system_one_hop_choice`, or `cooperative_walk`; optional [`LayaSystemOneAdapter`](src/episodic/search/laya.py)) |
 | [`ensure_benchmark_graph`](src/episodic/search/benchmark_graph.py) | Deterministic synthetic context graph versions + labeled questions for latency/search regression |
 | [`run_context_search_benchmark`](src/episodic/search/benchmark.py) | Offline timing report over a benchmark graph version |
+| [`profile_context_search_benchmark`](src/episodic/search/benchmark.py) | Per-query and per-strategy p50/p95 profile over the benchmark runner (`driver=in-memory-adjacency`) |
 | [`ensure_eval_corpus`](src/episodic/eval/corpus.py) | Procedural compile of a Markdown tree + eval manifest → versioned graph outside the user registry, with [`ingest_cost`](src/episodic/eval/corpus.py) metadata (`model_calls` must stay zero on the default path) |
 
 Eval manifests and citation resolution live in [`episodic.eval.manifest`](src/episodic/eval/manifest.py). Markdown ingest supports optional page-span metadata and procedural token-bounded chunks for eval parity (see [`ingest/markdown_node.py`](src/episodic/ingest/markdown_node.py)). Track open eval-corpus work under GitHub issue [#118](https://github.com/pranav-bot/episodic-engine/issues/118); agent triage rules are in [`docs/agents/triage-labels.md`](docs/agents/triage-labels.md).
