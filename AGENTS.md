@@ -2,6 +2,8 @@
 
 **Episodic Engine** is a Python 3.11+ context compiler and knowledge-graph layer for AI coding harnesses. It turns repositories and notes into named, mergeable graphs where **hot structure** (`id`, `type`, `label`, `provenance_ref`, typed `edges`) stays separate from **cold payloads** (file bodies in `payloads` or on disk), so agents traverse relationships without loading raw file bytes.
 
+**Release 1** is that local graph plus ingest and library context search, exposed primarily through **MCP**—not Neo4j, episode replay, a supergraph, embeddings, in-process PDF ingest, working subgraphs, or customer profiles. Those are deferred ([#145](https://github.com/pranav-bot/episodic-engine/issues/145)). Read the release-1 banner on [`07-feature-backlog-and-phasing.md`](./.agent-resources/general-planning/07-feature-backlog-and-phasing.md) before treating the backlog tables as current work.
+
 ---
 
 ## Quick Verification & Entry Points

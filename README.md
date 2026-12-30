@@ -2,6 +2,20 @@
 
 **Episodic Engine** is a Python 3.11+ context compiler and knowledge-graph layer for AI coding harnesses (Claude Code, Cursor, OpenCode, Antigravity, etc.). It turns codebases and Markdown notes into named, mergeable graphs where **hot graph structure** stays separate from **cold file payloads**, allowing agents to traverse architecture and call flow without loading raw file bytes into every prompt.
 
+### Release 1 (this repo on `dev`)
+
+**Release 1 is the local context graph:** hot structure, cold bodies, folder and Markdown ingest, library **context search**, eval corpus tooling, and an **MCP server** a harness uses to create and walk graphs—not a database driver, Neo4j projection, or episode replay.
+
+| In release 1 | Later releases ([issue #145](https://github.com/pranav-bot/episodic-engine/issues/145)) |
+|---|---|
+| Hot graph + cold payload store, registry, merge | Neo4j or other database projection, supergraph synthesis |
+| `create_context_graph`, `ingest_folder_markdown`, `ingest_node` / `ingest_file` | In-process PDF and image parsing (`ingest-corpus` organizers) |
+| Library `context_search` + benchmarks + `ensure_eval_corpus` | Embeddings retrieval |
+| MCP graph creation and traversal tools | Working subgraphs and customer profiles |
+| | Episode replay and time-travel (`as_of`) as a product surface |
+
+Historical architecture docs (Neo4j, episodes, hybrid-local phases) stay in [`.agent-resources/general-planning/`](.agent-resources/general-planning/) for research; see the banner on [`07-feature-backlog-and-phasing.md`](.agent-resources/general-planning/07-feature-backlog-and-phasing.md).
+
 ---
 
 ## Core Design
@@ -217,12 +231,8 @@ episodic-engine/
 
 ## Roadmap & Next Steps
 
-Shipped on `dev` today: **hot/cold payload split**, library **`context_search`** ([`SPEC-context-search.md`](.agent-resources/general-planning/SPEC-context-search.md)), **versioned benchmark graphs** + offline **context-search benchmark runner**, procedural **`ingest_folder_markdown`**, and **eval corpus ingestion** (`ensure_eval_corpus`, manifests, page spans, token chunks, ingest cost gate, dynamic API registry). See [`PERF.md`](PERF.md) for traversal load benchmarks and the ingest cost ledger.
+**Finish release 1:** expose **context search on MCP** ([#146](https://github.com/pranav-bot/episodic-engine/issues/146)) so the harness uses one server for create, walk, and search. Track performance in [`PERF.md`](PERF.md).
 
-Still planned (grand plan, specs, and GitHub issues):
-
-1. **Harness seam:** Expose context search and eval corpus ensure over MCP/CLI where harness cost matters ([#71](https://github.com/pranav-bot/episodic-engine/issues/71), [#118](https://github.com/pranav-bot/episodic-engine/issues/118) children).
-2. **Full corpus ingestion ([`SPEC-corpus-ingestion.md`](.agent-resources/general-planning/SPEC-corpus-ingestion.md)):** `episodic ingest-corpus`, Python AST folder walk, PDF/image organizers—upstream preprocessors remain the path for large document evals until then.
-3. **Working subgraphs & customer profiles** ([`episodic-grand-plan.md`](.agent-resources/general-planning/episodic-grand-plan.md)).
+**Deferred past release 1** (do not implement while shipping release 1): [#145](https://github.com/pranav-bot/episodic-engine/issues/145).
 
 Canonical terminology: [`GLOSSARY.md`](GLOSSARY.md). Agent orientation: [`AGENTS.md`](AGENTS.md).
