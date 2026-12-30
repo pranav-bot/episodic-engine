@@ -24,6 +24,14 @@ from episodic.graph import registry_path
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "open_rag_bench"
 
 
+def _assert_latency_report(latency_ms: dict[str, float]) -> None:
+    assert set(latency_ms) == {"p50", "p95"}
+    for value in latency_ms.values():
+        assert isinstance(value, (int, float)) and not isinstance(value, bool)
+        assert math.isfinite(value) and value >= 0
+    assert latency_ms["p50"] <= latency_ms["p95"]
+
+
 def test_fixture_recall_is_scored_from_ranked_documents(tmp_path: Path):
     report = run_open_rag_bench(FIXTURE, revision="fixture-v1", work_dir=tmp_path / "work")
 
@@ -269,10 +277,26 @@ def test_opt_in_local_open_rag_bench_run(tmp_path: Path):
         assert len(report["results"]) <= env.limit
 
 
-def _write_synthetic_recall_dataset(root: Path) -> Path:
+def _write_recall_dataset(
+    root: Path,
+    *,
+    queries: dict,
+    qrels: dict,
+    pdf_urls: dict,
+    documents: dict,
+) -> Path:
     slice_root = root / "pdf" / "arxiv"
     corpus = slice_root / "corpus"
     corpus.mkdir(parents=True)
+    (slice_root / "queries.json").write_text(json.dumps(queries), encoding="utf-8")
+    (slice_root / "qrels.json").write_text(json.dumps(qrels), encoding="utf-8")
+    (slice_root / "pdf_urls.json").write_text(json.dumps(pdf_urls), encoding="utf-8")
+    for doc_id, record in documents.items():
+        (corpus / f"{doc_id}.json").write_text(json.dumps(record), encoding="utf-8")
+    return root
+
+
+def _write_synthetic_recall_dataset(root: Path) -> Path:
     queries = {
         "q-02": {"query": "alpha beta", "type": "abstractive", "source": "text"},
         "q-00": {"query": "ignored image query", "type": "extractive", "source": "text-image"},
@@ -336,12 +360,9 @@ def _write_synthetic_recall_dataset(root: Path) -> Path:
             "sections": [{"text": "#### Notes\n\nnot in qrels tests", "tables": {}, "images": {}}],
         },
     }
-    (slice_root / "queries.json").write_text(json.dumps(queries), encoding="utf-8")
-    (slice_root / "qrels.json").write_text(json.dumps(qrels), encoding="utf-8")
-    (slice_root / "pdf_urls.json").write_text(json.dumps(pdf_urls), encoding="utf-8")
-    for doc_id, record in documents.items():
-        (corpus / f"{doc_id}.json").write_text(json.dumps(record), encoding="utf-8")
-    return root
+    return _write_recall_dataset(
+        root, queries=queries, qrels=qrels, pdf_urls=pdf_urls, documents=documents
+    )
 
 
 def test_recall_measurement_selects_slice_and_scores_product_ranked_documents(tmp_path: Path):
@@ -351,22 +372,26 @@ def test_recall_measurement_selects_slice_and_scores_product_ranked_documents(tm
         dataset,
         revision="fixture-v1",
         work_dir=tmp_path / "work",
-        query_count=3,
+        question_count=3,
         extra_document_count=2,
     )
 
     assert report["dataset"] == "vectara/open_ragbench"
     assert report["revision"] == "fixture-v1"
-    assert report["queries"] == 3
+    assert report["questions"] == 3
     assert report["documents"] == 5
     assert report["product"]["recall_at_1"] == pytest.approx(1 / 3)
     assert report["product"]["recall_at_5"] == pytest.approx(2 / 3)
     assert report["product"]["recall_at_20"] == pytest.approx(2 / 3)
-    assert set(report["latency_ms"]) == {"p50", "p95"}
-    for value in report["latency_ms"].values():
-        assert isinstance(value, (int, float)) and not isinstance(value, bool)
-        assert math.isfinite(value) and value >= 0
-    assert report["latency_ms"]["p50"] <= report["latency_ms"]["p95"]
+    assert [row["question_id"] for row in report["results"]] == ["q-01", "q-02", "q-03"]
+    by_id = {row["question_id"]: row for row in report["results"]}
+    assert by_id["q-01"]["relevant_doc_ids"] == ["doc-gold-one"]
+    assert by_id["q-01"]["product"] == {"at_1": True, "at_5": True, "at_20": True}
+    assert by_id["q-02"]["relevant_doc_ids"] == ["doc-gold-two"]
+    assert by_id["q-02"]["product"] == {"at_1": False, "at_5": True, "at_20": True}
+    assert by_id["q-03"]["relevant_doc_ids"] == ["doc-gold-three"]
+    assert by_id["q-03"]["product"] == {"at_1": False, "at_5": False, "at_20": False}
+    _assert_latency_report(report["latency_ms"])
     rendered = sorted(
         path.name for path in (tmp_path / "work" / "open_rag_bench" / "corpus").glob("*.md")
     )
@@ -386,7 +411,7 @@ def test_recall_measurement_cold_text_diagnostic_scores_section_bodies(tmp_path:
         dataset,
         revision="fixture-v1",
         work_dir=tmp_path / "work",
-        query_count=3,
+        question_count=3,
         extra_document_count=2,
     )
 
@@ -395,6 +420,10 @@ def test_recall_measurement_cold_text_diagnostic_scores_section_bodies(tmp_path:
     assert report["cold_text"]["recall_at_5"] == pytest.approx(1.0)
     assert report["cold_text"]["recall_at_20"] == pytest.approx(1.0)
     assert report["cold_text"]["recall_at_1"] > report["product"]["recall_at_1"]
+    by_id = {row["question_id"]: row for row in report["results"]}
+    assert by_id["q-03"]["product"] == {"at_1": False, "at_5": False, "at_20": False}
+    assert by_id["q-03"]["cold_text"]["at_20"] is True
+    assert by_id["q-01"]["cold_text"] == {"at_1": True, "at_5": True, "at_20": True}
 
 
 def test_recall_measurement_runs_without_network(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -410,18 +439,18 @@ def test_recall_measurement_runs_without_network(tmp_path: Path, monkeypatch: py
         dataset,
         revision="offline",
         work_dir=tmp_path / "work",
-        query_count=3,
+        question_count=3,
         extra_document_count=2,
     )
 
     assert report["revision"] == "offline"
-    assert report["queries"] == 3
+    assert report["questions"] == 3
     assert report["documents"] == 5
     assert report["cold_text"]["recall_at_1"] == pytest.approx(1.0)
 
 
 @pytest.mark.parametrize("bad_count", [0, -1, True, "2", 1.5])
-@pytest.mark.parametrize("key", ["query_count", "extra_document_count"])
+@pytest.mark.parametrize("key", ["question_count", "extra_document_count"])
 def test_recall_measurement_rejects_non_positive_counts(tmp_path: Path, key: str, bad_count):
     dataset = _write_synthetic_recall_dataset(tmp_path / "dataset")
 
@@ -437,7 +466,7 @@ def test_recall_measurement_revision_comes_from_env_or_unknown(
     report = measure_open_rag_bench_recall(
         dataset,
         work_dir=tmp_path / "from-env",
-        query_count=1,
+        question_count=1,
         extra_document_count=1,
     )
     assert report["revision"] == "env-sha"
@@ -446,16 +475,13 @@ def test_recall_measurement_revision_comes_from_env_or_unknown(
     report = measure_open_rag_bench_recall(
         dataset,
         work_dir=tmp_path / "unknown",
-        query_count=1,
+        question_count=1,
         extra_document_count=1,
     )
     assert report["revision"] == "unknown"
 
 
 def _write_tied_recall_dataset(root: Path) -> Path:
-    slice_root = root / "pdf" / "arxiv"
-    corpus = slice_root / "corpus"
-    corpus.mkdir(parents=True)
     queries = {
         "q-01": {"query": "needle", "type": "extractive", "source": "text"},
         "q-02": {"query": "staple", "type": "extractive", "source": "text"},
@@ -492,12 +518,9 @@ def _write_tied_recall_dataset(root: Path) -> Path:
             "sections": [{"text": "#### Notes\n\nstaple body", "tables": {}, "images": {}}],
         },
     }
-    (slice_root / "queries.json").write_text(json.dumps(queries), encoding="utf-8")
-    (slice_root / "qrels.json").write_text(json.dumps(qrels), encoding="utf-8")
-    (slice_root / "pdf_urls.json").write_text(json.dumps(pdf_urls), encoding="utf-8")
-    for doc_id, record in documents.items():
-        (corpus / f"{doc_id}.json").write_text(json.dumps(record), encoding="utf-8")
-    return root
+    return _write_recall_dataset(
+        root, queries=queries, qrels=qrels, pdf_urls=pdf_urls, documents=documents
+    )
 
 
 def test_default_recall_measurement_is_reproducible_across_runs(
@@ -515,17 +538,17 @@ def test_default_recall_measurement_is_reproducible_across_runs(
     first = measure_open_rag_bench_recall(
         dataset,
         revision="fixture-v1",
-        query_count=2,
+        question_count=2,
         extra_document_count=2,
     )
     second = measure_open_rag_bench_recall(
         dataset,
         revision="fixture-v1",
-        query_count=2,
+        question_count=2,
         extra_document_count=2,
     )
 
-    for key in ("dataset", "revision", "queries", "documents", "product", "cold_text"):
+    for key in ("dataset", "revision", "questions", "documents", "product", "cold_text", "results"):
         assert first[key] == second[key]
 
 
@@ -547,16 +570,13 @@ def test_opt_in_local_open_rag_bench_recall_measurement():
 
     assert report["dataset"] == "vectara/open_ragbench"
     assert report["revision"] == (env.revision or "unknown")
-    assert report["queries"] >= 1
+    assert report["questions"] >= 1
     assert report["documents"] >= 1
+    assert len(report["results"]) == report["questions"]
     for section in ("product", "cold_text"):
         scores = report[section]
         assert set(scores) == {"recall_at_1", "recall_at_5", "recall_at_20"}
         for value in scores.values():
             assert math.isfinite(value) and 0.0 <= value <= 1.0
         assert scores["recall_at_1"] <= scores["recall_at_5"] <= scores["recall_at_20"]
-    assert set(report["latency_ms"]) == {"p50", "p95"}
-    for value in report["latency_ms"].values():
-        assert isinstance(value, (int, float)) and not isinstance(value, bool)
-        assert math.isfinite(value) and value >= 0
-    assert report["latency_ms"]["p50"] <= report["latency_ms"]["p95"]
+    _assert_latency_report(report["latency_ms"])
