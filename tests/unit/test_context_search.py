@@ -687,3 +687,61 @@ def test_question_with_no_matching_terms_returns_an_empty_ranked_list():
 
     assert [item.id for item in package.nodes] == [root.id, guide.id]
     assert package.ranked_documents == ()
+
+
+def test_ranked_documents_list_every_matching_document_best_first():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    runbook = graph.add_node(document("runbook", "docs/runbook.md"))
+    config = graph.add_node(chunk("where is the config stored", "docs/runbook.md"))
+    incident = graph.add_node(chunk("section 39 mentioned", "docs/runbook.md"))
+    design = graph.add_node(document("design notes", "docs/design.md"))
+    heading = graph.add_node(chunk("section 39", "docs/design.md"))
+    glossary = graph.add_node(document("glossary", "docs/glossary.md"))
+    terms = graph.add_node(chunk("terms and definitions", "docs/glossary.md"))
+    link(graph, root, runbook, "contains")
+    link(graph, root, design, "contains")
+    link(graph, root, glossary, "contains")
+    link(graph, runbook, config, "contains")
+    link(graph, runbook, incident, "contains")
+    link(graph, design, heading, "contains")
+    link(graph, glossary, terms, "contains")
+
+    package = context_search(graph, root.id, "where is section 39 mentioned")
+
+    assert [hit.id for hit in package.ranked_documents] == [runbook.id, design.id]
+    first, second = package.ranked_documents
+    assert first.id == runbook.id
+    assert first.type == "document"
+    assert first.label == "runbook"
+    assert first.provenance == runbook.provenance_ref
+    assert first.score == 5
+    assert first.rank == 1
+    assert second.id == design.id
+    assert second.type == "document"
+    assert second.label == "design notes"
+    assert second.provenance == design.provenance_ref
+    assert second.score == 2
+    assert second.rank == 2
+    assert glossary.id not in {hit.id for hit in package.ranked_documents}
+    assert {item.id for item in package.nodes} == {
+        root.id,
+        runbook.id,
+        design.id,
+        glossary.id,
+        config.id,
+        incident.id,
+        heading.id,
+        terms.id,
+    }
+    repeat = context_search(graph, root.id, "where is section 39 mentioned")
+    assert repeat.ranked_documents == package.ranked_documents
+
+
+def test_the_root_counts_when_itself_a_document():
+    graph = MemoryGraph()
+    root = graph.add_node(document("section 39 overview", "docs/overview.md"))
+
+    package = context_search(graph, root.id, "section 39")
+
+    assert [(hit.id, hit.score, hit.rank) for hit in package.ranked_documents] == [(root.id, 2, 1)]

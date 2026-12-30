@@ -132,6 +132,7 @@ def context_search(
         strategy=strategy_name,
         model_call_count=calls + interpret_calls,
         latency_class=_latency_class(now() - started),
+        ranked_documents=_rank_documents(graph, members, question),
     )
 
 
@@ -186,6 +187,40 @@ def _subtree(graph: MemoryGraph, root_id: str) -> set[str]:
             members.add(child_id)
             stack.append(child_id)
     return members
+
+
+def _question_terms(question: str) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(question.split()))
+
+
+def _document_chunks(graph: MemoryGraph, document_id: str) -> list[HotNode]:
+    return [graph.nodes[nid] for nid in graph.neighbors(document_id) if graph.nodes[nid].type == "chunk"]
+
+
+def _document_texts(graph: MemoryGraph, document: HotNode) -> tuple[str, ...]:
+    return tuple(chunk.label for chunk in _document_chunks(graph, document.id))
+
+
+def _document_score(graph: MemoryGraph, document: HotNode, terms: tuple[str, ...]) -> int:
+    texts = _document_texts(graph, document)
+    return sum(1 for term in terms if any(term in text for text in texts))
+
+
+def _rank_documents(graph: MemoryGraph, members: set[str], question: str) -> tuple[RankedDocument, ...]:
+    terms = _question_terms(question)
+    scored: list[tuple[int, str, HotNode]] = []
+    for member_id in members:
+        node = graph.nodes[member_id]
+        if node.type != "document":
+            continue
+        score = _document_score(graph, node, terms)
+        if score > 0:
+            scored.append((score, member_id, node))
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return tuple(
+        RankedDocument(node.id, node.type, node.label, node.provenance_ref, score, rank)
+        for rank, (score, _member_id, node) in enumerate(scored, start=1)
+    )
 
 
 def _incident(
