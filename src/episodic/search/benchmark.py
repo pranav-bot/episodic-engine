@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,9 @@ from episodic.search.context import (
     SystemOneAdapter,
     context_search,
 )
+
+
+PROFILER_DRIVER = "in-memory-adjacency"
 
 
 class _FollowInside:
@@ -161,6 +165,164 @@ def _search(version: Any, question: Any, strategy: str, adapter: SystemOneAdapte
     )
 
 
+def profile_context_search_benchmark(
+    directory: Path,
+    *,
+    documents: int,
+    iterations: int = 5,
+    adapter: SystemOneAdapter | None = None,
+) -> dict[str, Any]:
+    """Profile the benchmark runner with per-query and per-strategy timings."""
+    if iterations < 1:
+        raise ValueError("iterations must be a positive count")
+    directory = Path(directory)
+    runner_report = run_context_search_benchmark(
+        directory, documents=documents, iterations=iterations, adapter=adapter
+    )
+    version = ensure_benchmark_graph(directory, fingerprint=runner_report["fingerprint"])
+    model = adapter if adapter is not None else _FollowInside()
+    strategies = {
+        ALGORITHMIC_WALK: _profile_strategy(version, ALGORITHMIC_WALK, None, iterations),
+        SYSTEM_ONE_HOP_CHOICE: _profile_strategy(
+            version, SYSTEM_ONE_HOP_CHOICE, model, iterations
+        ),
+        COOPERATIVE_WALK: _profile_strategy(version, COOPERATIVE_WALK, model, iterations),
+    }
+    report = {
+        "driver": PROFILER_DRIVER,
+        "fingerprint": version.fingerprint,
+        "documents": documents,
+        "iterations": iterations,
+        "task_count": len(version.questions),
+        "system_one_adapter": "follow_inside" if adapter is None else "caller",
+        "strategies": strategies,
+        "deltas": _deltas(strategies),
+    }
+    report_dir = directory / "profiles"
+    report_dir.mkdir(parents=True, exist_ok=True)
+    stem = report_dir / version.fingerprint
+    write_text_atomic(stem.with_suffix(".json"), json.dumps(report, indent=2) + "\n")
+    write_text_atomic(stem.with_suffix(".md"), _profile_markdown(report))
+    return report
+
+
+def _profile_strategy(
+    version: Any,
+    strategy: str,
+    adapter: SystemOneAdapter | None,
+    iterations: int,
+) -> dict[str, Any]:
+    for question in version.questions:
+        try:
+            _search(version, question, strategy, adapter)
+        except ContextSearchError:
+            pass
+    samples: list[float] = []
+    recalls: list[float] = []
+    irrelevant: list[int] = []
+    model_calls: list[int] = []
+    per_query: list[dict[str, Any]] = []
+    failed = 0
+    for index, question in enumerate(version.questions):
+        query_samples: list[float] = []
+        query_recalls: list[float] = []
+        query_irrelevant: list[int] = []
+        query_model_calls: list[int] = []
+        query_failed = 0
+        for _ in range(iterations):
+            started = time.perf_counter()
+            try:
+                package = _search(version, question, strategy, adapter)
+            except ContextSearchError:
+                query_failed += 1
+                continue
+            elapsed_ms = (time.perf_counter() - started) * 1000
+            query_samples.append(elapsed_ms)
+            node_ids = {node.id for node in package.nodes}
+            query_recalls.append(
+                sum(node_id in node_ids for node_id in question.relevant_ids)
+                / len(question.relevant_ids)
+            )
+            query_irrelevant.append(
+                sum(node_id in node_ids for node_id in question.distractor_ids)
+            )
+            query_model_calls.append(package.model_call_count)
+        samples.extend(query_samples)
+        recalls.extend(query_recalls)
+        irrelevant.extend(query_irrelevant)
+        model_calls.extend(query_model_calls)
+        failed += query_failed
+        per_query.append(
+            {
+                "query_index": index,
+                "question": question.question,
+                "root_id": question.root_id,
+                "samples": query_samples,
+                "failed": query_failed,
+                "p50_ms": _percentile(query_samples, 50),
+                "p95_ms": _percentile(query_samples, 95),
+                "max_ms": max(query_samples, default=0.0),
+                "mean_recall": _mean(query_recalls),
+                "mean_irrelevant_nodes": _mean(query_irrelevant),
+                "mean_model_calls": _mean(query_model_calls),
+                "total_model_calls": sum(query_model_calls),
+            }
+        )
+    return {
+        "samples": len(samples),
+        "failed": failed,
+        "p50_ms": _percentile(samples, 50),
+        "p95_ms": _percentile(samples, 95),
+        "max_ms": max(samples, default=0.0),
+        "mean_recall": _mean(recalls),
+        "mean_irrelevant_nodes": _mean(irrelevant),
+        "mean_model_calls": _mean(model_calls),
+        "total_model_calls": sum(model_calls),
+        "per_query": per_query,
+    }
+
+
+def _deltas(strategies: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    pairs = {
+        f"{SYSTEM_ONE_HOP_CHOICE}_vs_{ALGORITHMIC_WALK}": (
+            SYSTEM_ONE_HOP_CHOICE,
+            ALGORITHMIC_WALK,
+        ),
+        f"{COOPERATIVE_WALK}_vs_{ALGORITHMIC_WALK}": (
+            COOPERATIVE_WALK,
+            ALGORITHMIC_WALK,
+        ),
+        f"{COOPERATIVE_WALK}_vs_{SYSTEM_ONE_HOP_CHOICE}": (
+            COOPERATIVE_WALK,
+            SYSTEM_ONE_HOP_CHOICE,
+        ),
+    }
+    deltas: dict[str, dict[str, Any]] = {}
+    for name, (first_name, second_name) in pairs.items():
+        first = strategies[first_name]
+        second = strategies[second_name]
+        per_query = [
+            {
+                "query_index": first_query["query_index"],
+                "p50_ms": first_query["p50_ms"] - second_query["p50_ms"],
+                "p95_ms": first_query["p95_ms"] - second_query["p95_ms"],
+            }
+            for first_query, second_query in zip(first["per_query"], second["per_query"])
+        ]
+        deltas[name] = {
+            "p50_ms": first["p50_ms"] - second["p50_ms"],
+            "p95_ms": first["p95_ms"] - second["p95_ms"],
+            "mean_recall": first["mean_recall"] - second["mean_recall"],
+            "total_model_calls": first["total_model_calls"] - second["total_model_calls"],
+            "per_query": per_query,
+        }
+    return deltas
+
+
+def _mean(values: Sequence[float]) -> float:
+    return sum(values) / len(values) if values else 0.0
+
+
 def _latency_bucket(elapsed_ms: float) -> str:
     if elapsed_ms < 1000:
         return "on_target"
@@ -207,5 +369,41 @@ def _markdown(report: dict[str, Any]) -> str:
             "against system_one_hop_choice",
         ]
     )
+    lines.append("")
+    return "\n".join(lines)
+
+
+def _profile_markdown(report: dict[str, Any]) -> str:
+    lines = [
+        f"# Context search profile {report['fingerprint']}",
+        "",
+        f"- driver={report['driver']}",
+        f"- documents: {report['documents']}",
+        f"- iterations: {report['iterations']}",
+        f"- tasks: {report['task_count']}",
+        f"- system one adapter: {report['system_one_adapter']}",
+        "",
+    ]
+    for name, stats in report["strategies"].items():
+        lines.append(
+            f"- {name}: p50 {stats['p50_ms']:.3f} ms, p95 {stats['p95_ms']:.3f} ms, "
+            f"max {stats['max_ms']:.3f} ms, recall {stats['mean_recall']:.3f}, "
+            f"model calls {stats['total_model_calls']}, samples {stats['samples']}, "
+            f"failed {stats['failed']}"
+        )
+        for query in stats["per_query"]:
+            lines.append(
+                f"  - query {query['query_index']} ({query['question']}): "
+                f"p50 {query['p50_ms']:.3f} ms, p95 {query['p95_ms']:.3f} ms, "
+                f"recall {query['mean_recall']:.3f}, model calls "
+                f"{query['total_model_calls']}, failed {query['failed']}"
+            )
+    lines.extend(["", "Deltas (first minus second):"])
+    for name, delta in report["deltas"].items():
+        lines.append(
+            f"- {name}: p50 {delta['p50_ms']:.3f} ms, p95 {delta['p95_ms']:.3f} ms, "
+            f"recall {delta['mean_recall']:.3f}, model calls "
+            f"{delta['total_model_calls']}"
+        )
     lines.append("")
     return "\n".join(lines)
