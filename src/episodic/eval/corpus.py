@@ -120,7 +120,7 @@ def ensure_eval_corpus(
         if graph_path.is_file():
             _, loaded_graph = load_graph(graph_path, load_payloads=False)
             stored_cost = _read_cost(cost_path)
-            stored_tasks = _read_resolved_tasks(tasks_path)
+            stored_tasks = _drop_stale_api_node_ids(loaded_graph, _read_resolved_tasks(tasks_path))
             stored_registry = _read_registry(version_dir / "dynamic_sources.json")
             _assert_manifest_compatible(manifest_path, loaded_manifest, chunking, max_tokens)
         else:
@@ -226,6 +226,35 @@ def _stamp_registry_nodes(
     return tuple(stamped)
 
 
+def _drop_stale_api_node_ids(
+    graph: MemoryGraph,
+    tasks: tuple[ResolvedEvalTask, ...],
+) -> tuple[ResolvedEvalTask, ...]:
+    filtered: list[ResolvedEvalTask] = []
+    for task in tasks:
+        sources: list[ResolvedSource] = []
+        for source in task.sources:
+            if source.resolution != "external_api":
+                sources.append(source)
+                continue
+            kept = tuple(candidate for candidate in source.node_ids if candidate in graph.nodes)
+            if kept == source.node_ids:
+                sources.append(source)
+            else:
+                sources.append(ResolvedSource(source.filename, kept, source.resolution, source.registry_id))
+        filtered.append(
+            ResolvedEvalTask(
+                task.id,
+                tuple(sources),
+                task.question,
+                task.root_id,
+                task.relevant_ids,
+                task.distractor_ids,
+            )
+        )
+    return tuple(filtered)
+
+
 def _resolved_source_row(source: ResolvedSource) -> dict[str, object]:
     row: dict[str, object] = {
         "filename": source.filename,
@@ -287,7 +316,7 @@ def _load_version(
         graph,
         root_id,
         fingerprint,
-        _read_resolved_tasks(tasks_path),
+        _drop_stale_api_node_ids(graph, _read_resolved_tasks(tasks_path)),
         _read_cost(cost_path),
         _read_registry(version_dir / "dynamic_sources.json"),
     )
