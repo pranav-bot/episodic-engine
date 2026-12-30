@@ -10,7 +10,7 @@ from typing import Protocol
 
 from episodic.model.adjacency import MemoryGraph
 from episodic.model.identity import edge_id
-from episodic.model.types import EDGE_TYPES, HotNode
+from episodic.model.types import EDGE_TYPES, HotNode, Provenance
 
 ALGORITHMIC_WALK = "algorithmic_walk"
 SYSTEM_ONE_HOP_CHOICE = "system_one_hop_choice"
@@ -65,6 +65,16 @@ class QuestionInterpreter(Protocol):
 
 
 @dataclass(frozen=True)
+class RankedDocument:
+    id: str
+    type: str
+    label: str
+    provenance: Provenance
+    score: int
+    rank: int
+
+
+@dataclass(frozen=True)
 class ContextPackage:
     nodes: tuple[HotNode, ...]
     interior_edges: tuple[InteriorEdge, ...]
@@ -73,6 +83,7 @@ class ContextPackage:
     strategy: str
     model_call_count: int
     latency_class: str
+    ranked_documents: tuple[RankedDocument, ...] = ()
 
 
 def context_search(

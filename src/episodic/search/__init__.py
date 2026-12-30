@@ -5,6 +5,7 @@ from episodic.search.context import (
     ContextSearchError,
     HopDecision,
     IncidentChoice,
+    RankedDocument,
     context_search,
 )
 from episodic.search.laya import LayaSystemOneAdapter
@@ -15,5 +16,6 @@ __all__ = [
     "HopDecision",
     "IncidentChoice",
     "LayaSystemOneAdapter",
+    "RankedDocument",
     "context_search",
 ]

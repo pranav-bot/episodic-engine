@@ -667,3 +667,23 @@ def test_interpreter_latency_counts_inside_search_clock():
             clock=clock_at(0.0, 10.01),
         )
     assert package.latency_class == "missed_target"
+
+
+def document(name: str, path: str, locator: str | None = None) -> HotNode:
+    return HotNode(node_id("document", path, name), "document", name, Provenance(path, locator))
+
+
+def chunk(name: str, path: str, locator: str | None = None) -> HotNode:
+    return HotNode(node_id("chunk", path, name), "chunk", name, Provenance(path, locator))
+
+
+def test_question_with_no_matching_terms_returns_an_empty_ranked_list():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    guide = graph.add_node(document("guide", "docs/guide.md"))
+    link(graph, root, guide, "contains")
+
+    package = context_search(graph, root.id, "unrelated vocabulary")
+
+    assert [item.id for item in package.nodes] == [root.id, guide.id]
+    assert package.ranked_documents == ()
