@@ -45,6 +45,38 @@ warm-up loads, seven timed `load_graph(..., load_payloads=False)` samples.
 Median hot load fell below the 12.24 ms gate, so the split stays.
 These measurements are local microbenchmark results, not a CI latency budget.
 
+## Selective hot load for inline payload graphs
+
+`load_graph(..., load_payloads=False)` now uses a selective JSON reader that
+skips the cold payload strings instead of turning them into Python strings. The
+reader still validates JSON structure, escapes, UTF-8, and control bytes.
+Current side-store files have an empty `"payloads": {}` and keep the existing
+`json.loads` fast path.
+
+The fixture is 128 nodes, 127 edges, and 128 base64 payloads of 128 KiB each
+(16 MiB raw, about 21.4 MiB encoded inline). Two warm-up loads, then seven timed
+loads with `time.perf_counter`; same graph and OS-cache-warm file before and
+after.
+
+| Version | Samples (ms) | Median | Range |
+|---|---|---:|---:|
+| Before, full `json.loads` of inline graph | 15.19, 15.25, 16.25, 15.26, 15.81, 15.33, 15.12 | 15.26 ms | 15.12–16.25 ms |
+| After, selective hot load | 13.23, 12.48, 12.68, 14.35, 13.34, 13.34, 14.10 | 13.34 ms | 12.48–14.35 ms |
+
+Median hot load fell by 12.6% (1.92 ms) and the ranges do not overlap, so the
+change stays.
+
+The same fixture saved to the side store has a 65 KiB `graph.json` and keeps
+the existing fast path:
+
+| Version | Samples (ms) | Median | Range |
+|---|---|---:|---:|
+| Before, `load_payloads=False` | 0.33, 0.33, 0.32, 0.32, 0.32, 0.34, 0.32 | 0.32 ms | 0.32–0.34 ms |
+| After, `load_payloads=False` | 0.35, 0.35, 0.35, 0.34, 0.34, 0.35, 0.34 | 0.35 ms | 0.34–0.35 ms |
+
+The side-store hot load is already under 1 ms, so no second hot file is added.
+These measurements are local microbenchmark results, not a CI latency budget.
+
 ## Eval corpus ingest
 
 `ensure_eval_corpus` writes `ingest_cost.json` beside each corpus version. The

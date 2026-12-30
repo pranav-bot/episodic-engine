@@ -644,3 +644,159 @@ def test_load_graph_can_skip_payloads_without_losing_graph_structure(tmp_path):
     assert without_payloads.edges == graph.edges
     assert without_payloads.payloads == {}
     assert with_payloads.payloads == {caller.id: b"source bytes"}
+
+
+def _write_inline_payload_graph(path, payload: str):
+    caller = hot_node("login", "login")
+    callee = hot_node("check", "check")
+    edge = Edge(edge_id(caller.id, callee.id, "calls"), "calls", caller.id, callee.id)
+    path.write_text(
+        json.dumps(
+            {
+                "name": "Code",
+                "nodes": [
+                    {
+                        "id": caller.id,
+                        "type": caller.type,
+                        "label": caller.label,
+                        "provenance": {
+                            "source_path": caller.provenance_ref.source_path,
+                            "locator": caller.provenance_ref.locator,
+                        },
+                    },
+                    {
+                        "id": callee.id,
+                        "type": callee.type,
+                        "label": callee.label,
+                        "provenance": {
+                            "source_path": callee.provenance_ref.source_path,
+                            "locator": callee.provenance_ref.locator,
+                        },
+                    },
+                ],
+                "edges": [
+                    {
+                        "id": edge.id,
+                        "type": edge.type,
+                        "source": edge.source,
+                        "target": edge.target,
+                    }
+                ],
+                "payloads": {caller.id: {"text": payload}},
+                "conflicts": [],
+                "extra_provenance": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    return caller, callee, edge
+
+
+def test_load_graph_hot_skips_a_multi_megabyte_inline_payload(tmp_path):
+    payload = "cold payload text " * 150_000
+    path = tmp_path / "graph.json"
+    caller, callee, edge = _write_inline_payload_graph(path, payload)
+
+    name, hot = load_graph(path, load_payloads=False)
+
+    assert name == "Code"
+    assert set(hot.nodes) == {caller.id, callee.id}
+    assert hot.edges == {edge.id: edge}
+    assert hot.neighbors(caller.id) == (callee.id,)
+    assert hot.payloads == {}
+
+
+def test_load_graph_full_load_returns_a_multi_megabyte_inline_payload(tmp_path):
+    payload = "cold payload text " * 150_000
+    path = tmp_path / "graph.json"
+    caller, _callee, _edge = _write_inline_payload_graph(path, payload)
+
+    _name, full = load_graph(path)
+
+    assert full.get_payload(caller.id) == payload.encode("utf-8")
+
+
+def test_load_graph_side_store_hot_load_has_the_same_nodes_and_edges_as_full(tmp_path):
+    graph = memory_graph()
+    caller = graph.add_node(hot_node("login", "login"))
+    callee = graph.add_node(hot_node("check", "check"))
+    graph.add_edge(Edge(edge_id(caller.id, callee.id, "calls"), "calls", caller.id, callee.id))
+    graph.put_payload(caller.id, b"source bytes")
+    path = tmp_path / "graph.json"
+    save_graph(path, "Code", graph)
+
+    _hot_name, hot = load_graph(path, load_payloads=False)
+    _full_name, full = load_graph(path)
+
+    assert set(hot.nodes) == set(full.nodes)
+    assert hot.edges == full.edges
+    assert hot.payloads == {}
+    assert full.payloads == {caller.id: b"source bytes"}
+
+
+def test_load_graph_hot_rejects_invalid_graph_json_like_full_load(tmp_path):
+    path = tmp_path / "graph.json"
+    path.write_text('{"name": "Code", "nodes": [}', encoding="utf-8")
+
+    with pytest.raises(ValueError):
+        load_graph(path, load_payloads=False)
+    with pytest.raises(ValueError):
+        load_graph(path)
+
+
+def test_load_graph_hot_accepts_escaped_backslashes_in_a_large_skipped_payload(tmp_path):
+    payload = "C:\\users\\new " * 200_000
+    path = tmp_path / "graph.json"
+    caller, _callee, _edge = _write_inline_payload_graph(path, payload)
+
+    _name, hot = load_graph(path, load_payloads=False)
+    _name, full = load_graph(path)
+
+    assert len(hot.nodes) == 2
+    assert full.get_payload(caller.id) == payload.encode("utf-8")
+
+
+def test_load_graph_hot_rejects_invalid_json_inside_a_large_skipped_payload(tmp_path):
+    payload = "unused" * 200_000
+    path = tmp_path / "graph.json"
+    _write_inline_payload_graph(path, payload)
+    broken = path.read_text(encoding="utf-8").replace('"text": "unused', '"text": "unused\\q', 1)
+    path.write_text(broken, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="invalid graph.json"):
+        load_graph(path, load_payloads=False)
+
+
+@pytest.mark.parametrize("payload_bytes", [b"bad\x01text", b"bad\xfftext"])
+def test_load_graph_hot_rejects_invalid_strings_in_a_skipped_payload(tmp_path, payload_bytes):
+    path = tmp_path / "graph.json"
+    path.write_bytes(
+        b'{"name": "Code", "nodes": [], "edges": [], "payloads": {"n": {"text": "'
+        + payload_bytes
+        + b'"}}}'
+    )
+
+    with pytest.raises(ValueError):
+        load_graph(path, load_payloads=False)
+    with pytest.raises(ValueError):
+        load_graph(path)
+
+
+def test_load_graph_hot_loads_a_large_side_store_graph(tmp_path):
+    graph = memory_graph()
+    note = graph.add_node(
+        HotNode(
+            node_id("document", "docs/big.md", "big"),
+            "document",
+            "big label " * 120_000,
+            Provenance("docs/big.md", None),
+        )
+    )
+    path = tmp_path / "graph.json"
+    save_graph(path, "Big", graph)
+
+    assert path.stat().st_size > 1024 * 1024
+    _name, hot = load_graph(path, load_payloads=False)
+
+    assert hot.nodes == graph.nodes
+    assert hot.nodes[note.id].label == graph.nodes[note.id].label
