@@ -116,3 +116,51 @@ change that does not.
 | Idea | Baseline → Result | Verdict | Why |
 |---|---|---|---|
 | Count tokens inside the compile to fill this record | not run | rejected | This record is time and model calls. A word estimate is not a measurement, and harness counts already live in `ingest_tokens.json`. |
+
+## Open RAG Bench recall
+
+Measure current `context_search` recall on a local copy of
+`vectara/open_ragbench` (revision `63f6b052ff83508b08e242db42263ee708815c26`,
+`pdf/arxiv` slice). The dataset stays outside the repo and the default test run
+never downloads it.
+
+### Method
+
+- Select the first 50 queries with `source == "text"` in ascending query-id
+  order. Gold papers are their `qrels` `doc_id`s (48 unique documents); add the
+  first 50 `pdf_urls.json` paper ids not already gold. The slice has 50 queries
+  and 98 documents.
+- Build one Markdown document per paper: the title is the document heading and
+  each section's text is a heading plus a cold body. Base64 images are dropped;
+  no PDFs are parsed.
+- Search from the corpus root with `context_search` and the algorithmic walk.
+  One warm-up pass over the 50 queries precedes the timed pass. Recall@k is the
+  fraction of queries whose gold `doc_id` appears in the top k of
+  `package.ranked_documents`.
+- The cold-text diagnostic is measurement-only (the product is unchanged): the
+  same question terms are scored against the cold section bodies (headings
+  excluded) with the same ranking rule and ranked-document cap.
+- Latency is the 50 timed `context_search` calls in milliseconds, with p50/p95
+  using the nearest-rank rule.
+
+### Measurement
+
+| Metric | @1 | @5 | @20 |
+|---|---:|---:|---:|
+| Product `ranked_documents` recall | 0.36 (18/50) | 0.62 (31/50) | 0.74 (37/50) |
+| Cold-text diagnostic recall | 0.64 (32/50) | 0.84 (42/50) | 1.00 (50/50) |
+
+Cold section text hits 14, 11, and 13 more queries than the hot-label product
+rank at 1, 5, and 20 respectively.
+
+Search latency over 50 queries: p50 27.857 ms, p95 37.269 ms. These are local
+measurement results, not a CI latency budget.
+
+Reproduce against a local copy of the dataset:
+
+```bash
+EPISODIC_OPEN_RAG_BENCH_DIR=/path/to/open_ragbench \
+EPISODIC_OPEN_RAG_BENCH_REVISION=63f6b052ff83508b08e242db42263ee708815c26 \
+uv run --extra dev pytest tests/unit/test_open_rag_bench.py \
+  -m open_rag_bench -o addopts='' -s -k recall
+```
