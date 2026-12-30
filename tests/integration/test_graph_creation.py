@@ -315,6 +315,63 @@ def test_delete_graph_removes_registry_entry_when_owned_cleanup_fails(tmp_path, 
     assert json.loads(registry.read_text(encoding="utf-8")) == {}
 
 
+def test_delete_graph_keeps_registry_entry_when_directory_cannot_be_scanned(tmp_path, monkeypatch):
+    def _boom(self):
+        raise OSError("boom")
+
+    graph = create_graph(tmp_path / "knowledge", "Knowledge")
+    registry = tmp_path / "home" / ".episodic" / "graphs.json"
+    register_graph(graph, registry)
+    monkeypatch.setattr(Path, "iterdir", _boom)
+
+    with pytest.raises(OSError, match="boom"):
+        delete_graph("Knowledge", registry)
+
+    assert graph.is_file()
+    assert "Knowledge" in json.loads(registry.read_text(encoding="utf-8"))
+
+
+def test_delete_graph_keeps_registry_entry_when_graph_file_cannot_be_unlinked(
+    tmp_path, monkeypatch
+):
+    def _boom(self):
+        raise OSError("boom")
+
+    graph = create_graph(tmp_path / "knowledge", "Knowledge")
+    registry = tmp_path / "home" / ".episodic" / "graphs.json"
+    register_graph(graph, registry)
+    monkeypatch.setattr(Path, "unlink", _boom)
+
+    with pytest.raises(OSError, match="boom"):
+        delete_graph("Knowledge", registry)
+
+    assert graph.is_file()
+    assert "Knowledge" in json.loads(registry.read_text(encoding="utf-8"))
+
+
+def test_delete_graph_leaves_managed_directory_with_symlinked_payloads_in_place(tmp_path):
+    from episodic.graph import managed_graph_directory
+
+    registry = tmp_path / "home" / ".episodic" / "graphs.json"
+    graph = create_graph(managed_graph_directory("Knowledge", registry), "Knowledge")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target_file = outside / "keep.txt"
+    target_file.write_text("keep\n", encoding="utf-8")
+    link = graph.parent / "payloads"
+    link.symlink_to(outside, target_is_directory=True)
+    register_graph(graph, registry)
+
+    delete_graph("Knowledge", registry)
+
+    assert not graph.exists()
+    assert link.is_symlink()
+    assert target_file.read_text(encoding="utf-8") == "keep\n"
+    assert graph.parent.is_dir()
+    assert list_registered_graphs(registry) == []
+    assert json.loads(registry.read_text(encoding="utf-8")) == {}
+
+
 def test_clean_graphs_dry_run_reports_exact_registry_and_managed_directory_candidates(tmp_path):
     from episodic.graph import clean_graphs, managed_graph_directory
 

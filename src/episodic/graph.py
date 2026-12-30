@@ -342,29 +342,35 @@ def delete_graph(name: str, path: Path | None = None) -> None:
             for key, item in entries.items()
             if key != clean and str(Path(item).resolve()) != resolved
         }
-        # Registry removed even if file cleanup fails.
-        try:
-            with path_lock(graph_path):
-                if graph_directory.is_dir():
-                    names = {item.name for item in graph_directory.iterdir()}
-                    managed = graph_directory.is_relative_to(managed_root)
-                    ledger = graph_directory / _TOKEN_LEDGER_NAME
-                    managed_contents = names <= _OWNED_GRAPH_ENTRIES and (
-                        _TOKEN_LEDGER_NAME not in names
-                        or (not ledger.is_symlink() and ledger.is_file())
-                    ) and all(
-                        owned_name not in names
-                        or (
-                            not (graph_directory / owned_name).is_symlink()
-                            and (graph_directory / owned_name).is_dir()
-                        )
-                        for owned_name in _OWNED_GRAPH_DIRS
+        with path_lock(graph_path):
+            if not graph_directory.is_dir():
+                _write_registry_entries(registry, updated)
+            else:
+                names = {item.name for item in graph_directory.iterdir()}
+                managed = graph_directory.is_relative_to(managed_root)
+                ledger = graph_directory / _TOKEN_LEDGER_NAME
+                managed_contents = names <= _OWNED_GRAPH_ENTRIES and (
+                    _TOKEN_LEDGER_NAME not in names
+                    or (not ledger.is_symlink() and ledger.is_file())
+                ) and all(
+                    owned_name not in names
+                    or (
+                        not (graph_directory / owned_name).is_symlink()
+                        and (graph_directory / owned_name).is_dir()
                     )
+                    for owned_name in _OWNED_GRAPH_DIRS
+                )
+                # Registry removed once deletion begins, even if cleanup fails.
+                deletion_begun = False
+                try:
                     if managed and managed_contents:
+                        deletion_begun = True
                         shutil.rmtree(graph_directory)
                     else:
+                        deletion_begun = not graph_path.is_file()
                         if graph_path.is_file():
                             graph_path.unlink()
+                            deletion_begun = True
                         if not managed:
                             for owned_name in _OWNED_GRAPH_DIRS:
                                 owned_path = graph_directory / owned_name
@@ -374,13 +380,11 @@ def delete_graph(name: str, path: Path | None = None) -> None:
                                     shutil.rmtree(owned_path)
                             if not ledger.is_symlink() and ledger.is_file():
                                 ledger.unlink()
-                            if graph_directory.is_dir():
-                                try:
-                                    graph_directory.rmdir()
-                                except OSError:
-                                    pass
-        finally:
-            _write_registry_entries(registry, updated)
+                            if graph_directory.is_dir() and not any(graph_directory.iterdir()):
+                                graph_directory.rmdir()
+                finally:
+                    if deletion_begun:
+                        _write_registry_entries(registry, updated)
 
 
 def clean_graphs(

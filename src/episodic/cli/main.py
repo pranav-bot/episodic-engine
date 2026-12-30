@@ -102,11 +102,13 @@ def delete_graph_cmd(
     """Delete a registered graph and its registry entry.
 
     Managed graphs under ~/.episodic/graphs/ lose the whole directory
-    when it holds only owned files. A custom directory also loses its
-    owned files: graph.json, payloads/, context/, and the
-    ingest_tokens.json token ledger are removed. Unrelated files in a
-    custom directory are kept, and the directory itself is removed
-    only when nothing remains.
+    when it holds only owned files; a managed directory with other
+    files keeps them and its owned folders, and only graph.json is
+    removed. A custom directory also loses its owned files:
+    graph.json, payloads/, context/, and the ingest_tokens.json token
+    ledger are removed. Unrelated files in a custom directory are
+    kept, and the directory itself is removed only when nothing
+    remains.
     """
     if not yes:
         typer.confirm(
