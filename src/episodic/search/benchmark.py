@@ -6,6 +6,7 @@ import json
 import math
 import time
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +24,16 @@ from episodic.search.context import (
 )
 
 
-PROFILER_DRIVER = "in-memory-adjacency"
+@dataclass(frozen=True)
+class _QuestionTiming:
+    question_index: int
+    question: str
+    root_id: str
+    samples_ms: list[float]
+    recalls: list[float]
+    irrelevant: list[int]
+    model_calls: list[int]
+    failed: int
 
 
 class _FollowInside:
@@ -39,6 +49,17 @@ class _FollowInside:
         )
 
 
+def _validate_iterations(iterations: int) -> None:
+    if iterations < 1:
+        raise ValueError("iterations must be a positive count")
+
+
+def _resolve_adapter(adapter: SystemOneAdapter | None) -> tuple[SystemOneAdapter, str]:
+    if adapter is None:
+        return _FollowInside(), "follow_inside"
+    return adapter, "caller"
+
+
 def run_context_search_benchmark(
     directory: Path,
     *,
@@ -47,11 +68,9 @@ def run_context_search_benchmark(
     adapter: SystemOneAdapter | None = None,
 ) -> dict[str, Any]:
     """Search the current whole-graph version and write a record named by its fingerprint."""
-    if iterations < 1:
-        raise ValueError("iterations must be a positive count")
+    _validate_iterations(iterations)
     version = ensure_benchmark_graph(directory, documents=documents)
-    model = adapter if adapter is not None else _FollowInside()
-    system_one_adapter = "follow_inside" if adapter is None else "caller"
+    model, system_one_adapter = _resolve_adapter(adapter)
     strategies = {
         ALGORITHMIC_WALK: _measure(version, ALGORITHMIC_WALK, None, iterations),
         SYSTEM_ONE_HOP_CHOICE: _measure(version, SYSTEM_ONE_HOP_CHOICE, model, iterations),
@@ -79,19 +98,25 @@ def run_context_search_benchmark(
     return report
 
 
-def _measure(version: Any, strategy: str, adapter: SystemOneAdapter | None, iterations: int) -> dict[str, float | int]:
+def _sample_strategy(
+    version: Any,
+    strategy: str,
+    adapter: SystemOneAdapter | None,
+    iterations: int,
+) -> tuple[_QuestionTiming, ...]:
     for question in version.questions:
         try:
             _search(version, question, strategy, adapter)
         except ContextSearchError:
             pass
-    samples: list[float] = []
-    recalls: list[float] = []
-    irrelevant: list[int] = []
-    model_calls: list[int] = []
-    on_target = missed_target = over_10s = failed = 0
-    for _ in range(iterations):
-        for question in version.questions:
+    timings: list[_QuestionTiming] = []
+    for index, question in enumerate(version.questions):
+        samples_ms: list[float] = []
+        recalls: list[float] = []
+        irrelevant: list[int] = []
+        model_calls: list[int] = []
+        failed = 0
+        for _ in range(iterations):
             started = time.perf_counter()
             try:
                 package = _search(version, question, strategy, adapter)
@@ -99,20 +124,45 @@ def _measure(version: Any, strategy: str, adapter: SystemOneAdapter | None, iter
                 failed += 1
                 continue
             elapsed_ms = (time.perf_counter() - started) * 1000
-            samples.append(elapsed_ms)
+            samples_ms.append(elapsed_ms)
             node_ids = {node.id for node in package.nodes}
             recalls.append(
-                sum(node_id in node_ids for node_id in question.relevant_ids) / len(question.relevant_ids)
+                sum(node_id in node_ids for node_id in question.relevant_ids)
+                / len(question.relevant_ids)
             )
             irrelevant.append(sum(node_id in node_ids for node_id in question.distractor_ids))
             model_calls.append(package.model_call_count)
-            bucket = _latency_bucket(elapsed_ms)
-            if bucket == "missed_target":
-                missed_target += 1
-            elif bucket == "over_10s":
-                over_10s += 1
-            else:
-                on_target += 1
+        timings.append(
+            _QuestionTiming(
+                question_index=index,
+                question=question.question,
+                root_id=question.root_id,
+                samples_ms=samples_ms,
+                recalls=recalls,
+                irrelevant=irrelevant,
+                model_calls=model_calls,
+                failed=failed,
+            )
+        )
+    return tuple(timings)
+
+
+def _measure(version: Any, strategy: str, adapter: SystemOneAdapter | None, iterations: int) -> dict[str, float | int]:
+    timings = _sample_strategy(version, strategy, adapter, iterations)
+    samples = [elapsed_ms for timing in timings for elapsed_ms in timing.samples_ms]
+    recalls = [recall for timing in timings for recall in timing.recalls]
+    irrelevant = [nodes for timing in timings for nodes in timing.irrelevant]
+    model_calls = [calls for timing in timings for calls in timing.model_calls]
+    failed = sum(timing.failed for timing in timings)
+    on_target = missed_target = over_10s = 0
+    for elapsed_ms in samples:
+        bucket = _latency_bucket(elapsed_ms)
+        if bucket == "missed_target":
+            missed_target += 1
+        elif bucket == "over_10s":
+            over_10s += 1
+        else:
+            on_target += 1
     return {
         "p50_ms": _percentile(samples, 50),
         "p95_ms": _percentile(samples, 95),
@@ -172,15 +222,14 @@ def profile_context_search_benchmark(
     iterations: int = 5,
     adapter: SystemOneAdapter | None = None,
 ) -> dict[str, Any]:
-    """Profile the benchmark runner with per-query and per-strategy timings."""
-    if iterations < 1:
-        raise ValueError("iterations must be a positive count")
+    """Profile the benchmark runner with per-question and per-strategy timings."""
+    _validate_iterations(iterations)
     directory = Path(directory)
     runner_report = run_context_search_benchmark(
         directory, documents=documents, iterations=iterations, adapter=adapter
     )
     version = ensure_benchmark_graph(directory, fingerprint=runner_report["fingerprint"])
-    model = adapter if adapter is not None else _FollowInside()
+    model, system_one_adapter = _resolve_adapter(adapter)
     strategies = {
         ALGORITHMIC_WALK: _profile_strategy(version, ALGORITHMIC_WALK, None, iterations),
         SYSTEM_ONE_HOP_CHOICE: _profile_strategy(
@@ -189,12 +238,12 @@ def profile_context_search_benchmark(
         COOPERATIVE_WALK: _profile_strategy(version, COOPERATIVE_WALK, model, iterations),
     }
     report = {
-        "driver": PROFILER_DRIVER,
+        "driver": "in-memory-adjacency",
         "fingerprint": version.fingerprint,
         "documents": documents,
         "iterations": iterations,
         "task_count": len(version.questions),
-        "system_one_adapter": "follow_inside" if adapter is None else "caller",
+        "system_one_adapter": system_one_adapter,
         "strategies": strategies,
         "deltas": _deltas(strategies),
     }
@@ -212,60 +261,34 @@ def _profile_strategy(
     adapter: SystemOneAdapter | None,
     iterations: int,
 ) -> dict[str, Any]:
-    for question in version.questions:
-        try:
-            _search(version, question, strategy, adapter)
-        except ContextSearchError:
-            pass
+    timings = _sample_strategy(version, strategy, adapter, iterations)
     samples: list[float] = []
     recalls: list[float] = []
     irrelevant: list[int] = []
     model_calls: list[int] = []
-    per_query: list[dict[str, Any]] = []
+    per_question: list[dict[str, Any]] = []
     failed = 0
-    for index, question in enumerate(version.questions):
-        query_samples: list[float] = []
-        query_recalls: list[float] = []
-        query_irrelevant: list[int] = []
-        query_model_calls: list[int] = []
-        query_failed = 0
-        for _ in range(iterations):
-            started = time.perf_counter()
-            try:
-                package = _search(version, question, strategy, adapter)
-            except ContextSearchError:
-                query_failed += 1
-                continue
-            elapsed_ms = (time.perf_counter() - started) * 1000
-            query_samples.append(elapsed_ms)
-            node_ids = {node.id for node in package.nodes}
-            query_recalls.append(
-                sum(node_id in node_ids for node_id in question.relevant_ids)
-                / len(question.relevant_ids)
-            )
-            query_irrelevant.append(
-                sum(node_id in node_ids for node_id in question.distractor_ids)
-            )
-            query_model_calls.append(package.model_call_count)
-        samples.extend(query_samples)
-        recalls.extend(query_recalls)
-        irrelevant.extend(query_irrelevant)
-        model_calls.extend(query_model_calls)
-        failed += query_failed
-        per_query.append(
+    for timing in timings:
+        samples.extend(timing.samples_ms)
+        recalls.extend(timing.recalls)
+        irrelevant.extend(timing.irrelevant)
+        model_calls.extend(timing.model_calls)
+        failed += timing.failed
+        per_question.append(
             {
-                "query_index": index,
-                "question": question.question,
-                "root_id": question.root_id,
-                "samples": query_samples,
-                "failed": query_failed,
-                "p50_ms": _percentile(query_samples, 50),
-                "p95_ms": _percentile(query_samples, 95),
-                "max_ms": max(query_samples, default=0.0),
-                "mean_recall": _mean(query_recalls),
-                "mean_irrelevant_nodes": _mean(query_irrelevant),
-                "mean_model_calls": _mean(query_model_calls),
-                "total_model_calls": sum(query_model_calls),
+                "question_index": timing.question_index,
+                "question": timing.question,
+                "root_id": timing.root_id,
+                "samples": len(timing.samples_ms),
+                "samples_ms": list(timing.samples_ms),
+                "failed": timing.failed,
+                "p50_ms": _percentile(timing.samples_ms, 50),
+                "p95_ms": _percentile(timing.samples_ms, 95),
+                "max_ms": max(timing.samples_ms, default=0.0),
+                "mean_recall": _mean(timing.recalls),
+                "mean_irrelevant_nodes": _mean(timing.irrelevant),
+                "mean_model_calls": _mean(timing.model_calls),
+                "total_model_calls": sum(timing.model_calls),
             }
         )
     return {
@@ -278,7 +301,7 @@ def _profile_strategy(
         "mean_irrelevant_nodes": _mean(irrelevant),
         "mean_model_calls": _mean(model_calls),
         "total_model_calls": sum(model_calls),
-        "per_query": per_query,
+        "per_question": per_question,
     }
 
 
@@ -301,20 +324,24 @@ def _deltas(strategies: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
     for name, (first_name, second_name) in pairs.items():
         first = strategies[first_name]
         second = strategies[second_name]
-        per_query = [
+        per_question = [
             {
-                "query_index": first_query["query_index"],
-                "p50_ms": first_query["p50_ms"] - second_query["p50_ms"],
-                "p95_ms": first_query["p95_ms"] - second_query["p95_ms"],
+                "question_index": first_question["question_index"],
+                "question": first_question["question"],
+                "root_id": first_question["root_id"],
+                "p50_ms": first_question["p50_ms"] - second_question["p50_ms"],
+                "p95_ms": first_question["p95_ms"] - second_question["p95_ms"],
             }
-            for first_query, second_query in zip(first["per_query"], second["per_query"])
+            for first_question, second_question in zip(
+                first["per_question"], second["per_question"]
+            )
         ]
         deltas[name] = {
             "p50_ms": first["p50_ms"] - second["p50_ms"],
             "p95_ms": first["p95_ms"] - second["p95_ms"],
             "mean_recall": first["mean_recall"] - second["mean_recall"],
             "total_model_calls": first["total_model_calls"] - second["total_model_calls"],
-            "per_query": per_query,
+            "per_question": per_question,
         }
     return deltas
 
@@ -377,7 +404,7 @@ def _profile_markdown(report: dict[str, Any]) -> str:
     lines = [
         f"# Context search profile {report['fingerprint']}",
         "",
-        f"- driver={report['driver']}",
+        "- driver=in-memory-adjacency",
         f"- documents: {report['documents']}",
         f"- iterations: {report['iterations']}",
         f"- tasks: {report['task_count']}",
@@ -391,12 +418,13 @@ def _profile_markdown(report: dict[str, Any]) -> str:
             f"model calls {stats['total_model_calls']}, samples {stats['samples']}, "
             f"failed {stats['failed']}"
         )
-        for query in stats["per_query"]:
+        for question in stats["per_question"]:
             lines.append(
-                f"  - query {query['query_index']} ({query['question']}): "
-                f"p50 {query['p50_ms']:.3f} ms, p95 {query['p95_ms']:.3f} ms, "
-                f"recall {query['mean_recall']:.3f}, model calls "
-                f"{query['total_model_calls']}, failed {query['failed']}"
+                f"  - question {question['question_index']} "
+                f"(root_id={question['root_id']}, question={question['question']}): "
+                f"p50 {question['p50_ms']:.3f} ms, p95 {question['p95_ms']:.3f} ms, "
+                f"recall {question['mean_recall']:.3f}, model calls "
+                f"{question['total_model_calls']}, failed {question['failed']}"
             )
     lines.extend(["", "Deltas (first minus second):"])
     for name, delta in report["deltas"].items():
