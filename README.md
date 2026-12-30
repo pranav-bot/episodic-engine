@@ -50,7 +50,15 @@ Run the unit and integration test suites (370+ tests; one live-router test is de
 uv run --extra dev pytest -q
 ```
 
-Context-search scale checks (offline, synthetic benchmark graph):
+Context-search scale checks and profiler (offline, synthetic benchmark graph; the profiler records per-question and per-strategy p50/p95 with `driver=in-memory-adjacency`):
+
+Default-suite benchmark and profiler tests:
+
+```bash
+uv run --extra dev pytest tests/unit/test_context_search_benchmark.py -q
+```
+
+Benchmark-marked profiler and 10k scale check (selects the benchmark marker and clears the default addopts skip):
 
 ```bash
 uv run --extra dev pytest tests/unit/test_context_search_benchmark.py -q -m benchmark -o addopts=''
@@ -93,6 +101,7 @@ Beyond CLI/MCP, the package exposes library APIs for harnesses and benchmarks:
 | [`context_search`](src/episodic/search/context.py) | One ordinary-language question → one bounded [`ContextPackage`](src/episodic/search/context.py) (`algorithmic_walk`, `system_one_hop_choice`, or `cooperative_walk`; optional [`LayaSystemOneAdapter`](src/episodic/search/laya.py)) |
 | [`ensure_benchmark_graph`](src/episodic/search/benchmark_graph.py) | Deterministic synthetic context graph versions + labeled questions for latency/search regression |
 | [`run_context_search_benchmark`](src/episodic/search/benchmark.py) | Offline timing report over a benchmark graph version |
+| [`profile_context_search_benchmark`](src/episodic/search/benchmark.py) | Per-question and per-strategy p50/p95 profile over the benchmark runner (`driver=in-memory-adjacency`) |
 | [`ensure_eval_corpus`](src/episodic/eval/corpus.py) | Procedural compile of a Markdown tree + eval manifest → versioned graph outside the user registry, with [`ingest_cost`](src/episodic/eval/corpus.py) metadata (`model_calls` must stay zero on the default path) |
 
 Eval manifests and citation resolution live in [`episodic.eval.manifest`](src/episodic/eval/manifest.py). Markdown ingest supports optional page-span metadata and procedural token-bounded chunks for eval parity (see [`ingest/markdown_node.py`](src/episodic/ingest/markdown_node.py)). Track open eval-corpus work under GitHub issue [#118](https://github.com/pranav-bot/episodic-engine/issues/118); agent triage rules are in [`docs/agents/triage-labels.md`](docs/agents/triage-labels.md).

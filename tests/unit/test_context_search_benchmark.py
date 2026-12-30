@@ -5,7 +5,10 @@ from pathlib import Path
 import pytest
 
 from episodic.model.adjacency import MemoryGraph
-from episodic.search.benchmark import run_context_search_benchmark
+from episodic.search.benchmark import (
+    profile_context_search_benchmark,
+    run_context_search_benchmark,
+)
 from episodic.search.benchmark_graph import ensure_benchmark_graph
 from episodic.search.context import ContextSearchError, HopDecision
 
@@ -88,6 +91,185 @@ def test_times_past_ten_seconds_stay_in_the_record(tmp_path: Path, monkeypatch: 
     assert algorithmic["mean_recall"] == 1
 
 
+def test_profiler_reports_per_question_and_strategy_deltas(tmp_path: Path):
+    directory = tmp_path / "bench"
+    version = ensure_benchmark_graph(directory, documents=3)
+
+    report = profile_context_search_benchmark(directory, documents=3, iterations=3)
+
+    assert report["driver"] == "in-memory-adjacency"
+    assert report["fingerprint"] == version.fingerprint
+    assert report["documents"] == 3
+    assert report["iterations"] == 3
+    assert report["task_count"] == len(version.questions)
+    strategies = report["strategies"]
+    assert set(strategies) == {
+        "algorithmic_walk",
+        "system_one_hop_choice",
+        "cooperative_walk",
+    }
+    for strategy in strategies.values():
+        assert strategy["failed"] == 0
+        assert strategy["samples"] == len(version.questions) * 3
+        assert strategy["p50_ms"] >= 0
+        assert strategy["p95_ms"] >= strategy["p50_ms"]
+        assert strategy["max_ms"] >= strategy["p95_ms"]
+        assert 0 <= strategy["mean_recall"] <= 1
+        assert len(strategy["per_question"]) == len(version.questions)
+        for index, question in enumerate(strategy["per_question"]):
+            assert question["question_index"] == index
+            assert question["question"] == version.questions[index].question
+            assert question["root_id"] == version.questions[index].root_id
+            assert question["samples"] == 3
+            assert len(question["samples_ms"]) == question["samples"]
+            assert question["failed"] == 0
+            assert question["p50_ms"] >= 0
+            assert question["p95_ms"] >= question["p50_ms"]
+            assert question["max_ms"] >= question["p95_ms"]
+            assert 0 <= question["mean_recall"] <= 1
+            assert question["max_ms"] == max(question["samples_ms"])
+            assert question["total_model_calls"] >= 0
+            assert question["mean_model_calls"] == pytest.approx(
+                question["total_model_calls"] / question["samples"]
+            )
+    assert strategies["algorithmic_walk"]["mean_recall"] == 1
+    assert strategies["cooperative_walk"]["mean_recall"] == 1
+    assert strategies["algorithmic_walk"]["total_model_calls"] == 0
+    assert strategies["system_one_hop_choice"]["total_model_calls"] > 0
+
+    deltas = report["deltas"]
+    assert set(deltas) == {
+        "system_one_hop_choice_vs_algorithmic_walk",
+        "cooperative_walk_vs_algorithmic_walk",
+        "cooperative_walk_vs_system_one_hop_choice",
+    }
+    expected_pairs = {
+        "system_one_hop_choice_vs_algorithmic_walk": (
+            "system_one_hop_choice",
+            "algorithmic_walk",
+        ),
+        "cooperative_walk_vs_algorithmic_walk": (
+            "cooperative_walk",
+            "algorithmic_walk",
+        ),
+        "cooperative_walk_vs_system_one_hop_choice": (
+            "cooperative_walk",
+            "system_one_hop_choice",
+        ),
+    }
+    for name, (first_name, second_name) in expected_pairs.items():
+        first = strategies[first_name]
+        second = strategies[second_name]
+        delta = deltas[name]
+        assert delta["p50_ms"] == pytest.approx(first["p50_ms"] - second["p50_ms"])
+        assert delta["p95_ms"] == pytest.approx(first["p95_ms"] - second["p95_ms"])
+        assert delta["mean_recall"] == pytest.approx(
+            first["mean_recall"] - second["mean_recall"]
+        )
+        assert delta["total_model_calls"] == (
+            first["total_model_calls"] - second["total_model_calls"]
+        )
+        assert len(delta["per_question"]) == len(version.questions)
+        for index, item in enumerate(delta["per_question"]):
+            assert item["question_index"] == index
+            assert item["question"] == version.questions[index].question
+            assert item["root_id"] == version.questions[index].root_id
+            assert item["p50_ms"] == pytest.approx(
+                first["per_question"][index]["p50_ms"]
+                - second["per_question"][index]["p50_ms"]
+            )
+            assert item["p95_ms"] == pytest.approx(
+                first["per_question"][index]["p95_ms"]
+                - second["per_question"][index]["p95_ms"]
+            )
+
+
+def test_profiler_complements_the_runner_report(tmp_path: Path):
+    directory = tmp_path / "bench"
+    version = ensure_benchmark_graph(directory, documents=3)
+
+    report = profile_context_search_benchmark(directory, documents=3, iterations=2)
+
+    fingerprint = report["fingerprint"]
+    runner_path = directory / "reports" / f"{fingerprint}.json"
+    profile_json = directory / "profiles" / f"{fingerprint}.json"
+    profile_markdown = directory / "profiles" / f"{fingerprint}.md"
+    assert runner_path.is_file()
+    assert profile_json.is_file()
+    assert profile_markdown.is_file()
+    runner = json.loads(runner_path.read_text(encoding="utf-8"))
+    stored = json.loads(profile_json.read_text(encoding="utf-8"))
+    assert runner["fingerprint"] == report["fingerprint"]
+    assert runner["strategies"]["algorithmic_walk"]["failed"] == 0
+    assert stored == report
+    markdown = profile_markdown.read_text(encoding="utf-8")
+    assert "driver=in-memory-adjacency" in markdown
+    assert (
+        f"- question 0 (root_id={version.questions[0].root_id}, "
+        f"question={version.questions[0].question}):"
+    ) in markdown
+
+
+def test_profiler_warms_up_each_strategy_before_timing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import episodic.search.benchmark as benchmark_module
+
+    calls: list[str] = []
+    real_search = benchmark_module._search
+
+    def spy(version, question, strategy, adapter):
+        calls.append(strategy)
+        return real_search(version, question, strategy, adapter)
+
+    monkeypatch.setattr(benchmark_module, "_search", spy)
+
+    report = profile_context_search_benchmark(tmp_path / "bench", documents=3, iterations=2)
+
+    questions = report["task_count"]
+    for strategy in ("algorithmic_walk", "system_one_hop_choice", "cooperative_walk"):
+        # The runner pass and the profiler pass each warm up once per question,
+        # then time ``iterations`` calls per question.
+        assert calls.count(strategy) == 2 * questions * (1 + 2)
+
+
+def test_profiler_counts_failing_adapter_without_fallback(tmp_path: Path):
+    report = profile_context_search_benchmark(
+        tmp_path / "bench", documents=3, iterations=2, adapter=_Down()
+    )
+
+    tasks = report["task_count"]
+    algorithmic = report["strategies"]["algorithmic_walk"]
+    assert algorithmic["failed"] == 0
+    assert algorithmic["samples"] == tasks * 2
+    system_one = report["strategies"]["system_one_hop_choice"]
+    assert system_one["failed"] == tasks * 2
+    assert system_one["samples"] == 0
+    assert len(system_one["per_question"]) == tasks
+    for question in system_one["per_question"]:
+        assert question["failed"] == 2
+        assert question["samples"] == 0
+        assert question["samples_ms"] == []
+        assert question["p50_ms"] == 0
+        assert question["p95_ms"] == 0
+    cooperative = report["strategies"]["cooperative_walk"]
+    assert cooperative["failed"] == 0
+    assert cooperative["samples"] == tasks * 2
+    assert cooperative["total_model_calls"] == 0
+
+
+@pytest.mark.parametrize("iterations", [0, -1])
+def test_profiler_non_positive_iterations_write_nothing(
+    tmp_path: Path, iterations: int
+):
+    directory = tmp_path / "bench"
+
+    with pytest.raises(ValueError, match="iterations must be a positive count"):
+        profile_context_search_benchmark(directory, documents=3, iterations=iterations)
+
+    assert not directory.exists()
+
+
 @pytest.mark.benchmark
 def test_ten_thousand_documents_algorithmic_p95_is_under_one_second(tmp_path: Path):
     report = run_context_search_benchmark(tmp_path / "bench", documents=10_000, iterations=1)
@@ -96,6 +278,34 @@ def test_ten_thousand_documents_algorithmic_p95_is_under_one_second(tmp_path: Pa
     assert report["nodes"] >= 10_000
     assert report["strategies"]["algorithmic_walk"]["p95_ms"] < 1000
     assert report["strategies"]["algorithmic_walk"]["failed"] == 0
+
+
+@pytest.mark.benchmark
+def test_ten_thousand_documents_profiler_reports_per_question_timings(tmp_path: Path):
+    directory = tmp_path / "bench"
+
+    report = profile_context_search_benchmark(directory, documents=10_000, iterations=1)
+
+    assert report["driver"] == "in-memory-adjacency"
+    assert report["task_count"] == 3
+    strategies = report["strategies"]
+    assert set(strategies) == {
+        "algorithmic_walk",
+        "system_one_hop_choice",
+        "cooperative_walk",
+    }
+    for strategy in strategies.values():
+        assert strategy["failed"] == 0
+        assert strategy["p95_ms"] >= strategy["p50_ms"] >= 0
+        per_question = strategy["per_question"]
+        assert len(per_question) == 3
+        assert [question["question_index"] for question in per_question] == [0, 1, 2]
+        for question in per_question:
+            assert question["failed"] == 0
+            assert question["p95_ms"] >= question["p50_ms"] >= 0
+    fingerprint = report["fingerprint"]
+    assert (directory / "profiles" / f"{fingerprint}.json").is_file()
+    assert (directory / "profiles" / f"{fingerprint}.md").is_file()
 
 
 def test_benchmark_compares_cooperative_and_individual_strategies_on_same_tasks(tmp_path: Path):
