@@ -88,6 +88,12 @@ def test_first_save_round_trips_hot_graph_and_cold_body(tmp_path):
     assert loaded.nodes[document.id].provenance_ref == document.provenance_ref
     assert read_payload(destination / "graph.json", document.id) == b"cold body"
 
+    from episodic.search import context_search
+
+    _hot_name, loaded_hot = load_graph(destination / "graph.json", load_payloads=False)
+    package = context_search(loaded_hot, document.id, "Note", strategy="algorithmic_walk")
+    assert [(hit.id, hit.rank) for hit in package.ranked_documents] == [(document.id, 1)]
+
 
 def test_conflict_change_appends_a_new_episode(tmp_path):
     from episodic.model import MergeConflict
@@ -277,7 +283,7 @@ def test_load_rejects_missing_fingerprint_and_early_time_without_writing(tmp_pat
     assert not early_dir.exists()
 
     both_dir = tmp_path / "both"
-    with pytest.raises(ValueError, match="pass only one of fingerprint or time"):
+    with pytest.raises(ValueError, match="pass only one of fingerprint or at/time"):
         load_epgraph(
             bundle,
             both_dir,
@@ -307,14 +313,27 @@ def test_neighbor_read_on_a_loaded_graph_does_not_need_the_cold_body(tmp_path, m
     def refuse(self, node_id):
         raise AssertionError("neighbor read touched a cold payload")
 
+    def refuse_payload_store(*args, **kwargs):
+        raise AssertionError("hot load read the payload store")
+
     monkeypatch.setattr(MemoryGraph, "get_payload", refuse)
-    monkeypatch.setattr(
-        "episodic.model.document._load_payload_store",
-        lambda *args, **kwargs: (_ for _ in ()).throw(
-            AssertionError("hot load read the payload store")
-        ),
-    )
+    monkeypatch.setattr("episodic.model.document._load_payload_store", refuse_payload_store)
     _name, hot = load_graph(destination / "graph.json", load_payloads=False)
 
     assert hot.neighbors(root.id, edge_type="contains") == (document.id,)
     assert hot.payloads == {}
+
+
+def test_corrupt_epgraph_is_a_value_error_without_writing(tmp_path):
+    broken = tmp_path / "broken.epgraph"
+    broken.write_text("not a zip", encoding="utf-8")
+    destination = tmp_path / "out"
+
+    with pytest.raises(ValueError, match="invalid epgraph"):
+        read_manifest(broken)
+    with pytest.raises(ValueError, match="invalid epgraph"):
+        load_epgraph(broken, destination)
+    with pytest.raises(ValueError, match="invalid epgraph"):
+        save_epgraph(broken, _graph()[0])
+
+    assert not destination.exists()

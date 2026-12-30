@@ -168,6 +168,11 @@ deflate) and is the shareable versioned format, but its full load is slower
 because it decompresses and writes each payload file. No layout becomes the
 default from this measurement.
 
+The inline hot-load figure differs from the earlier 13.34 ms sample in this
+file because that was a separate run with different machine load and different
+payload bytes; both files are about 22.4 MB and the selective parser is
+unchanged.
+
 Reproduce with the committed helpers:
 
 ```bash

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import zipfile
 from pathlib import Path
 
 import typer
 
+from episodic.epgraph import load_epgraph, save_epgraph
 from episodic.graph import (
     GRAPH_STRUCTURE,
     clean_graphs,
@@ -18,7 +20,6 @@ from episodic.graph import (
     merge_graphs,
     resolve_registered_graph,
 )
-from episodic.epgraph import load_epgraph, save_epgraph
 from episodic.ingest.markdown_node import ingest_markdown_node
 from episodic.model.document import load_graph
 from episodic.search.context import context_search
@@ -303,7 +304,15 @@ def save_epgraph_cmd(
         if not source.exists():
             source = resolve_registered_graph(graph)
         info = save_epgraph(file, source)
-    except (FileNotFoundError, KeyError, OSError, ValueError, json.JSONDecodeError) as exc:
+    except (
+        FileNotFoundError,
+        KeyError,
+        OSError,
+        TypeError,
+        ValueError,
+        json.JSONDecodeError,
+        zipfile.BadZipFile,
+    ) as exc:
         typer.secho(str(exc), fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from exc
 
@@ -334,7 +343,15 @@ def load_epgraph_cmd(
     """Load one episode from an .epgraph file as a normal context graph."""
     try:
         info = load_epgraph(file, directory, fingerprint=fingerprint, at=at)
-    except (FileNotFoundError, KeyError, OSError, ValueError, json.JSONDecodeError) as exc:
+    except (
+        FileNotFoundError,
+        KeyError,
+        OSError,
+        TypeError,
+        ValueError,
+        json.JSONDecodeError,
+        zipfile.BadZipFile,
+    ) as exc:
         typer.secho(str(exc), fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from exc
 

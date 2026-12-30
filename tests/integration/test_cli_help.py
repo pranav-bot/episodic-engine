@@ -560,14 +560,10 @@ def test_context_search_cli_prints_ranked_documents_then_counts(monkeypatch, tmp
     assert "system one hop choice needs a model" in no_model.output
 
 
-def test_cli_save_and_load_epgraph_round_trip(monkeypatch, tmp_path):
-    from episodic.epgraph import read_manifest
+def _write_tiny_registered_graph(graph_dir, runner):
     from episodic.model import Edge, HotNode, Provenance, edge_id
-    from episodic.model.document import load_graph, read_payload, save_graph
+    from episodic.model.document import load_graph, save_graph
 
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    graph_dir = tmp_path / "project" / "knowledge"
-    runner = CliRunner()
     assert runner.invoke(
         app, ["create-graph", "--name", "Knowledge", "--directory", str(graph_dir)]
     ).exit_code == 0
@@ -591,6 +587,17 @@ def test_cli_save_and_load_epgraph_round_trip(monkeypatch, tmp_path):
     graph.add_edge(Edge(edge_id(root.id, note.id, "contains"), "contains", root.id, note.id))
     graph.put_payload(note.id, b"cold body")
     save_graph(graph_dir / "graph.json", graph_name, graph)
+    return graph, note
+
+
+def test_cli_save_and_load_epgraph_round_trip(monkeypatch, tmp_path):
+    from episodic.epgraph import read_manifest
+    from episodic.model.document import load_graph, read_payload
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    graph_dir = tmp_path / "project" / "knowledge"
+    runner = CliRunner()
+    graph, note = _write_tiny_registered_graph(graph_dir, runner)
     bundle = tmp_path / "share.epgraph"
 
     saved = runner.invoke(
@@ -652,16 +659,10 @@ def test_cli_save_and_load_epgraph_round_trip(monkeypatch, tmp_path):
 
 
 def test_cli_load_epgraph_missing_fingerprint_fails_without_writing(monkeypatch, tmp_path):
-    from episodic.model.document import load_graph, save_graph
-
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     graph_dir = tmp_path / "project" / "knowledge"
     runner = CliRunner()
-    assert runner.invoke(
-        app, ["create-graph", "--name", "Knowledge", "--directory", str(graph_dir)]
-    ).exit_code == 0
-    graph_name, graph = load_graph(graph_dir / "graph.json")
-    save_graph(graph_dir / "graph.json", graph_name, graph)
+    _write_tiny_registered_graph(graph_dir, runner)
     bundle = tmp_path / "share.epgraph"
     assert runner.invoke(
         app, ["save-epgraph", "--graph", str(graph_dir), "--file", str(bundle)]
@@ -684,3 +685,30 @@ def test_cli_load_epgraph_missing_fingerprint_fails_without_writing(monkeypatch,
     assert result.exit_code == 1
     assert "episode fingerprint not found" in result.output
     assert not (destination / "graph.json").exists()
+
+
+def test_cli_epgraph_commands_fail_cleanly_on_bad_input(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    runner = CliRunner()
+    corrupt = tmp_path / "corrupt.epgraph"
+    corrupt.write_text("not a zip", encoding="utf-8")
+
+    load_result = runner.invoke(
+        app,
+        ["load-epgraph", "--file", str(corrupt), "--directory", str(tmp_path / "out")],
+    )
+
+    assert load_result.exit_code == 1
+    assert "Traceback" not in load_result.output
+    assert not (tmp_path / "out").exists()
+
+    empty_dir = tmp_path / "empty"
+    empty_dir.mkdir()
+    save_result = runner.invoke(
+        app,
+        ["save-epgraph", "--graph", str(empty_dir), "--file", str(tmp_path / "out.epgraph")],
+    )
+
+    assert save_result.exit_code == 1
+    assert "Traceback" not in save_result.output
+    assert not (tmp_path / "out.epgraph").exists()
