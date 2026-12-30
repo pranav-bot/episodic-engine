@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import shutil
 import tempfile
 import zipfile
 from collections.abc import Callable
@@ -20,6 +19,7 @@ from episodic.model.document import (
     _decode_payload,
     _document,
     _encode_payload,
+    load_graph,
     save_graph,
 )
 from episodic.model.identity import edge_id
@@ -58,6 +58,12 @@ def save_epgraph(
         path, graph = graph, path
     if isinstance(graph, str) and isinstance(name, MemoryGraph):
         graph, name = name, graph
+    if (
+        isinstance(graph, str)
+        and _graph_file_for(graph) is None
+        and _graph_file_for(name) is not None
+    ):
+        graph, name = name, graph
     graph_path = Path(path)
     if not isinstance(graph, MemoryGraph):
         source_file = _graph_file_for(graph)
@@ -66,8 +72,6 @@ def save_epgraph(
             if source_file is not None:
                 graph_path = Path(graph)
         if source_file is not None:
-            from episodic.model.document import load_graph
-
             loaded_name, graph = load_graph(source_file)
             if not isinstance(name, str) or not name:
                 name = loaded_name
@@ -141,7 +145,6 @@ save_episode = save_epgraph
 load_episode = load_epgraph
 
 
-
 def _graph_file_for(candidate: object) -> Path | None:
     if not isinstance(candidate, (str, Path)):
         return None
@@ -151,6 +154,7 @@ def _graph_file_for(candidate: object) -> Path | None:
     if path.is_dir() and (path / _GRAPH_NAME).is_file():
         return path / _GRAPH_NAME
     return None
+
 
 def _validate_payload_node_ids(graph: MemoryGraph) -> None:
     for node_id in graph.payloads:
