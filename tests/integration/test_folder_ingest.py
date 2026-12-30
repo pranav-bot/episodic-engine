@@ -44,6 +44,22 @@ def test_create_context_graph_seeds_all_files_without_reading_or_parsing(tmp_pat
     assert node_id("file", str((folder / "src" / "broken.py").resolve()), "broken.py") in graph.nodes
 
 
+def test_create_context_graph_stays_skeleton_for_python_and_image(tmp_path):
+    folder = tmp_path / "repo"
+    folder.mkdir()
+    (folder / "app.py").write_text("class App:\n    def run(self):\n        pass\n", encoding="utf-8")
+    (folder / "photo.png").write_bytes(b"\x89PNG\r\n\x1a\nfake")
+    registry = tmp_path / "home" / "graphs.json"
+
+    result = create_context_graph(folder, "Repo", registry=registry)
+    _, graph = load_graph(Path(result["path"]))
+
+    assert {node.type for node in graph.nodes.values()} == {"directory", "file"}
+    assert {node.label for node in graph.nodes.values()} == {"repo", "app.py", "photo.png"}
+    assert {edge.type for edge in graph.edges.values()} == {"contains"}
+    assert graph.payloads == {}
+
+
 def test_refresh_preserves_enriched_and_manually_linked_stale_nodes(tmp_path):
     folder = tmp_path / "repo"
     folder.mkdir()

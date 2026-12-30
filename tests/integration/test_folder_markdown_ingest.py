@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from episodic.ingest.folder import create_context_graph, ingest_folder_markdown
+from episodic.ingest.folder import create_context_graph, ingest_folder, ingest_folder_markdown
 from episodic.ingest.markdown_node import ingest_file_context
 from episodic.model.document import load_graph, save_graph
 from episodic.model.identity import edge_id, node_id
@@ -48,6 +48,67 @@ def test_ingest_folder_markdown_ingests_every_markdown_once(tmp_path):
     assert graph.nodes[chunk_id].label == "API"
     _, loaded = load_graph(Path(summary["path"]))
     assert loaded.payloads[plain_id] == b"No headings here.\n"
+
+
+def test_ingest_folder_markdown_mode_yields_documents_chunks_and_cold_bodies(tmp_path):
+    folder = tmp_path / "notes"
+    folder.mkdir()
+    first = folder / "first.md"
+    first.write_text("# First\n\nFirst body.\n", encoding="utf-8")
+    second = folder / "second.md"
+    second.write_text("# Second\n\nSecond body.\n\n## Details\n\nMore.\n", encoding="utf-8")
+    registry = tmp_path / "home" / "graphs.json"
+
+    summary = ingest_folder(folder, "Notes", mode="markdown", registry=registry)
+    _, graph = load_graph(Path(summary["path"]))
+
+    assert summary["markdown_files"] == 2
+    assert summary["document_count"] == 2
+    assert summary["chunk_count"] == 3
+    documents = [node for node in graph.nodes.values() if node.type == "document"]
+    chunks = [node for node in graph.nodes.values() if node.type == "chunk"]
+    assert {node.label for node in documents} == {"First", "Second"}
+    assert {node.label for node in chunks} == {"First", "Second", "Details"}
+    first_id = node_id("document", str(first.resolve()), first.name)
+    assert graph.payloads[first_id] == b"# First\n\nFirst body.\n"
+
+
+def test_unknown_ingest_mode_fails_before_parsing_and_leaves_graph_unchanged(monkeypatch, tmp_path):
+    folder = tmp_path / "notes"
+    folder.mkdir()
+    (folder / "note.md").write_text("# Note\n\nBody.\n", encoding="utf-8")
+    registry = tmp_path / "home" / "graphs.json"
+
+    existing = ingest_folder_markdown(folder, "Existing", registry=registry)
+    graph_path = Path(existing["path"])
+    before = graph_path.read_bytes()
+    registry_before = registry.read_bytes()
+
+    def fail_parse(*_args, **_kwargs):
+        raise AssertionError("markdown parsing must not run for an unknown mode")
+
+    monkeypatch.setattr("episodic.ingest.markdown_node.add_markdown_file", fail_parse)
+    monkeypatch.setattr("episodic.ingest.markdown_node.parse_markdown_node", fail_parse)
+
+    with pytest.raises(ValueError, match="unknown ingest mode"):
+        ingest_folder(folder, "New", mode="unknown", registry=registry)
+    with pytest.raises(ValueError, match="unknown ingest mode"):
+        ingest_folder(folder, "Existing", mode="unknown", registry=registry)
+    with pytest.raises(ValueError, match="unknown ingest mode"):
+        ingest_folder_markdown(folder, "Existing", mode="unknown", registry=registry)
+    with pytest.raises(ValueError, match="unknown ingest mode"):
+        ingest_folder(
+            folder / "missing",
+            "New",
+            mode="unknown",
+            on_exists="invalid",
+            edge_type="invalid",
+            registry=registry,
+        )
+
+    assert not (registry.parent / "graphs" / "New" / "graph.json").exists()
+    assert graph_path.read_bytes() == before
+    assert registry.read_bytes() == registry_before
 
 
 def test_ingest_folder_markdown_keeps_ids_on_repeat(tmp_path):
