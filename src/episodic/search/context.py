@@ -133,11 +133,11 @@ def context_search(
         )
         strategy_name = SYSTEM_ONE_HOP_CHOICE
     elif strategy == COOPERATIVE_WALK:
-        nodes, interior, boundary, truncated = _algorithmic_walk(
+        nodes, interior, boundary, hit_node_cap = _algorithmic_walk(
             graph, root_id, members, allowed_edge_types
         )
         calls = 0
-        if truncated:
+        if hit_node_cap:
             priority, calls = _system_one_guidance(
                 graph, root_id, search_question, adapter, members, allowed_edge_types
             )
@@ -338,9 +338,9 @@ def _system_one_guidance(
             calls += 1
             chosen = [
                 choice
-                for choice in _taken(decision, choices)[:BEAM_WIDTH]
+                for choice in _taken(decision, choices)
                 if choice.other_id not in visited
-            ]
+            ][:BEAM_WIDTH]
         priority[current] = tuple(choice.other_id for choice in chosen)
         for choice in chosen:
             if choice.other_id not in visited:
@@ -363,7 +363,7 @@ def _algorithmic_walk(
     boundary: list[BoundaryEdge] = []
     seen: set[tuple[str, str, str]] = set()
     queue = [root_id]
-    truncated = False
+    hit_node_cap = False
     while queue:
         current = queue.pop(0)
         depth = depth_of[current]
@@ -376,8 +376,10 @@ def _algorithmic_walk(
                 boundary.append(BoundaryEdge(kind, current, other_id))
                 continue
             if other_id not in depth_of:
-                if depth + 1 > DEPTH_CAP or len(nodes) >= NODE_CAP:
-                    truncated = True
+                if depth + 1 > DEPTH_CAP:
+                    continue
+                if len(nodes) >= NODE_CAP:
+                    hit_node_cap = True
                     continue
                 depth_of[other_id] = depth + 1
                 nodes.append(graph.nodes[other_id])
@@ -390,7 +392,7 @@ def _algorithmic_walk(
     nodes.sort(key=lambda item: (depth_of[item.id], item.id))
     interior.sort(key=lambda edge: (edge.destination_depth, edge.source_id, edge.type, edge.target_id))
     boundary.sort(key=lambda edge: (edge.inside_id, edge.type, edge.outside_id))
-    return tuple(nodes), tuple(interior), tuple(boundary), truncated
+    return tuple(nodes), tuple(interior), tuple(boundary), hit_node_cap
 
 
 def _choices(

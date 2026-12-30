@@ -1204,3 +1204,81 @@ def test_cooperative_walk_adapter_failure_does_not_fall_back():
             strategy="cooperative_walk",
             adapter=Broken(),
         )
+
+
+def test_cooperative_walk_does_not_spend_calls_for_a_depth_cap_only(monkeypatch):
+    graph = MemoryGraph()
+    root = graph.add_node(HotNode("root", "directory", "root", Provenance("root", None)))
+    leaf = graph.add_node(HotNode("z-leaf", "document", "Leaf", Provenance("z.md", None)))
+    link(graph, root, leaf, "contains")
+    current = root
+    ids = []
+    for index in range(6):
+        child = graph.add_node(
+            HotNode(f"a-{index}", "document", f"Doc {index}", Provenance("a.md", None))
+        )
+        link(graph, current, child, "contains")
+        current = child
+        ids.append(child.id)
+
+    class FailIfCalled:
+        def choose(self, node_id, question, choices):
+            raise AssertionError("depth-cap truncation cannot be improved by branch priority")
+
+    package = context_search(
+        graph,
+        root.id,
+        "goal",
+        strategy="cooperative_walk",
+        adapter=FailIfCalled(),
+    )
+
+    assert package.strategy == "cooperative_walk"
+    assert package.model_call_count == 0
+    assert ids[-1] not in {item.id for item in package.nodes}
+    assert leaf.id in {item.id for item in package.nodes}
+
+
+def test_cooperative_walk_stops_after_the_call_budget(monkeypatch):
+    monkeypatch.setattr("episodic.search.context.NODE_CAP", 10)
+    graph = MemoryGraph()
+    root = graph.add_node(HotNode("root", "directory", "root", Provenance("root", None)))
+    for branch in range(4):
+        child = graph.add_node(
+            HotNode(f"branch-{branch}", "directory", f"Branch {branch}", Provenance("b", None))
+        )
+        link(graph, root, child, "contains")
+        for index in range(4):
+            grandchild = graph.add_node(
+                HotNode(
+                    f"branch-{branch}-child-{index}",
+                    "file",
+                    f"File {index}",
+                    Provenance("b", None),
+                )
+            )
+            link(graph, child, grandchild, "contains")
+
+    class FollowAll:
+        def __init__(self):
+            self.calls = 0
+
+        def choose(self, node_id, question, choices):
+            self.calls += 1
+            return HopDecision(
+                probabilities={choice.edge_id: 0.9 for choice in choices if choice.inside},
+                stop_score=0.1,
+            )
+
+    adapter = FollowAll()
+    package = context_search(
+        graph,
+        root.id,
+        "goal",
+        strategy="cooperative_walk",
+        adapter=adapter,
+    )
+
+    assert adapter.calls == 3
+    assert package.model_call_count == 3
+    assert package.strategy == "cooperative_walk"
