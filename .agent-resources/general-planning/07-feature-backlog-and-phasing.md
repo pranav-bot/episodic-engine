@@ -1,5 +1,7 @@
 # 07 — Feature Backlog & Phasing
 
+> **Release 1 (current product on `dev`):** the local context graph—hot structure, cold bodies, folder and Markdown ingest, library context search, eval corpus tooling, and the MCP server harnesses call to create and walk graphs. **Not release 1:** Neo4j or other database projection, episode replay, the supergraph, embeddings, in-process PDF or image ingest, working subgraphs, or customer profiles ([GitHub #145](https://github.com/pranav-bot/episodic-engine/issues/145)). The sections below remain the **research and later-release** plan; do not treat them as the active build order while release 1 is open.
+
 This document is the **implementation track**: concrete features, build order, and exit criteria for the hybrid-local architecture (docs 01–09). Product direction and research phases are in the **[Grand Plan](./episodic-grand-plan.md)**.
 
 Use **two phase namespaces** when reading plans:
