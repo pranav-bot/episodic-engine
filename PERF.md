@@ -116,3 +116,58 @@ change that does not.
 | Idea | Baseline → Result | Verdict | Why |
 |---|---|---|---|
 | Count tokens inside the compile to fill this record | not run | rejected | This record is time and model calls. A word estimate is not a measurement, and harness counts already live in `ingest_tokens.json`. |
+
+## Open RAG Bench recall
+
+Measure current `context_search` recall on a local copy of
+`vectara/open_ragbench` (revision `63f6b052ff83508b08e242db42263ee708815c26`,
+`pdf/arxiv` slice). The dataset stays outside the repo and the default test run
+never downloads it.
+
+### Method
+
+- Select the first 50 questions with `source == "text"` in ascending id order
+  (entries in `queries.json`). Gold papers are their `qrels` `doc_id`s (48
+  unique documents); add the first 50 `pdf_urls.json` paper ids not already
+  gold. The slice has 50 questions and 98 documents.
+- Build one Markdown document per paper: the title is the document heading and
+  each section's text is a heading plus a cold body. Base64 images are dropped;
+  no PDFs are parsed.
+- Search from the corpus root with `context_search` and the algorithmic walk.
+  One warm-up pass over the 50 questions precedes the timed pass. Recall@k is
+  the fraction of questions whose gold `doc_id` appears in the top k of
+  `package.ranked_documents`. The report records the per-question hit flags at
+  1, 5, and 20.
+- The cold-text diagnostic is measurement-only (the product is unchanged): the
+  same question terms are scored against the cold section bodies stored in the
+  compiled graph (headings excluded), using the same term extraction,
+  word-boundary matching, score ordering, and 20-document cap, but ties break by
+  dataset document id (product ties break by node id).
+- Latency is the 50 timed `context_search` calls in milliseconds, with p50/p95
+  using the nearest-rank rule.
+- The measurement renders under a fixed work directory in the system temp dir
+  by default, so document/chunk node ids and node-id tie breaks stay stable and
+  recall is reproducible across runs. Latency still varies slightly between
+  runs.
+
+### Measurement
+
+| Metric | @1 | @5 | @20 |
+|---|---:|---:|---:|
+| Product `ranked_documents` recall | 0.38 (19/50) | 0.60 (30/50) | 0.72 (36/50) |
+| Cold-text diagnostic recall | 0.64 (32/50) | 0.84 (42/50) | 1.00 (50/50) |
+
+Cold section text hits 13, 12, and 14 more questions than the hot-label product
+rank at 1, 5, and 20 respectively.
+
+Search latency over 50 questions: p50 28.216 ms, p95 37.556 ms. These are local
+measurement results, not a CI latency budget.
+
+Reproduce against a local copy of the dataset:
+
+```bash
+EPISODIC_OPEN_RAG_BENCH_DIR=/path/to/open_ragbench \
+EPISODIC_OPEN_RAG_BENCH_REVISION=63f6b052ff83508b08e242db42263ee708815c26 \
+uv run --extra dev pytest tests/unit/test_open_rag_bench.py \
+  -m open_rag_bench -o addopts='' -s -k recall
+```

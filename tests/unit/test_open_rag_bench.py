@@ -1,7 +1,10 @@
 import json
+import math
 import shutil
 import socket
 import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -12,6 +15,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from benchmarks.open_rag_bench import (
     load_open_rag_slice,
+    measure_open_rag_bench_recall,
     render_document_markdown,
     resolve_open_rag_bench_env,
     run_open_rag_bench,
@@ -19,6 +23,14 @@ from benchmarks.open_rag_bench import (
 from episodic.graph import registry_path
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "open_rag_bench"
+
+
+def _assert_latency_report(latency_ms: dict[str, float]) -> None:
+    assert set(latency_ms) == {"p50", "p95"}
+    for value in latency_ms.values():
+        assert isinstance(value, (int, float)) and not isinstance(value, bool)
+        assert math.isfinite(value) and value >= 0
+    assert latency_ms["p50"] <= latency_ms["p95"]
 
 
 def test_fixture_recall_is_scored_from_ranked_documents(tmp_path: Path):
@@ -264,3 +276,334 @@ def test_opt_in_local_open_rag_bench_run(tmp_path: Path):
     assert report["results"]
     if env.limit is not None:
         assert len(report["results"]) <= env.limit
+
+
+def _write_recall_dataset(
+    root: Path,
+    *,
+    queries: dict,
+    qrels: dict,
+    pdf_urls: dict,
+    documents: dict,
+) -> Path:
+    slice_root = root / "pdf" / "arxiv"
+    corpus = slice_root / "corpus"
+    corpus.mkdir(parents=True)
+    (slice_root / "queries.json").write_text(json.dumps(queries), encoding="utf-8")
+    (slice_root / "qrels.json").write_text(json.dumps(qrels), encoding="utf-8")
+    (slice_root / "pdf_urls.json").write_text(json.dumps(pdf_urls), encoding="utf-8")
+    for doc_id, record in documents.items():
+        (corpus / f"{doc_id}.json").write_text(json.dumps(record), encoding="utf-8")
+    return root
+
+
+def _write_synthetic_recall_dataset(root: Path) -> Path:
+    queries = {
+        "q-02": {"query": "alpha beta", "type": "abstractive", "source": "text"},
+        "q-00": {"query": "ignored image query", "type": "extractive", "source": "text-image"},
+        "q-03": {"query": "hiddenneedle tunnel", "type": "extractive", "source": "text"},
+        "q-01": {"query": "gamma delta", "type": "abstractive", "source": "text"},
+    }
+    qrels = {
+        "q-00": {"doc_id": "doc-ignored", "section_id": 0},
+        "q-01": {"doc_id": "doc-gold-one", "section_id": 0},
+        "q-02": {"doc_id": "doc-gold-two", "section_id": 0},
+        "q-03": {"doc_id": "doc-gold-three", "section_id": 0},
+    }
+    pdf_urls = {
+        "doc-extra-one": "https://example.invalid/doc-extra-one",
+        "doc-gold-one": "https://example.invalid/doc-gold-one",
+        "doc-extra-two": "https://example.invalid/doc-extra-two",
+        "doc-extra-three": "https://example.invalid/doc-extra-three",
+        "doc-gold-two": "https://example.invalid/doc-gold-two",
+        "doc-gold-three": "https://example.invalid/doc-gold-three",
+    }
+    documents = {
+        "doc-gold-one": {
+            "id": "doc-gold-one",
+            "title": "Gamma Delta Study",
+            "sections": [{"text": "#### Overview\n\ngamma delta analysis", "tables": {}, "images": {}}],
+        },
+        "doc-gold-two": {
+            "id": "doc-gold-two",
+            "title": "Alpha Notes",
+            "sections": [{"text": "#### Alpha Notes\n\nalpha beta details", "tables": {}, "images": {}}],
+        },
+        "doc-gold-three": {
+            "id": "doc-gold-three",
+            "title": "Opaque Manuscript",
+            "sections": [
+                {
+                    "text": "#### Exposure\n\nThe hiddenneedle and tunnel are discussed here.",
+                    "tables": {},
+                    "images": {},
+                }
+            ],
+        },
+        "doc-extra-one": {
+            "id": "doc-extra-one",
+            "title": "Alpha Beta Handbook",
+            "sections": [{"text": "#### Intro\n\nunrelated narrative", "tables": {}, "images": {}}],
+        },
+        "doc-extra-two": {
+            "id": "doc-extra-two",
+            "title": "Unrelated Extra",
+            "sections": [{"text": "#### Notes\n\nnothing relevant", "tables": {}, "images": {}}],
+        },
+        "doc-extra-three": {
+            "id": "doc-extra-three",
+            "title": "Never Selected",
+            "sections": [{"text": "#### Notes\n\nnot part of the slice", "tables": {}, "images": {}}],
+        },
+        "doc-ignored": {
+            "id": "doc-ignored",
+            "title": "Ignored Source",
+            "sections": [{"text": "#### Notes\n\nnot in qrels tests", "tables": {}, "images": {}}],
+        },
+    }
+    return _write_recall_dataset(
+        root, queries=queries, qrels=qrels, pdf_urls=pdf_urls, documents=documents
+    )
+
+
+def test_recall_measurement_selects_slice_and_scores_product_ranked_documents(tmp_path: Path):
+    dataset = _write_synthetic_recall_dataset(tmp_path / "dataset")
+
+    report = measure_open_rag_bench_recall(
+        dataset,
+        revision="fixture-v1",
+        work_dir=tmp_path / "work",
+        question_count=3,
+        extra_document_count=2,
+    )
+
+    assert report["dataset"] == "vectara/open_ragbench"
+    assert report["revision"] == "fixture-v1"
+    assert report["questions"] == 3
+    assert report["documents"] == 5
+    assert report["product"]["recall_at_1"] == pytest.approx(1 / 3)
+    assert report["product"]["recall_at_5"] == pytest.approx(2 / 3)
+    assert report["product"]["recall_at_20"] == pytest.approx(2 / 3)
+    assert [row["question_id"] for row in report["results"]] == ["q-01", "q-02", "q-03"]
+    by_id = {row["question_id"]: row for row in report["results"]}
+    assert by_id["q-01"]["relevant_doc_ids"] == ["doc-gold-one"]
+    assert by_id["q-01"]["product"] == {"at_1": True, "at_5": True, "at_20": True}
+    assert by_id["q-02"]["relevant_doc_ids"] == ["doc-gold-two"]
+    assert by_id["q-02"]["product"] == {"at_1": False, "at_5": True, "at_20": True}
+    assert by_id["q-03"]["relevant_doc_ids"] == ["doc-gold-three"]
+    assert by_id["q-03"]["product"] == {"at_1": False, "at_5": False, "at_20": False}
+    _assert_latency_report(report["latency_ms"])
+    rendered = sorted(
+        path.name for path in (tmp_path / "work" / "open_rag_bench" / "corpus").glob("*.md")
+    )
+    assert rendered == [
+        "doc-extra-one.md",
+        "doc-extra-two.md",
+        "doc-gold-one.md",
+        "doc-gold-three.md",
+        "doc-gold-two.md",
+    ]
+
+
+def test_recall_measurement_cold_text_diagnostic_scores_section_bodies(tmp_path: Path):
+    dataset = _write_synthetic_recall_dataset(tmp_path / "dataset")
+
+    report = measure_open_rag_bench_recall(
+        dataset,
+        revision="fixture-v1",
+        work_dir=tmp_path / "work",
+        question_count=3,
+        extra_document_count=2,
+    )
+
+    assert report["product"]["recall_at_1"] == pytest.approx(1 / 3)
+    assert report["cold_text"]["recall_at_1"] == pytest.approx(1.0)
+    assert report["cold_text"]["recall_at_5"] == pytest.approx(1.0)
+    assert report["cold_text"]["recall_at_20"] == pytest.approx(1.0)
+    assert report["cold_text"]["recall_at_1"] > report["product"]["recall_at_1"]
+    by_id = {row["question_id"]: row for row in report["results"]}
+    assert by_id["q-03"]["product"] == {"at_1": False, "at_5": False, "at_20": False}
+    assert by_id["q-03"]["cold_text"]["at_20"] is True
+    assert by_id["q-01"]["cold_text"] == {"at_1": True, "at_5": True, "at_20": True}
+
+
+def test_recall_measurement_runs_without_network(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    def blocked(*args, **kwargs):
+        raise AssertionError("network access attempted")
+
+    monkeypatch.setattr(socket, "create_connection", blocked)
+    monkeypatch.setattr(socket.socket, "connect", blocked)
+    monkeypatch.setattr(socket.socket, "connect_ex", blocked)
+    dataset = _write_synthetic_recall_dataset(tmp_path / "dataset")
+
+    report = measure_open_rag_bench_recall(
+        dataset,
+        revision="offline",
+        work_dir=tmp_path / "work",
+        question_count=3,
+        extra_document_count=2,
+    )
+
+    assert report["revision"] == "offline"
+    assert report["questions"] == 3
+    assert report["documents"] == 5
+    assert report["cold_text"]["recall_at_1"] == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("bad_count", [0, -1, True, "2", 1.5])
+@pytest.mark.parametrize("key", ["question_count", "extra_document_count"])
+def test_recall_measurement_rejects_non_positive_counts(tmp_path: Path, key: str, bad_count):
+    dataset = _write_synthetic_recall_dataset(tmp_path / "dataset")
+
+    with pytest.raises(ValueError, match="positive integer"):
+        measure_open_rag_bench_recall(dataset, work_dir=tmp_path / "work", **{key: bad_count})
+
+
+def test_recall_measurement_revision_comes_from_env_or_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    dataset = _write_synthetic_recall_dataset(tmp_path / "dataset")
+    monkeypatch.setenv("EPISODIC_OPEN_RAG_BENCH_REVISION", "env-sha")
+    report = measure_open_rag_bench_recall(
+        dataset,
+        work_dir=tmp_path / "from-env",
+        question_count=1,
+        extra_document_count=1,
+    )
+    assert report["revision"] == "env-sha"
+
+    monkeypatch.delenv("EPISODIC_OPEN_RAG_BENCH_REVISION")
+    report = measure_open_rag_bench_recall(
+        dataset,
+        work_dir=tmp_path / "unknown",
+        question_count=1,
+        extra_document_count=1,
+    )
+    assert report["revision"] == "unknown"
+
+
+def _write_tied_recall_dataset(root: Path) -> Path:
+    queries = {
+        "q-01": {"query": "needle", "type": "extractive", "source": "text"},
+        "q-02": {"query": "staple", "type": "extractive", "source": "text"},
+    }
+    qrels = {
+        "q-01": {"doc_id": "doc-gold-a", "section_id": 0},
+        "q-02": {"doc_id": "doc-gold-b", "section_id": 0},
+    }
+    pdf_urls = {
+        "doc-gold-a": "https://example.invalid/doc-gold-a",
+        "doc-gold-b": "https://example.invalid/doc-gold-b",
+        "doc-extra-a": "https://example.invalid/doc-extra-a",
+        "doc-extra-b": "https://example.invalid/doc-extra-b",
+    }
+    documents = {
+        "doc-gold-a": {
+            "id": "doc-gold-a",
+            "title": "Needle Gold",
+            "sections": [{"text": "#### Notes\n\nneedle body", "tables": {}, "images": {}}],
+        },
+        "doc-extra-a": {
+            "id": "doc-extra-a",
+            "title": "Needle Extra",
+            "sections": [{"text": "#### Notes\n\nneedle body", "tables": {}, "images": {}}],
+        },
+        "doc-gold-b": {
+            "id": "doc-gold-b",
+            "title": "Staple Gold",
+            "sections": [{"text": "#### Notes\n\nstaple body", "tables": {}, "images": {}}],
+        },
+        "doc-extra-b": {
+            "id": "doc-extra-b",
+            "title": "Staple Extra",
+            "sections": [{"text": "#### Notes\n\nstaple body", "tables": {}, "images": {}}],
+        },
+    }
+    return _write_recall_dataset(
+        root, queries=queries, qrels=qrels, pdf_urls=pdf_urls, documents=documents
+    )
+
+
+def test_default_recall_measurement_is_reproducible_across_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    dataset = _write_tied_recall_dataset(tmp_path / "dataset")
+    temp_root = tmp_path / "temp"
+    temp_root.mkdir()
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(temp_root))
+
+    def forbid_random_temp_dir(*args, **kwargs):
+        raise AssertionError(
+            "default recall measurement must use a fixed work directory, not TemporaryDirectory"
+        )
+
+    monkeypatch.setattr(tempfile, "TemporaryDirectory", forbid_random_temp_dir)
+
+    first = measure_open_rag_bench_recall(
+        dataset,
+        revision="fixture-v1",
+        question_count=2,
+        extra_document_count=2,
+    )
+    second = measure_open_rag_bench_recall(
+        dataset,
+        revision="fixture-v1",
+        question_count=2,
+        extra_document_count=2,
+    )
+
+    for key in ("dataset", "revision", "questions", "documents", "product", "cold_text", "results"):
+        assert first[key] == second[key]
+
+
+def test_concurrent_default_measurements_share_the_work_dir_safely(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    dataset = _write_tied_recall_dataset(tmp_path / "dataset")
+    temp_root = tmp_path / "temp"
+    temp_root.mkdir()
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(temp_root))
+
+    def run(_: int) -> dict:
+        return measure_open_rag_bench_recall(
+            dataset,
+            revision="concurrent",
+            question_count=2,
+            extra_document_count=2,
+        )
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        reports = list(pool.map(run, range(3)))
+
+    assert all(report["product"] == reports[0]["product"] for report in reports)
+    assert all(report["results"] == reports[0]["results"] for report in reports)
+
+
+@pytest.mark.open_rag_bench
+def test_opt_in_local_open_rag_bench_recall_measurement():
+    env = resolve_open_rag_bench_env()
+    if env.dataset_dir is None:
+        pytest.skip(
+            "set EPISODIC_OPEN_RAG_BENCH_DIR to a local copy of vectara/open_ragbench "
+            "(dataset root or pdf/arxiv) to run the Open RAG Bench recall measurement; "
+            "optionally set EPISODIC_OPEN_RAG_BENCH_REVISION"
+        )
+
+    report = measure_open_rag_bench_recall(
+        env.dataset_dir,
+        revision=env.revision,
+    )
+    print(json.dumps(report, indent=2))
+
+    assert report["dataset"] == "vectara/open_ragbench"
+    assert report["revision"] == (env.revision or "unknown")
+    assert report["questions"] >= 1
+    assert report["documents"] >= 1
+    assert len(report["results"]) == report["questions"]
+    for section in ("product", "cold_text"):
+        scores = report[section]
+        assert set(scores) == {"recall_at_1", "recall_at_5", "recall_at_20"}
+        for value in scores.values():
+            assert math.isfinite(value) and 0.0 <= value <= 1.0
+        assert scores["recall_at_1"] <= scores["recall_at_5"] <= scores["recall_at_20"]
+    _assert_latency_report(report["latency_ms"])
