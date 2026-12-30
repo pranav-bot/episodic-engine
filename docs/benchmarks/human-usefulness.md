@@ -84,9 +84,10 @@ under `report["baselines"]`:
 
 - **`bm25_full_text`**: BM25 (`k1=1.5`, `b=0.75`) over each document's full
   Markdown text (title + sections). Document tokens are
-  `re.findall(r"\w+", text.casefold())`; query terms use the product term rule
-  (casefold, whitespace split, strip edge punctuation, drop terms shorter than
-  2 characters). Top 20 by `(-score, doc_id)`. This baseline reads cold bodies.
+  `re.findall(r"\w+", text.casefold())`; question tokens use
+  `re.findall(r'\w+', question.casefold())`, deduplicated, dropping tokens
+  shorter than two characters. Top 20 by `(-score, doc_id)`. This baseline
+  reads cold bodies.
 - **`hot_label_keyword`**: word-boundary term matching over hot labels only
   (document label/locator plus `contains`-linked chunk labels/locators). Score
   is the number of distinct matching question terms; sort by
@@ -125,18 +126,21 @@ uv run --extra dev pytest tests/unit/test_human_usefulness_benchmark.py -q -m be
 ## Measured fixture results
 
 Fresh run on the committed fixture (2026-12-30, macOS arm64, CPython 3.13.15).
-Absolutes vary slightly between runs, especially latency; the structural
-findings are stable. Episodic is the shipped `algorithmic_walk`; `evid.` is
-evidence quality; `unnec.` is the mean unnecessary context.
+The default run (no `work_dir`) uses the fixed work root
+`<tempdir>/episodic-human-usefulness` under a cross-process lock, so rendered
+paths, node ids, and tie-breaks are fixed: results and non-latency aggregates
+are reproducible on one machine, while latency varies slightly between runs.
+Episodic is the shipped `algorithmic_walk`; `evid.` is evidence quality;
+`unnec.` is the mean unnecessary context.
 
 ### Episodic (`context_search`, `algorithmic_walk`)
 
 | Dataset | Tasks | Docs | R@1 | R@5 | R@20 | Completeness | Evidence quality | Answerability | Unnec. | p50 ms | p95 ms |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `isaacus/legal-rag-bench` | 3 | 10 | 0.333 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 9.0 | 4.20 | 12.57 |
+| `isaacus/legal-rag-bench` | 3 | 10 | 0.667 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 9.0 | 4.03 | 11.57 |
 | `reglab/housing_qa` | 1 | 12 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 5.0 | 0.68 | 0.68 |
-| `reglab/barexam_qa` | 2 | 16 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 12.5 | 2.47 | 2.96 |
-| `onyx-dot-app/EnterpriseRAG-Bench` | 5 | 16 | 0.600 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 9.4 | 4.51 | 6.19 |
+| `reglab/barexam_qa` | 2 | 16 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 12.5 | 2.12 | 2.88 |
+| `onyx-dot-app/EnterpriseRAG-Bench` | 5 | 16 | 0.600 | 0.800 | 1.000 | 1.000 | 1.000 | 1.000 | 9.4 | 4.25 | 6.09 |
 
 Overall: `passed = true`, `tasks = 11`, `documents = 54`, `model_call_count = 0`.
 Every task has `answerability = 1.0`, `completeness = 1.0`,
@@ -146,19 +150,19 @@ Every task has `answerability = 1.0`, `completeness = 1.0`,
 
 | Dataset | Tasks | R@1 | R@5 | R@20 | Completeness | Evidence quality | Relevance | Unnec. | p50 ms | p95 ms |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `isaacus/legal-rag-bench` | 3 | 1.000 | 1.000 | 1.000 | 1.000 | n/a (no package) | 0.100 | 9.0 | 6.42 | 6.51 |
-| `reglab/housing_qa` | 1 | 1.000 | 1.000 | 1.000 | 1.000 | n/a (no package) | 0.083 | 11.0 | 0.51 | 0.51 |
-| `reglab/barexam_qa` | 2 | 1.000 | 1.000 | 1.000 | 1.000 | n/a (no package) | 0.063 | 15.0 | 0.58 | 0.59 |
-| `onyx-dot-app/EnterpriseRAG-Bench` | 5 | 1.000 | 1.000 | 1.000 | 1.000 | n/a (no package) | 0.100 | 14.4 | 4.14 | 4.21 |
+| `isaacus/legal-rag-bench` | 3 | 1.000 | 1.000 | 1.000 | 1.000 | n/a (no package) | 0.100 | 9.0 | 6.23 | 7.04 |
+| `reglab/housing_qa` | 1 | 1.000 | 1.000 | 1.000 | 1.000 | n/a (no package) | 0.083 | 11.0 | 0.41 | 0.41 |
+| `reglab/barexam_qa` | 2 | 1.000 | 1.000 | 1.000 | 1.000 | n/a (no package) | 0.063 | 15.0 | 0.54 | 0.62 |
+| `onyx-dot-app/EnterpriseRAG-Bench` | 5 | 1.000 | 1.000 | 1.000 | 1.000 | n/a (no package) | 0.100 | 14.4 | 4.07 | 4.24 |
 
 ### `hot_label_keyword`
 
 | Dataset | Tasks | R@1 | R@5 | R@20 | Completeness | Evidence quality | Relevance | Unnec. | p50 ms | p95 ms |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `isaacus/legal-rag-bench` | 3 | 0.333 | 1.000 | 1.000 | 1.000 | n/a (no package) | 0.100 | 9.0 | 2.63 | 9.96 |
-| `reglab/housing_qa` | 1 | 1.000 | 1.000 | 1.000 | 1.000 | n/a (no package) | 0.167 | 5.0 | 0.37 | 0.37 |
-| `reglab/barexam_qa` | 2 | 1.000 | 1.000 | 1.000 | 1.000 | n/a (no package) | 0.074 | 12.5 | 1.63 | 2.02 |
-| `onyx-dot-app/EnterpriseRAG-Bench` | 5 | 0.600 | 0.800 | 1.000 | 1.000 | n/a (no package) | 0.148 | 9.4 | 2.94 | 5.31 |
+| `isaacus/legal-rag-bench` | 3 | 0.333 | 1.000 | 1.000 | 1.000 | n/a (no package) | 0.100 | 9.0 | 2.55 | 10.21 |
+| `reglab/housing_qa` | 1 | 1.000 | 1.000 | 1.000 | 1.000 | n/a (no package) | 0.167 | 5.0 | 0.34 | 0.34 |
+| `reglab/barexam_qa` | 2 | 1.000 | 1.000 | 1.000 | 1.000 | n/a (no package) | 0.074 | 12.5 | 1.49 | 1.79 |
+| `onyx-dot-app/EnterpriseRAG-Bench` | 5 | 0.600 | 0.800 | 1.000 | 1.000 | n/a (no package) | 0.148 | 9.4 | 2.77 | 4.44 |
 
 ### What the fixture shows
 
@@ -167,19 +171,21 @@ Every task has `answerability = 1.0`, `completeness = 1.0`,
   ranked cap is 20. Completeness on this tiny fixture is not evidence of good
   ranking.
 - **BM25 full text orders better at rank 1**: per-dataset `recall_at_1` is
-  `1.0/1.0/1.0/1.0` vs episodic's `0.333/1.0/1.0/0.6`. Episodic's hot-label
-  ranking ties equal scores by path-fingerprinted node id, so its rank-1
-  values can vary across checkout paths; completeness does not vary.
+  `1.0/1.0/1.0/1.0` vs episodic's `0.667/1.0/1.0/0.6`. Episodic's hot-label
+  ranking ties equal scores by path-fingerprinted node id; the fixed default
+  work directory keeps that order reproducible on one machine, but rank-1
+  values can vary across checkout paths while completeness does not.
 - BM25 ranks more documents per dataset (unnecessary context
   9.0/11.0/15.0/14.4) than episodic (9.0/5.0/12.5/9.4).
-- `hot_label_keyword` matches episodic's ranked document set on the fixture
-  (same completeness, relevance, and unnecessary context) but ties by doc id
-  rather than node id, so its EnterpriseRAG recall@5 is 0.8 where episodic's
-  is 1.0.
-- Episodic's fixture latency p95 stayed under 13 ms, and the heavy case's
-  measured episodic p95 was 80.95 ms (isaacus), 30.44 ms (housing),
-  81.07 ms (barexam), 48.79 ms (EnterpriseRAG) with 6,054 documents total,
-  well under the 1,000 ms bar.
+- `hot_label_keyword` matches episodic's completeness, relevance, and
+  unnecessary context on the fixture and ties by doc id rather than node id, so
+  its Isaacus `recall_at_1` is `0.333` where episodic's is `0.667` (both have
+  EnterpriseRAG `recall_at_1 = 0.6` and `recall_at_5 = 0.8`).
+- Episodic's fixture latency p95 was at most 11.57 ms across the four datasets
+  (11.57 / 0.68 / 2.88 / 6.09 ms), and the heavy case's measured episodic p95
+  was 64.88 ms (isaacus), 27.52 ms (housing), 65.18 ms (barexam), 54.86 ms
+  (EnterpriseRAG) with 6,054 documents total, well under the 1,000 ms bar.
+  Latency varies slightly between runs.
 
 ## Full-slice measurements
 
