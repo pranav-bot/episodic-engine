@@ -827,6 +827,22 @@ def test_question_punctuation_does_not_change_the_ranked_documents():
     assert punctuated.ranked_documents == plain.ranked_documents
 
 
+def test_a_term_only_matches_on_word_boundaries():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    near = graph.add_node(document("section 39", "docs/near.md"))
+    far = graph.add_node(document("section 1399", "docs/far.md"))
+    link(graph, root, near, "contains")
+    link(graph, root, far, "contains")
+
+    package = context_search(graph, root.id, "where is section 39 mentioned")
+
+    assert [(hit.id, hit.score, hit.rank) for hit in package.ranked_documents] == [
+        (near.id, 2, 1),
+        (far.id, 1, 2),
+    ]
+
+
 def test_terms_shorter_than_two_characters_are_ignored():
     graph = MemoryGraph()
     root = graph.add_node(node("root"))

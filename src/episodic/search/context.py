@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import string
 import time
 import warnings
@@ -216,19 +217,20 @@ def _document_texts(graph: MemoryGraph, document: HotNode) -> tuple[str, ...]:
     return tuple(texts)
 
 
-def _document_score(graph: MemoryGraph, document: HotNode, terms: tuple[str, ...]) -> int:
+def _document_score(graph: MemoryGraph, document: HotNode, patterns: tuple[re.Pattern[str], ...]) -> int:
     texts = tuple(text.casefold() for text in _document_texts(graph, document))
-    return sum(1 for term in terms if any(term in text for text in texts))
+    return sum(1 for pattern in patterns if any(pattern.search(text) for text in texts))
 
 
 def _rank_documents(graph: MemoryGraph, members: set[str], question: str) -> tuple[RankedDocument, ...]:
     terms = _question_terms(question)
+    patterns = tuple(re.compile(rf"(?<!\w){re.escape(term)}(?!\w)") for term in terms)
     scored: list[tuple[int, str, HotNode]] = []
     for member_id in members:
         node = graph.nodes[member_id]
         if node.type != "document":
             continue
-        score = _document_score(graph, node, terms)
+        score = _document_score(graph, node, patterns)
         if score > 0:
             scored.append((score, member_id, node))
     scored.sort(key=lambda item: (-item[0], item[1]))
