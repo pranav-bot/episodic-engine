@@ -2,6 +2,7 @@ import warnings
 
 import pytest
 
+import episodic.search.context
 from episodic.model import Edge, HotNode, MemoryGraph, Provenance, edge_id, node_id
 from episodic.search.context import (
     ContextSearchError,
@@ -969,6 +970,28 @@ def test_edge_types_filter_the_walk_but_not_the_ranked_subtree():
         ("calls", root.id, caller.id)
     ]
     assert [(hit.id, hit.score, hit.rank) for hit in package.ranked_documents] == [(runbook.id, 3, 1)]
+
+
+def test_ranking_time_counts_inside_the_latency_clock(monkeypatch):
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    guide = graph.add_node(document("guide", "docs/guide.md"))
+    link(graph, root, guide, "contains")
+    real_rank_documents = episodic.search.context._rank_documents
+    fake_clock = {"elapsed": 0.0}
+
+    def slow_rank_documents(graph_argument, members, question):
+        ranked = real_rank_documents(graph_argument, members, question)
+        fake_clock["elapsed"] += 11.0
+        return ranked
+
+    monkeypatch.setattr(episodic.search.context, "_rank_documents", slow_rank_documents)
+
+    with pytest.warns(RuntimeWarning, match="search exceeded 10 seconds"):
+        package = context_search(graph, root.id, "guide", clock=lambda: fake_clock["elapsed"])
+
+    assert package.latency_class == "missed_target"
+    assert [hit.id for hit in package.ranked_documents] == [guide.id]
 
 
 def test_missing_root_fails_before_ranking_runs(monkeypatch):

@@ -125,6 +125,7 @@ def context_search(
         nodes, interior, boundary = _algorithmic_walk(graph, root_id, members, allowed_edge_types)
         calls = 0
         strategy_name = ALGORITHMIC_WALK
+    ranked_documents = _rank_documents(graph, members, question)
     return ContextPackage(
         nodes=nodes,
         interior_edges=interior,
@@ -133,7 +134,7 @@ def context_search(
         strategy=strategy_name,
         model_call_count=calls + interpret_calls,
         latency_class=_latency_class(now() - started),
-        ranked_documents=_rank_documents(graph, members, question),
+        ranked_documents=ranked_documents,
     )
 
 
