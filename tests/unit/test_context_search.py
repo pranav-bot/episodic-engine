@@ -1080,7 +1080,7 @@ def test_cooperative_walk_skips_the_model_on_an_unambiguous_chain():
     assert package.model_call_count == 0
 
 
-def test_cooperative_walk_prioritizes_the_system_one_branch_under_the_node_cap():
+def _capped_branch_graph():
     graph = MemoryGraph()
     root = graph.add_node(HotNode("root", "directory", "root", Provenance("root", None)))
     slow_branch = graph.add_node(
@@ -1098,7 +1098,36 @@ def test_cooperative_walk_prioritizes_the_system_one_branch_under_the_node_cap()
             HotNode(f"a-child-{index:04d}", "file", f"child {index}", Provenance("a", None))
         )
         link(graph, slow_branch, child, "contains")
+    return graph, root, target
 
+
+def test_cooperative_walk_skips_the_model_when_the_algorithmic_walk_fits():
+    graph = MemoryGraph()
+    root = graph.add_node(HotNode("root", "directory", "root", Provenance("root", None)))
+    first = graph.add_node(HotNode("doc-a", "document", "A", Provenance("a.md", None)))
+    second = graph.add_node(HotNode("doc-b", "document", "B", Provenance("b.md", None)))
+    link(graph, root, first, "contains")
+    link(graph, root, second, "contains")
+
+    class FailIfCalled:
+        def choose(self, node_id, question, choices):
+            raise AssertionError("adapter should not be called when the walk fits")
+
+    package = context_search(
+        graph,
+        root.id,
+        "goal",
+        strategy="cooperative_walk",
+        adapter=FailIfCalled(),
+    )
+
+    assert package.strategy == "cooperative_walk"
+    assert {item.id for item in package.nodes} == {root.id, first.id, second.id}
+    assert package.model_call_count == 0
+
+
+def test_cooperative_walk_prioritizes_the_system_one_branch_under_the_node_cap():
+    graph, root, target = _capped_branch_graph()
     baseline = context_search(graph, root.id, "find target")
 
     class PreferGuidedBranch:
@@ -1133,12 +1162,8 @@ def test_cooperative_walk_prioritizes_the_system_one_branch_under_the_node_cap()
 
 
 def test_cooperative_walk_stop_keeps_the_algorithmic_package_and_stops_spending():
-    graph = MemoryGraph()
-    root = graph.add_node(HotNode("root", "directory", "root", Provenance("root", None)))
-    first = graph.add_node(HotNode("doc-a", "document", "A", Provenance("a.md", None)))
-    second = graph.add_node(HotNode("doc-b", "document", "B", Provenance("b.md", None)))
-    link(graph, root, first, "contains")
-    link(graph, root, second, "contains")
+    graph, root, _target = _capped_branch_graph()
+    baseline = context_search(graph, root.id, "goal")
 
     class AlwaysStop:
         def __init__(self):
@@ -1159,16 +1184,13 @@ def test_cooperative_walk_stop_keeps_the_algorithmic_package_and_stops_spending(
 
     assert adapter.calls == 1
     assert package.model_call_count == 1
-    assert {item.id for item in package.nodes} == {root.id, first.id, second.id}
+    assert package.nodes == baseline.nodes
+    assert package.interior_edges == baseline.interior_edges
+    assert package.boundary_edges == baseline.boundary_edges
 
 
 def test_cooperative_walk_adapter_failure_does_not_fall_back():
-    graph = MemoryGraph()
-    root = graph.add_node(HotNode("root", "directory", "root", Provenance("root", None)))
-    first = graph.add_node(HotNode("doc-a", "document", "A", Provenance("a.md", None)))
-    second = graph.add_node(HotNode("doc-b", "document", "B", Provenance("b.md", None)))
-    link(graph, root, first, "contains")
-    link(graph, root, second, "contains")
+    graph, root, _target = _capped_branch_graph()
 
     class Broken:
         def choose(self, node_id, question, choices):

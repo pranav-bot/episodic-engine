@@ -133,8 +133,6 @@ def _comparison(strategies: dict[str, dict[str, float | int]]) -> dict[str, obje
     )
     system_calls = int(system_one["total_model_calls"])
     return {
-        "same_corpus": True,
-        "same_tasks": True,
         "model_calls": {
             ALGORITHMIC_WALK: algorithmic["total_model_calls"],
             SYSTEM_ONE_HOP_CHOICE: system_one["total_model_calls"],
@@ -142,14 +140,14 @@ def _comparison(strategies: dict[str, dict[str, float | int]]) -> dict[str, obje
         },
         "model_calls_saved": saved_calls,
         "model_call_reduction": (saved_calls / system_calls) if system_calls else 0.0,
-        "p50_ms_saved_vs_system_one": float(system_one["p50_ms"])
+        "p50_ms_delta_vs_system_one": float(system_one["p50_ms"])
         - float(cooperative["p50_ms"]),
-        "p95_ms_saved_vs_system_one": float(system_one["p95_ms"])
+        "p95_ms_delta_vs_system_one": float(system_one["p95_ms"])
         - float(cooperative["p95_ms"]),
-        "cooperative_recall_delta_vs_system_one": float(cooperative["mean_recall"])
+        "recall_delta_vs_system_one": float(cooperative["mean_recall"])
         - float(system_one["mean_recall"]),
-        "cooperative_uses_algorithmic_walk": True,
-        "cooperative_uses_system_one_hop_choice": True,
+        "recall_delta_vs_algorithmic": float(cooperative["mean_recall"])
+        - float(algorithmic["mean_recall"]),
     }
 
 
@@ -200,12 +198,12 @@ def _markdown(report: dict[str, Any]) -> str:
     lines.extend(
         [
             "",
-            f"- compared on the same {report['task_count']} tasks and corpus "
+            f"- compared on the same {report['task_count']} tasks and benchmark graph "
             f"({report['iterations']} iterations)",
             f"- cooperative_walk saved {comparison['model_calls_saved']} model calls "
             f"({comparison['model_call_reduction']:.1%}) against system_one_hop_choice",
-            f"- cooperative_walk p50 delta {comparison['p50_ms_saved_vs_system_one']:.3f} ms, "
-            f"p95 delta {comparison['p95_ms_saved_vs_system_one']:.3f} ms "
+            f"- cooperative_walk p50 delta {comparison['p50_ms_delta_vs_system_one']:.3f} ms, "
+            f"p95 delta {comparison['p95_ms_delta_vs_system_one']:.3f} ms "
             "against system_one_hop_choice",
         ]
     )

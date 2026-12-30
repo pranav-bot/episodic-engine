@@ -254,8 +254,8 @@ def context_search_cmd(
         None,
         "--strategy",
         help=(
-            "Optional strategy: algorithmic_walk (default), system_one_hop_choice, "
-            "or cooperative_walk"
+            "Optional strategy: algorithmic_walk (default). system_one_hop_choice and "
+            "cooperative_walk need a configured adapter."
         ),
     ),
 ) -> None:

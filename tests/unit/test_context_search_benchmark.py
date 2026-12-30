@@ -116,8 +116,6 @@ def test_benchmark_compares_cooperative_and_individual_strategies_on_same_tasks(
     assert strategies["cooperative_walk"]["failed"] == 0
     assert strategies["cooperative_walk"]["mean_recall"] == 1
     comparison = report["comparison"]
-    assert comparison["same_corpus"] is True
-    assert comparison["same_tasks"] is True
     assert comparison["model_calls"][
         "system_one_hop_choice"
     ] == strategies["system_one_hop_choice"]["total_model_calls"]
@@ -126,8 +124,7 @@ def test_benchmark_compares_cooperative_and_individual_strategies_on_same_tasks(
     ] == strategies["cooperative_walk"]["total_model_calls"]
     assert comparison["model_calls_saved"] > 0
     assert comparison["model_call_reduction"] > 0
-    assert comparison["cooperative_uses_algorithmic_walk"] is True
-    assert comparison["cooperative_uses_system_one_hop_choice"] is True
+    assert comparison["recall_delta_vs_algorithmic"] >= 0
     stored = json.loads(
         (directory / "reports" / f"{version.fingerprint}.json").read_text(encoding="utf-8")
     )
@@ -146,8 +143,10 @@ def test_cooperative_strategy_saves_model_calls_against_system_one(tmp_path: Pat
     for report in (first, second):
         system_one = report["strategies"]["system_one_hop_choice"]
         cooperative = report["strategies"]["cooperative_walk"]
+        algorithmic = report["strategies"]["algorithmic_walk"]
         assert cooperative["total_model_calls"] <= system_one["total_model_calls"]
         assert cooperative["mean_recall"] >= system_one["mean_recall"]
+        assert cooperative["mean_recall"] >= algorithmic["mean_recall"]
         assert report["comparison"]["model_calls_saved"] >= 0
         assert report["comparison"]["model_call_reduction"] >= 0
     assert first["comparison"]["model_calls"] == second["comparison"]["model_calls"]

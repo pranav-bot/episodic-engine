@@ -37,3 +37,7 @@ _Avoid_: Jev, type-one model
 **Algorithmic walk**:
 A bounded traversal of real edges from a start node, with a fixed depth, a fixed size, and an optional edge-type allow-list.
 _Avoid_: BFS, logical search
+
+**Cooperative walk**:
+A bounded algorithmic walk that asks System One hop choice, within a small call budget, to pick which branches get the node budget first. It makes no model call when a node has one unvisited choice, and keeps the structural package when System One stops.
+_Avoid_: hybrid search, ensemble

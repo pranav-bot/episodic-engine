@@ -531,8 +531,8 @@ def context_search_tool(
         str | None,
         Field(
             description=(
-                "Optional strategy: omit or algorithmic_walk; system_one_hop_choice "
-                "or cooperative_walk requires a configured server model."
+                "Optional strategy: omit or algorithmic_walk. system_one_hop_choice and "
+                "cooperative_walk need a System One adapter; this server configures none."
             )
         ),
     ] = None,

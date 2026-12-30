@@ -133,15 +133,22 @@ def context_search(
         )
         strategy_name = SYSTEM_ONE_HOP_CHOICE
     elif strategy == COOPERATIVE_WALK:
-        priority, calls = _system_one_guidance(
-            graph, root_id, search_question, adapter, members, allowed_edge_types
+        nodes, interior, boundary, truncated = _algorithmic_walk(
+            graph, root_id, members, allowed_edge_types
         )
-        nodes, interior, boundary = _algorithmic_walk(
-            graph, root_id, members, allowed_edge_types, priority=priority
-        )
+        calls = 0
+        if truncated:
+            priority, calls = _system_one_guidance(
+                graph, root_id, search_question, adapter, members, allowed_edge_types
+            )
+            nodes, interior, boundary, _ = _algorithmic_walk(
+                graph, root_id, members, allowed_edge_types, priority=priority
+            )
         strategy_name = COOPERATIVE_WALK
     else:
-        nodes, interior, boundary = _algorithmic_walk(graph, root_id, members, allowed_edge_types)
+        nodes, interior, boundary, _ = _algorithmic_walk(
+            graph, root_id, members, allowed_edge_types
+        )
         calls = 0
         strategy_name = ALGORITHMIC_WALK
     ranked_documents = _rank_documents(graph, members, question)
@@ -273,6 +280,20 @@ def _incident(
     return found
 
 
+def _choose_hop(
+    adapter: SystemOneAdapter,
+    node_id: str,
+    question: str,
+    choices: tuple[IncidentChoice, ...],
+) -> HopDecision:
+    try:
+        return adapter.choose(node_id, question, choices)
+    except ContextSearchError:
+        raise
+    except Exception as exc:
+        raise ContextSearchError("model call failed") from exc
+
+
 def _ordered_incident(
     graph: MemoryGraph,
     node_id: str,
@@ -298,7 +319,7 @@ def _system_one_guidance(
     members: set[str],
     edge_types: frozenset[str],
 ) -> tuple[dict[str, tuple[str, ...]], int]:
-    """Ask System One only at ambiguous nodes and return preferred branches for the algorithmic walk."""
+    """Ask System One only at ambiguous nodes to prioritize branches under the walk caps."""
     priority: dict[str, tuple[str, ...]] = {}
     queue = [root_id]
     visited = {root_id}
@@ -313,12 +334,7 @@ def _system_one_guidance(
         if len(unvisited) == 1:
             chosen = unvisited
         else:
-            try:
-                decision = adapter.choose(current, question, choices)
-            except ContextSearchError:
-                raise
-            except Exception as exc:
-                raise ContextSearchError("model call failed") from exc
+            decision = _choose_hop(adapter, current, question, choices)
             calls += 1
             chosen = [
                 choice
@@ -347,6 +363,7 @@ def _algorithmic_walk(
     boundary: list[BoundaryEdge] = []
     seen: set[tuple[str, str, str]] = set()
     queue = [root_id]
+    truncated = False
     while queue:
         current = queue.pop(0)
         depth = depth_of[current]
@@ -360,6 +377,7 @@ def _algorithmic_walk(
                 continue
             if other_id not in depth_of:
                 if depth + 1 > DEPTH_CAP or len(nodes) >= NODE_CAP:
+                    truncated = True
                     continue
                 depth_of[other_id] = depth + 1
                 nodes.append(graph.nodes[other_id])
@@ -372,7 +390,7 @@ def _algorithmic_walk(
     nodes.sort(key=lambda item: (depth_of[item.id], item.id))
     interior.sort(key=lambda edge: (edge.destination_depth, edge.source_id, edge.type, edge.target_id))
     boundary.sort(key=lambda edge: (edge.inside_id, edge.type, edge.outside_id))
-    return tuple(nodes), tuple(interior), tuple(boundary)
+    return tuple(nodes), tuple(interior), tuple(boundary), truncated
 
 
 def _choices(
@@ -424,12 +442,7 @@ def _system_one_walk(
                 continue
             expanded.add(node_id)
             choices = _choices(graph, node_id, members, edge_types)
-            try:
-                decision = adapter.choose(node_id, question, choices)
-            except ContextSearchError:
-                raise
-            except Exception as exc:
-                raise ContextSearchError("model call failed") from exc
+            decision = _choose_hop(adapter, node_id, question, choices)
             calls += 1
             for choice in choices:
                 if not choice.inside:

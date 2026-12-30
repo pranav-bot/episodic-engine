@@ -80,34 +80,47 @@ These measurements are local microbenchmark results, not a CI latency budget.
 ## Strategy comparison: algorithmic walk, System One hop choice, cooperative walk
 
 `run_context_search_benchmark` compares all three strategies on the same
-benchmark corpus, root, and fixed questions. `cooperative_walk` runs the
-zero-call algorithmic walk for the bounded structural package and asks System
-One only at ambiguous nodes (at most 3 calls) to choose which branches get the
-node budget first. It calls no model when a node has one unvisited choice, and
-when System One returns a stop score the algorithmic package still fills the
-rest of the bounded context without more calls.
+benchmark graph, root, and fixed questions. `cooperative_walk` runs the
+zero-call algorithmic walk first. If the walk fits under the depth and node
+caps, it returns that package with zero model calls. If a cap truncates the
+walk, System One is asked only at ambiguous nodes (at most 3 calls) to choose
+which branches get the node budget first, then the algorithmic walk runs again
+with those branches first. It calls no model when a node has one unvisited
+choice, and when System One returns a stop score the algorithmic package still
+fills the bounded context without more calls.
 
 Measured with the deterministic `follow_inside` adapter on the synthetic
 benchmark graph (`documents=12`, 3 fixed tasks, 5 iterations, warm process):
 
 | Strategy | Mean recall | Total model calls | p50 (ms) | p95 (ms) |
 |---|---:|---:|---:|---:|
-| `algorithmic_walk` | 1.000 | 0 | 0.145 | 0.159 |
+| `algorithmic_walk` | 1.000 | 0 | 0.144 | 0.152 |
 | `system_one_hop_choice` | 0.000 | 65 | 0.076 | 0.086 |
-| `cooperative_walk` | 1.000 | 15 | 0.222 | 0.359 |
+| `cooperative_walk` | 1.000 | 0 | 0.145 | 0.222 |
 
-The cooperative walk saved 50 model calls (76.9%) against System One hop
-choice and kept the algorithmic walk's recall. The adapter is in-process and
-does no network work, so model-call time is near zero in this table; with a
-real router each avoided call also avoids that call's latency.
+The cooperative walk saved all 65 model calls (100.0%) against System One hop
+choice on this fixture and matched the algorithmic walk's recall (1.000),
+because this fixture fits under the caps and needs no model guidance. When a
+cap binds, `cooperative_walk` spends up to 3 System One calls to prioritize
+branches and may return a different bounded slice than the plain algorithmic
+walk (covered by the node-cap unit test). The adapter is in-process and does no
+network work, so model-call time is near zero in this table; with a real router
+each avoided call also avoids that call's latency.
 
-Reproduce the comparison:
+Run the comparison assertions:
 
 ```bash
 uv run --extra dev pytest tests/unit/test_context_search_benchmark.py -q
 ```
 
-Refresh the samples with the public runner:
+Run the 10k scale gate (it carries the `benchmark` marker):
+
+```bash
+uv run --extra dev pytest tests/unit/test_context_search_benchmark.py -q -m benchmark -o addopts=''
+```
+
+Print fresh samples with the public runner (counts and recall are
+deterministic; timings vary run to run):
 
 ```bash
 uv run python - <<'PY'
