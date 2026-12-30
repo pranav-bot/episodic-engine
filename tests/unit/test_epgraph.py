@@ -88,6 +88,12 @@ def test_first_save_round_trips_hot_graph_and_cold_body(tmp_path):
     assert loaded.nodes[document.id].provenance_ref == document.provenance_ref
     assert read_payload(destination / "graph.json", document.id) == b"cold body"
 
+    from episodic.search import context_search
+
+    _hot_name, loaded_hot = load_graph(destination / "graph.json", load_payloads=False)
+    package = context_search(loaded_hot, document.id, "Note", strategy="algorithmic_walk")
+    assert [(hit.id, hit.rank) for hit in package.ranked_documents] == [(document.id, 1)]
+
 
 def test_conflict_change_appends_a_new_episode(tmp_path):
     from episodic.model import MergeConflict
@@ -255,3 +261,79 @@ def test_save_epgraph_accepts_a_current_graph_json_path(tmp_path):
     assert name == "Named"
     assert loaded.nodes == graph.nodes
     assert read_payload(destination / "graph.json", document.id) == b"cold body"
+
+
+def test_load_rejects_missing_fingerprint_and_early_time_without_writing(tmp_path):
+    graph, _document = _graph()
+    bundle = tmp_path / "history.epgraph"
+    info = save_epgraph(
+        bundle,
+        graph,
+        saved_at=datetime(2026, 1, 1, 10, 0, tzinfo=timezone.utc),
+    )
+
+    missing_dir = tmp_path / "missing-fingerprint"
+    with pytest.raises(ValueError, match="episode fingerprint not found"):
+        load_epgraph(bundle, missing_dir, fingerprint="0" * 64)
+    assert not missing_dir.exists()
+
+    early_dir = tmp_path / "early"
+    with pytest.raises(ValueError, match="no episode at or before"):
+        load_epgraph(bundle, early_dir, at="2026-01-01T09:59:59Z")
+    assert not early_dir.exists()
+
+    both_dir = tmp_path / "both"
+    with pytest.raises(ValueError, match="pass only one of fingerprint or at/time"):
+        load_epgraph(
+            bundle,
+            both_dir,
+            fingerprint=info.fingerprint,
+            at="2026-01-01T10:00:00Z",
+        )
+    assert not both_dir.exists()
+
+    exact_dir = tmp_path / "exact"
+    assert load_epgraph(bundle, exact_dir, at="2026-01-01T10:00:00Z") == info
+    assert (exact_dir / "graph.json").is_file()
+
+
+def test_neighbor_read_on_a_loaded_graph_does_not_need_the_cold_body(tmp_path, monkeypatch):
+    graph = MemoryGraph()
+    root = graph.add_node(HotNode("root", "directory", "root", Provenance("root", None)))
+    document = graph.add_node(
+        HotNode("doc", "document", "Note", Provenance("note.md", None))
+    )
+    graph.add_edge(Edge(edge_id("root", "doc", "contains"), "contains", "root", "doc"))
+    graph.put_payload("doc", b"cold body that neighbors must not read")
+    bundle = tmp_path / "notes.epgraph"
+    save_epgraph(bundle, graph)
+    destination = tmp_path / "loaded"
+    load_epgraph(bundle, destination)
+
+    def refuse(self, node_id):
+        raise AssertionError("neighbor read touched a cold payload")
+
+    def refuse_payload_store(*args, **kwargs):
+        raise AssertionError("hot load read the payload store")
+
+    monkeypatch.setattr(MemoryGraph, "get_payload", refuse)
+    monkeypatch.setattr("episodic.model.document._load_payload_store", refuse_payload_store)
+    _name, hot = load_graph(destination / "graph.json", load_payloads=False)
+
+    assert hot.neighbors(root.id, edge_type="contains") == (document.id,)
+    assert hot.payloads == {}
+
+
+def test_corrupt_epgraph_is_a_value_error_without_writing(tmp_path):
+    broken = tmp_path / "broken.epgraph"
+    broken.write_text("not a zip", encoding="utf-8")
+    destination = tmp_path / "out"
+
+    with pytest.raises(ValueError, match="invalid epgraph"):
+        read_manifest(broken)
+    with pytest.raises(ValueError, match="invalid epgraph"):
+        load_epgraph(broken, destination)
+    with pytest.raises(ValueError, match="invalid epgraph"):
+        save_epgraph(broken, _graph()[0])
+
+    assert not destination.exists()

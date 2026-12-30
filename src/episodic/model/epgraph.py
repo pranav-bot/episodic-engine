@@ -115,20 +115,25 @@ def load_epgraph(
     if at is not None and time is not None:
         raise ValueError("pass only one of at or time")
     requested_time = at if at is not None else time
+    if fingerprint is not None and requested_time is not None:
+        raise ValueError("pass only one of fingerprint or at/time")
     graph_path = Path(path)
     destination_dir = Path(destination)
     if not graph_path.is_file() and destination_dir.is_file():
         graph_path, destination_dir = destination_dir, graph_path
     with path_lock(graph_path):
-        with zipfile.ZipFile(graph_path, "r") as archive:
-            episodes = _read_manifest_from_zip(archive)["episodes"]
-            index, info = _select_episode(episodes, fingerprint=fingerprint, at=requested_time)
-            prefix = _episode_prefix(index)
-            try:
-                raw_graph = archive.read(prefix + _GRAPH_NAME)
-            except KeyError as exc:
-                raise ValueError(f"episode entry is missing: {prefix}{_GRAPH_NAME}") from exc
-            graph_name, graph = _graph_from_entries(archive, prefix, raw_graph, graph_path)
+        try:
+            with zipfile.ZipFile(graph_path, "r") as archive:
+                episodes = _read_manifest_from_zip(archive)["episodes"]
+                index, info = _select_episode(episodes, fingerprint=fingerprint, at=requested_time)
+                prefix = _episode_prefix(index)
+                try:
+                    raw_graph = archive.read(prefix + _GRAPH_NAME)
+                except KeyError as exc:
+                    raise ValueError(f"episode entry is missing: {prefix}{_GRAPH_NAME}") from exc
+                graph_name, graph = _graph_from_entries(archive, prefix, raw_graph, graph_path)
+        except zipfile.BadZipFile as exc:
+            raise ValueError(f"invalid epgraph: {graph_path}") from exc
     destination_graph = destination_dir / _GRAPH_NAME
     with path_lock(destination_graph):
         save_graph(destination_graph, graph_name, graph)
@@ -137,8 +142,11 @@ def load_epgraph(
 
 def read_manifest(path: Path | str) -> dict[str, Any]:
     """Return the validated manifest from an ``.epgraph`` file."""
-    with zipfile.ZipFile(path, "r") as archive:
-        return _read_manifest_from_zip(archive)
+    try:
+        with zipfile.ZipFile(path, "r") as archive:
+            return _read_manifest_from_zip(archive)
+    except zipfile.BadZipFile as exc:
+        raise ValueError(f"invalid epgraph: {path}") from exc
 
 
 save_episode = save_epgraph
@@ -326,8 +334,11 @@ def _write_bundle_atomic(
 
 
 def _read_episodes(path: Path) -> list[dict[str, str]]:
-    with zipfile.ZipFile(path, "r") as archive:
-        return _read_manifest_from_zip(archive)["episodes"]
+    try:
+        with zipfile.ZipFile(path, "r") as archive:
+            return _read_manifest_from_zip(archive)["episodes"]
+    except zipfile.BadZipFile as exc:
+        raise ValueError(f"invalid epgraph: {path}") from exc
 
 
 def _read_manifest_from_zip(archive: zipfile.ZipFile) -> dict[str, Any]:
@@ -376,6 +387,7 @@ def _select_episode(
         matches = [index for index, item in enumerate(episodes) if item["fingerprint"] == fingerprint]
         if not matches:
             raise ValueError(f"episode fingerprint not found: {fingerprint}")
+        # Saving A, then B, then A repeats A's fingerprint; open the latest matching episode.
         index = matches[-1]
         item = episodes[index]
         return index, EpisodeInfo(item["fingerprint"], item["saved_at"])

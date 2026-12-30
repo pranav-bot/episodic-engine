@@ -9,7 +9,7 @@
 ## Quick Verification & Entry Points
 
 - **Run full test suite:** `uv run --extra dev pytest -q` (across `tests/unit/`, `tests/integration/`, and `tests/e2e/`).
-- **CLI entry point:** `uv run episodic --help` (`create-graph`, `graphs`, `delete-graph`, `delete-node`, `clean-graphs`, `ingest-node`, `link`, `neighbors`, `merge-graphs`).
+- **CLI entry point:** `uv run episodic --help` (`create-graph`, `graphs`, `delete-graph`, `delete-node`, `clean-graphs`, `ingest-node`, `link`, `neighbors`, `context-search`, `save-epgraph`, `load-epgraph`, `merge-graphs`).
 - **MCP server entry point:** `uv run episodic-mcp` (`--transport stdio|streamable-http|sse`, `--host`, `--port`, `--allow-remote`, `--token`, `--tool-profile creation|all`).
 
 ---
