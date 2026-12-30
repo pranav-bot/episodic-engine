@@ -115,6 +115,8 @@ def load_epgraph(
     if at is not None and time is not None:
         raise ValueError("pass only one of at or time")
     requested_time = at if at is not None else time
+    if fingerprint is not None and requested_time is not None:
+        raise ValueError("pass only one of fingerprint or time")
     graph_path = Path(path)
     destination_dir = Path(destination)
     if not graph_path.is_file() and destination_dir.is_file():
