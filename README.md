@@ -90,6 +90,7 @@ Inspect all commands with `uv run episodic --help`.
 | `episodic ingest-node --source F.md --name N [--type T]` | Parse a Markdown file into a `document` node + heading `chunk` nodes |
 | `episodic link --name N --source A --target B --type T` | Add a typed edge (`contains`, `imports`, `calls`, `references`, `describes`) |
 | `episodic neighbors --name N --node ID [--edge-type T] [--direction out\|in]` | Print one-hop neighbor IDs and labels without reading payloads |
+| `episodic context-search --name N --root-id ID --question Q [--strategy S]` | Search one subtree and print ranked documents, then package counts (read-only) |
 | `episodic merge-graphs --into A --from B` | Merge graph `B` into `A` non-destructively and report clashes added by this merge |
 | `episodic delete-node --name N --node ID [--no-cascade] [--yes]` | Confirm and delete a node, its edges/payload, and optionally unreferenced child chunks |
 | `episodic clean-graphs [--dry-run] [--yes]` | Preview or confirm pruning stale registry entries and unregistered folders under `~/.episodic/graphs/` |
@@ -158,9 +159,9 @@ uv run episodic-mcp --tool-profile creation
 
 > Over HTTP transports, `create_graph` directory writes are confined to `~/.episodic/graphs/`. When `--workspace` is set, `create_context_graph`, `ingest_node`, and `ingest_file` reject paths resolving outside that directory. Loopback HTTP may omit `--workspace` unless `--allow-remote` is selected; every non-loopback bind requires it, including token-authenticated binds. Unauthenticated non-loopback binds also require `--allow-remote`.
 
-The `--tool-profile creation` profile exposes **9** graph-creation and discovery tools (excluding `engine_version`, `get_payload`, `merge_graphs`, `delete_graph`, `delete_node`, and `clean_graphs`). Destructive CLI commands (`delete-graph`, `delete-node`, `clean-graphs`) prompt for confirmation unless `--yes` is passed.
+The `--tool-profile creation` profile exposes **9** graph-creation and discovery tools (excluding `context_search`, `engine_version`, `get_payload`, `merge_graphs`, `delete_graph`, `delete_node`, and `clean_graphs`). Destructive CLI commands (`delete-graph`, `delete-node`, `clean-graphs`) prompt for confirmation unless `--yes` is passed.
 
-### Exposed MCP Tools (15 in `all`, 9 in `creation`)
+### Exposed MCP Tools (16 in `all`, 9 in `creation`)
 
 | Tool | Read-Only / Destructive | Description |
 |---|---|---|
@@ -173,6 +174,7 @@ The `--tool-profile creation` profile exposes **9** graph-creation and discovery
 | `list_nodes(name, node_type=None, query=None, limit=100, offset=0)` | Read-only | Page nodes (`limit` bounded to `1..2000`, `offset >= 0`) by type or case-insensitive label substring, returning `total` and `truncated` |
 | `link(name, source, target, edge_type)` | Write | Add a typed edge between two existing nodes |
 | `neighbors(name, node, edge_type=None, direction="out")` | Read-only | Traverse one hop without reading cold payloads |
+| `context_search(name, root_id, question, strategy=None)` | Read-only | Run context search on one subtree and return the hot package with ranked documents (no payload bodies; `algorithmic_walk` default) |
 | `engine_version()` | Read-only | Return the installed `episodic-engine` package version (`all` profile only) |
 | `get_payload(name, node)` | Read-only | Return node provenance and stored cold payload (UTF-8 text, base64, or `null` if stored on disk) |
 | `merge_graphs(into, source)` | Write | Merge `source` into `into`, preserving destination values on conflict and returning new `conflicts` |
@@ -202,7 +204,7 @@ episodic-engine/
 ├── pyproject.toml                   # Package metadata, dependencies (mcp, typer), scripts
 ├── src/episodic/
 │   ├── graph.py                     # Registry (~/.episodic/graphs.json), path_lock, atomic writes
-│   ├── mcp_server.py                # Stdio / Streamable HTTP / SSE MCP server (15 tools; 9 in creation profile)
+│   ├── mcp_server.py                # Stdio / Streamable HTTP / SSE MCP server (16 tools; 9 in creation profile)
 │   ├── cli/main.py                  # Typer CLI commands
 │   ├── search/                      # context_search, benchmark graph, offline search benchmark runner
 │   ├── eval/                        # ensure_eval_corpus, manifests, ingest cost records

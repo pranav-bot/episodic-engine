@@ -885,6 +885,7 @@ def test_server_exposes_all_episodic_tools_over_mcp(monkeypatch, tmp_path):
         "list_nodes",
         "link",
         "neighbors",
+        "context_search",
         "get_payload",
         "merge_graphs",
         "delete_graph",
@@ -938,6 +939,192 @@ def test_server_exposes_all_episodic_tools_over_mcp(monkeypatch, tmp_path):
     deleted = _call_tool(server, "delete_graph", {"name": "Docs"})
     assert deleted == {"deleted": "Docs"}
     assert [item["name"] for item in _call_tool(server, "list_graphs", {})["graphs"]] == ["Code"]
+
+
+
+
+def _build_context_search_graph(server):
+    from episodic.model import Edge, HotNode, Provenance, edge_id, node_id
+    from episodic.model.document import load_graph, save_graph
+
+    created = _call_tool(server, "create_graph", {"name": "Code"})
+    graph_path = Path(created["path"])
+    graph_name, graph = load_graph(graph_path)
+    root = graph.add_node(
+        HotNode(
+            node_id("directory", "docs", "docs"),
+            "directory",
+            "docs",
+            Provenance("docs", None),
+        )
+    )
+    runbook = graph.add_node(
+        HotNode(
+            node_id("document", "docs/runbook.md", "runbook.md"),
+            "document",
+            "Runbook",
+            Provenance("docs/runbook.md", None),
+        )
+    )
+    runbook_chunk = graph.add_node(
+        HotNode(
+            node_id("chunk", "docs/runbook.md", "Section 39 mentioned"),
+            "chunk",
+            "Section 39 mentioned",
+            Provenance("docs/runbook.md", "Section 39 mentioned"),
+        )
+    )
+    design = graph.add_node(
+        HotNode(
+            node_id("document", "docs/design.md", "design.md"),
+            "document",
+            "Design",
+            Provenance("docs/design.md", None),
+        )
+    )
+    design_chunk = graph.add_node(
+        HotNode(
+            node_id("chunk", "docs/design.md", "Section 39"),
+            "chunk",
+            "Section 39",
+            Provenance("docs/design.md", "Section 39"),
+        )
+    )
+    for parent, child in (
+        (root, runbook),
+        (root, design),
+        (runbook, runbook_chunk),
+        (design, design_chunk),
+    ):
+        graph.add_edge(
+            Edge(
+                edge_id(parent.id, child.id, "contains"),
+                "contains",
+                parent.id,
+                child.id,
+            )
+        )
+    graph.put_payload(runbook.id, b"SECRET BODY 39")
+    graph.put_payload(runbook_chunk.id, b"SECRET BODY 39")
+    save_graph(graph_path, graph_name, graph)
+    return root, runbook, design
+
+
+def test_context_search_tool_returns_ranked_documents_without_payloads(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    server = build_server()
+    root, runbook, design = _build_context_search_graph(server)
+
+    import episodic.mcp_server as mcp_server
+
+    original_load_graph = mcp_server.load_graph
+    load_options = []
+
+    def observed_load_graph(path, **kwargs):
+        load_options.append(kwargs)
+        return original_load_graph(path, **kwargs)
+
+    monkeypatch.setattr(mcp_server, "load_graph", observed_load_graph)
+    result = _call_tool(
+        server,
+        "context_search",
+        {
+            "name": "Code",
+            "root_id": root.id,
+            "question": "where is section 39 mentioned",
+        },
+    )
+
+    assert load_options == [{"load_payloads": False}]
+    assert result["strategy"] == "algorithmic_walk"
+    assert result["model_call_count"] == 0
+    assert result["latency_class"] in {"on_target", "missed_target"}
+    assert [hit["id"] for hit in result["ranked_documents"]] == [runbook.id, design.id]
+    assert [hit["rank"] for hit in result["ranked_documents"]] == [1, 2]
+    assert result["ranked_documents"][0]["label"] == "Runbook"
+    assert result["ranked_documents"][0]["provenance"] == {
+        "source_path": "docs/runbook.md",
+        "locator": None,
+    }
+    assert "SECRET BODY" not in json.dumps(result)
+    assert "payload" not in json.dumps(result).lower()
+
+    explicit = _call_tool(
+        server,
+        "context_search",
+        {
+            "name": "Code",
+            "root_id": root.id,
+            "question": "section 39",
+            "strategy": "algorithmic_walk",
+        },
+    )
+    assert explicit["strategy"] == "algorithmic_walk"
+
+
+def test_context_search_tool_reports_structured_errors(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    server = build_server()
+    root, _runbook, _design = _build_context_search_graph(server)
+
+    with pytest.raises(ToolError, match=r"NOT_FOUND: graph is not registered: Missing"):
+        asyncio.run(
+            server.call_tool(
+                "context_search",
+                {"name": "Missing", "root_id": root.id, "question": "goal"},
+            )
+        )
+    with pytest.raises(ToolError, match=r"NOT_FOUND: subtree root is unknown"):
+        asyncio.run(
+            server.call_tool(
+                "context_search",
+                {"name": "Code", "root_id": "missing-root", "question": "goal"},
+            )
+        )
+    with pytest.raises(ToolError, match=r"VALIDATION_ERROR: strategy is unknown"):
+        asyncio.run(
+            server.call_tool(
+                "context_search",
+                {
+                    "name": "Code",
+                    "root_id": root.id,
+                    "question": "goal",
+                    "strategy": "page_rank",
+                },
+            )
+        )
+    with pytest.raises(ToolError, match=r"VALIDATION_ERROR: system one hop choice needs a model"):
+        asyncio.run(
+            server.call_tool(
+                "context_search",
+                {
+                    "name": "Code",
+                    "root_id": root.id,
+                    "question": "goal",
+                    "strategy": "system_one_hop_choice",
+                },
+            )
+        )
+
+
+def test_context_search_tool_warns_after_ten_seconds_and_returns_package(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    server = build_server()
+    root, _runbook, _design = _build_context_search_graph(server)
+    ticks = iter([0.0, 10.5])
+    monkeypatch.setattr(
+        "episodic.search.context.time.perf_counter", lambda: next(ticks)
+    )
+
+    with pytest.warns(RuntimeWarning, match="10 seconds"):
+        result = _call_tool(
+            server,
+            "context_search",
+            {"name": "Code", "root_id": root.id, "question": "section 39"},
+        )
+
+    assert result["latency_class"] == "missed_target"
+    assert len(result["ranked_documents"]) == 2
 
 
 def test_mcp_delete_node_and_clean_graphs_remove_owned_artifacts(monkeypatch, tmp_path):
@@ -3010,6 +3197,7 @@ def test_mcp_instructions_are_compact_and_scoped_by_tool_profile():
     creation_tools = {tool.name for tool in asyncio.run(creation_server.list_tools())}
     unavailable_tools = all_tools - creation_tools
     assert unavailable_tools == {
+        "context_search",
         "get_payload",
         "merge_graphs",
         "delete_graph",
