@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -92,11 +92,12 @@ def ensure_eval_corpus(
 
     started = time.perf_counter()
     graph, bytes_read, markdown_files = _compile_corpus(corpus_root, chunking, max_tokens)
+    linked_ids: set[str] = set()
     if link_registry:
-        _link_registry(graph, loaded_manifest, covered)
+        linked_ids = _link_registry(graph, loaded_manifest, covered)
     resolved = resolve_manifest(graph, corpus_root, loaded_manifest, covered)
     if link_registry:
-        resolved = _stamp_registry_nodes(resolved, covered)
+        resolved = _stamp_registry_nodes(resolved, linked_ids)
     elapsed = time.perf_counter() - started
     digest = _fingerprint(graph, loaded_manifest, chunking, max_tokens, record, link_registry)
     cost = IngestCost(
@@ -119,7 +120,7 @@ def ensure_eval_corpus(
         if graph_path.is_file():
             _, loaded_graph = load_graph(graph_path, load_payloads=False)
             stored_cost = _read_cost(cost_path)
-            stored_tasks = _read_resolved_tasks(tasks_path)
+            stored_tasks = _drop_stale_api_node_ids(loaded_graph, _read_resolved_tasks(tasks_path))
             stored_registry = _read_registry(version_dir / "dynamic_sources.json")
             _assert_manifest_compatible(manifest_path, loaded_manifest, chunking, max_tokens)
         else:
@@ -174,7 +175,7 @@ def _registry_key(record: dict[str, object] | None) -> str | None:
     return hashlib.sha256(body.encode()).hexdigest()
 
 
-def _link_registry(graph: MemoryGraph, manifest: EvalManifest, sources: tuple[DynamicSource, ...]) -> None:
+def _link_registry(graph: MemoryGraph, manifest: EvalManifest, sources: tuple[DynamicSource, ...]) -> set[str]:
     if not sources:
         raise ValueError("link_registry requires a dynamic source")
     if not any(task.root_id for task in manifest.tasks):
@@ -195,34 +196,43 @@ def _link_registry(graph: MemoryGraph, manifest: EvalManifest, sources: tuple[Dy
                 graph.add_node(HotNode(entry.id, "external_api", entry.name, Provenance(entry.name, None)))
                 linked.add(entry.id)
             graph.add_edge(Edge(edge_id(task.root_id, entry.id, "references"), "references", task.root_id, entry.id))
+    return linked
 
 
 def _stamp_registry_nodes(
     tasks: tuple[ResolvedEvalTask, ...],
-    sources: tuple[DynamicSource, ...],
+    linked_ids: set[str],
 ) -> tuple[ResolvedEvalTask, ...]:
-    by_name = {item.name: item for item in sources}
     stamped: list[ResolvedEvalTask] = []
     for task in tasks:
         updated: list[ResolvedSource] = []
         for source in task.sources:
-            name = dynamic_source_name(source.filename, by_name)
-            if source.resolution != "external_api" or name is None or not task.root_id:
+            if source.registry_id is None or source.registry_id not in linked_ids or not task.root_id:
                 updated.append(source)
                 continue
-            registry_id = by_name[name].id
-            updated.append(ResolvedSource(source.filename, (registry_id,), "external_api", registry_id))
-        stamped.append(
-            ResolvedEvalTask(
-                task.id,
-                tuple(updated),
-                task.question,
-                task.root_id,
-                task.relevant_ids,
-                task.distractor_ids,
-            )
-        )
+            updated.append(replace(source, node_ids=(source.registry_id,)))
+        stamped.append(replace(task, sources=tuple(updated)))
     return tuple(stamped)
+
+
+def _drop_stale_api_node_ids(
+    graph: MemoryGraph,
+    tasks: tuple[ResolvedEvalTask, ...],
+) -> tuple[ResolvedEvalTask, ...]:
+    filtered: list[ResolvedEvalTask] = []
+    for task in tasks:
+        sources: list[ResolvedSource] = []
+        for source in task.sources:
+            if source.resolution != "external_api":
+                sources.append(source)
+                continue
+            kept = tuple(candidate for candidate in source.node_ids if candidate in graph.nodes)
+            if kept == source.node_ids:
+                sources.append(source)
+            else:
+                sources.append(replace(source, node_ids=kept))
+        filtered.append(replace(task, sources=tuple(sources)))
+    return tuple(filtered)
 
 
 def _resolved_source_row(source: ResolvedSource) -> dict[str, object]:
@@ -286,7 +296,7 @@ def _load_version(
         graph,
         root_id,
         fingerprint,
-        _read_resolved_tasks(tasks_path),
+        _drop_stale_api_node_ids(graph, _read_resolved_tasks(tasks_path)),
         _read_cost(cost_path),
         _read_registry(version_dir / "dynamic_sources.json"),
     )
