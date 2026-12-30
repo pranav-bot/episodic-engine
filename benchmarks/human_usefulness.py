@@ -15,9 +15,10 @@ import string
 import tempfile
 import time
 from collections import Counter
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any
 
 from episodic.eval import ensure_eval_corpus
 from episodic.graph import path_lock
@@ -127,6 +128,66 @@ class _RankMetrics:
     unnecessary_context: int
 
 
+@dataclass(frozen=True)
+class _Bm25Index:
+    """Tokenized documents, built once per corpus so each question scores only."""
+
+    counts: dict[str, Counter[str]]
+    lengths: dict[str, int]
+    document_frequency: dict[str, int]
+    average_length: float
+
+    def rank(self, question: str, *, limit: int = _BASELINE_DOCUMENT_CAP) -> list[str]:
+        terms = _bm25_question_terms(question)
+        if not terms or limit <= 0 or not self.counts or self.average_length <= 0.0:
+            return []
+        doc_count = len(self.counts)
+        idf = {}
+        for term in terms:
+            count = self.document_frequency.get(term, 0)
+            if count:
+                idf[term] = math.log(1.0 + (doc_count - count + 0.5) / (count + 0.5))
+        scored: list[tuple[float, str]] = []
+        for doc_id, counts in self.counts.items():
+            length = self.lengths[doc_id]
+            if length == 0:
+                continue
+            score = 0.0
+            for term, term_idf in idf.items():
+                frequency = counts.get(term, 0)
+                if frequency == 0:
+                    continue
+                denominator = frequency + BM25_K1 * (
+                    1.0 - BM25_B + BM25_B * length / self.average_length
+                )
+                score += term_idf * (frequency * (BM25_K1 + 1.0)) / denominator
+            if score > 0.0:
+                scored.append((score, doc_id))
+        scored.sort(key=lambda item: (-item[0], item[1]))
+        return [doc_id for _score, doc_id in scored[:limit]]
+
+
+def _bm25_index(documents: Mapping[str, str]) -> _Bm25Index:
+    counts: dict[str, Counter[str]] = {}
+    lengths: dict[str, int] = {}
+    document_frequency: dict[str, int] = {}
+    for doc_id, text in documents.items():
+        tokens = re.findall(r"\w+", text.casefold())
+        counts[doc_id] = Counter(tokens)
+        lengths[doc_id] = len(tokens)
+        for token in counts[doc_id]:
+            document_frequency[token] = document_frequency.get(token, 0) + 1
+    average_length = (
+        sum(lengths.values()) / len(lengths) if lengths else 0.0
+    )
+    return _Bm25Index(
+        counts=counts,
+        lengths=lengths,
+        document_frequency=document_frequency,
+        average_length=average_length,
+    )
+
+
 def bm25_full_text(
     documents: Mapping[str, str],
     question: str,
@@ -140,43 +201,9 @@ def bm25_full_text(
     dropping tokens shorter than two characters. Ties sort by ascending document
     id.
     """
-    terms = _bm25_question_terms(question)
-    if not documents or not terms or limit <= 0:
+    if not documents:
         return []
-    tokenized = {
-        doc_id: re.findall(r"\w+", text.casefold())
-        for doc_id, text in documents.items()
-    }
-    doc_count = len(tokenized)
-    average_length = sum(len(tokens) for tokens in tokenized.values()) / doc_count
-    if average_length <= 0.0:
-        return []
-    token_sets = {doc_id: set(tokens) for doc_id, tokens in tokenized.items()}
-    doc_freq = {term: sum(1 for tokens in token_sets.values() if term in tokens) for term in terms}
-    idf = {
-        term: math.log(1.0 + (doc_count - count + 0.5) / (count + 0.5))
-        for term, count in doc_freq.items()
-        if count > 0
-    }
-    scored: list[tuple[float, str]] = []
-    for doc_id, tokens in tokenized.items():
-        if not tokens:
-            continue
-        counts = Counter(tokens)
-        length = len(tokens)
-        score = 0.0
-        for term, term_idf in idf.items():
-            frequency = counts.get(term, 0)
-            if frequency == 0:
-                continue
-            denominator = frequency + BM25_K1 * (
-                1.0 - BM25_B + BM25_B * length / average_length
-            )
-            score += term_idf * (frequency * (BM25_K1 + 1.0)) / denominator
-        if score > 0.0:
-            scored.append((score, doc_id))
-    scored.sort(key=lambda item: (-item[0], item[1]))
-    return [doc_id for _score, doc_id in scored[:limit]]
+    return _bm25_index(documents).rank(question, limit=limit)
 
 
 def hot_label_keyword(
@@ -254,17 +281,21 @@ def run_human_usefulness_benchmark(
     root afterwards. Document and chunk node ids fingerprint the rendered
     Markdown path, and ranking breaks equal-score ties by node id, so a fixed
     default root keeps node ids, tie-breaks, and recall reproducible on one
-    machine. When ``work_dir`` is provided, the caller owns the artifacts there.
+    machine. When ``work_dir`` is provided, the caller owns the artifacts there
+    and the ``human_usefulness`` subdirectory is still replaced on each run;
+    runs on the same ``work_dir`` are serialized by the same lock.
     """
     fixture = _load_fixture(fixture_dir)
     if work_dir is None:
         work_root = Path(tempfile.gettempdir()) / "episodic-human-usefulness"
-        with path_lock(work_root):
-            try:
-                return _run_benchmark(fixture, work_root=work_root)
-            finally:
+    else:
+        work_root = Path(work_dir)
+    with path_lock(work_root):
+        try:
+            return _run_benchmark(fixture, work_root=work_root)
+        finally:
+            if work_dir is None:
                 shutil.rmtree(work_root / _RUN_SUBDIR, ignore_errors=True)
-    return _run_benchmark(fixture, work_root=Path(work_dir))
 
 
 def _load_fixture(fixture_dir: Path) -> _Fixture:
@@ -444,8 +475,9 @@ def _run_benchmark(fixture: _Fixture, *, work_root: Path) -> dict[str, Any]:
 
         latencies: list[float] = []
         dataset_scores: list[TaskScore] = []
+        bm25 = _bm25_index(doc_texts)
         baseline_rankers = {
-            BASELINE_BM25_FULL_TEXT: lambda task: bm25_full_text(doc_texts, task.question),
+            BASELINE_BM25_FULL_TEXT: lambda task: bm25.rank(task.question),
             BASELINE_HOT_LABEL_KEYWORD: lambda task: hot_label_keyword(doc_hot_texts, task.question),
         }
         dataset_baseline_scores: dict[str, list[BaselineScore]] = {

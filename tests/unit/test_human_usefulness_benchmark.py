@@ -532,6 +532,24 @@ def test_fixture_baselines_find_every_expected_document(tmp_path: Path):
             assert aggregate["completeness"] == 1.0
 
 
+def test_report_bm25_baseline_matches_public_bm25_helper(tmp_path: Path):
+    docs = {
+        "alpha": "# Alpha widgets\n\nalpha body\n",
+        "beta": "# Beta gadgets\n\nbeta gadgets body\n",
+    }
+    tasks = [
+        _toy_task("t1", "widgets", ["alpha"]),
+        _toy_task("t2", "gadgets body", ["beta"]),
+    ]
+    fixture = _write_fixture(tmp_path / "fixture", docs, tasks)
+
+    report = run_human_usefulness_benchmark(fixture, work_dir=tmp_path / "work")
+
+    baseline = report["baselines"][BASELINE_BM25_FULL_TEXT]["results"]
+    for task, row in zip(tasks, baseline):
+        assert row["ranked_doc_ids"] == bm25_full_text(docs, str(task["question"]))
+
+
 def test_fixture_bm25_ranks_at_least_as_well_as_episodic_at_rank_one(tmp_path: Path):
     report = run_human_usefulness_benchmark(FIXTURE, work_dir=tmp_path / "work")
 
