@@ -802,3 +802,73 @@ def test_ranked_documents_break_ties_by_id_and_cap_at_twenty():
     assert [hit.id for hit in package.ranked_documents] == sorted(guide.id for guide in guides)[:20]
     assert [hit.score for hit in package.ranked_documents] == [1] * 20
     assert [hit.rank for hit in package.ranked_documents] == list(range(1, 21))
+
+
+class NoPayloadReads:
+    """Any read of graph.payloads during a search fails the test."""
+
+    def __getattr__(self, name: str) -> object:
+        raise AssertionError(f"graph.payloads.{name} was read during the search")
+
+    def __getitem__(self, key: str) -> bytes:
+        raise AssertionError("graph.payloads was read during the search")
+
+
+def test_ranking_reads_no_payloads_and_returns_the_full_package(monkeypatch):
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    runbook = graph.add_node(document("runbook", "docs/runbook.md"))
+    incident = graph.add_node(chunk("section 39 mentioned", "docs/runbook.md"))
+    design = graph.add_node(document("design", "docs/design.md"))
+    heading = graph.add_node(chunk("section 39", "docs/design.md"))
+    glossary = graph.add_node(document("glossary", "docs/glossary.md"))
+    definitions = graph.add_node(chunk("terms and definitions", "docs/glossary.md"))
+    link(graph, root, runbook, "contains")
+    link(graph, root, design, "contains")
+    link(graph, root, glossary, "contains")
+    link(graph, runbook, incident, "contains")
+    link(graph, design, heading, "contains")
+    link(graph, glossary, definitions, "contains")
+    graph.put_payload(runbook.id, b"BODY-39-HIDDEN")
+    graph.put_payload(incident.id, b"BODY-39-HIDDEN")
+
+    def refuse(self, node_id):
+        raise AssertionError("a payload was read during the search")
+
+    monkeypatch.setattr(MemoryGraph, "get_payload", refuse)
+    kept_payloads = graph.payloads
+    graph.payloads = NoPayloadReads()
+
+    package = context_search(graph, root.id, "where is section 39 mentioned")
+
+    graph.payloads = kept_payloads
+    monkeypatch.undo()
+
+    assert package.strategy == "algorithmic_walk"
+    assert package.nodes[0].id == root.id
+    assert {item.id for item in package.nodes} == {
+        root.id,
+        runbook.id,
+        design.id,
+        glossary.id,
+        incident.id,
+        heading.id,
+        definitions.id,
+    }
+    assert {(edge.type, edge.source_id, edge.target_id) for edge in package.interior_edges} == {
+        ("contains", root.id, runbook.id),
+        ("contains", root.id, design.id),
+        ("contains", root.id, glossary.id),
+        ("contains", runbook.id, incident.id),
+        ("contains", design.id, heading.id),
+        ("contains", glossary.id, definitions.id),
+    }
+    assert package.boundary_edges == ()
+    assert [(hit.id, hit.score, hit.rank) for hit in package.ranked_documents] == [
+        (runbook.id, 3, 1),
+        (design.id, 2, 2),
+    ]
+    assert package.ranked_documents[0].provenance == runbook.provenance_ref
+    assert "BODY-39-HIDDEN" not in repr(package)
+    assert graph.get_payload(runbook.id) == b"BODY-39-HIDDEN"
+    assert graph.get_payload(incident.id) == b"BODY-39-HIDDEN"
