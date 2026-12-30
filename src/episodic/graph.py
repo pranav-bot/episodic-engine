@@ -339,17 +339,36 @@ def delete_graph(name: str, path: Path | None = None) -> None:
                 managed = graph_directory.is_relative_to(managed_root)
                 owned_context = graph_directory / "context"
                 owned_payloads = graph_directory / "payloads"
-                managed_contents = names <= {"graph.json", "context", "payloads"} and (
+                managed_contents = names <= {
+                    "graph.json",
+                    "context",
+                    "payloads",
+                    "ingest_tokens.json",
+                } and (
                     "context" not in names
                     or (not owned_context.is_symlink() and owned_context.is_dir())
                 ) and (
                     "payloads" not in names
                     or (not owned_payloads.is_symlink() and owned_payloads.is_dir())
                 )
-                if names <= {"graph.json"} or (managed and managed_contents):
+                if managed and managed_contents:
                     shutil.rmtree(graph_directory)
-                elif graph_path.is_file():
-                    graph_path.unlink()
+                else:
+                    if graph_path.is_file():
+                        graph_path.unlink()
+                    for owned_name in ("payloads", "context", "ingest_tokens.json"):
+                        owned_path = graph_directory / owned_name
+                        if owned_path.is_symlink():
+                            continue
+                        if owned_path.is_dir():
+                            shutil.rmtree(owned_path)
+                        elif owned_path.exists():
+                            owned_path.unlink()
+                    if graph_directory.is_dir():
+                        try:
+                            graph_directory.rmdir()
+                        except OSError:
+                            pass
             updated = {
                 key: item
                 for key, item in entries.items()

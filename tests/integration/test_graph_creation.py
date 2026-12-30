@@ -143,6 +143,72 @@ def test_delete_graph_keeps_a_directory_that_holds_other_files(tmp_path):
     assert list_registered_graphs(registry) == []
 
 
+def test_delete_graph_removes_owned_payloads_from_custom_directory_but_keeps_unrelated_files(tmp_path):
+    from episodic.ingest.markdown_node import ingest_markdown_node
+
+    graph = create_graph(tmp_path / "knowledge", "Knowledge")
+    registry = tmp_path / "home" / ".episodic" / "graphs.json"
+    register_graph(graph, registry)
+    source = tmp_path / "note.md"
+    source.write_text("# Heading\n\nBody text.\n", encoding="utf-8")
+    ingest_markdown_node(source, graph)
+    payloads = graph.parent / "payloads"
+    assert payloads.is_dir()
+    assert list(payloads.iterdir())
+    notes = graph.parent / "notes.txt"
+    notes.write_text("keep me\n", encoding="utf-8")
+
+    delete_graph("Knowledge", registry)
+
+    assert not payloads.exists()
+    assert not graph.exists()
+    assert notes.read_text(encoding="utf-8") == "keep me\n"
+    assert graph.parent.is_dir()
+    assert list_registered_graphs(registry) == []
+    assert json.loads(registry.read_text(encoding="utf-8")) == {}
+
+
+def test_delete_graph_removes_managed_directory_with_payloads_and_token_ledger(tmp_path):
+    from episodic.graph import managed_graph_directory
+
+    registry = tmp_path / "home" / ".episodic" / "graphs.json"
+    graph = create_graph(managed_graph_directory("Knowledge", registry), "Knowledge")
+    payloads = graph.parent / "payloads"
+    payloads.mkdir()
+    (payloads / "body.json").write_text("{}\n", encoding="utf-8")
+    (graph.parent / "ingest_tokens.json").write_text(
+        '{"graph": 0, "nodes": {}}\n', encoding="utf-8"
+    )
+    register_graph(graph, registry)
+
+    delete_graph("Knowledge", registry)
+
+    assert not graph.parent.exists()
+    assert list_registered_graphs(registry) == []
+    assert json.loads(registry.read_text(encoding="utf-8")) == {}
+
+
+def test_delete_graph_leaves_symlinked_payloads_directory_in_place(tmp_path):
+    graph = create_graph(tmp_path / "knowledge", "Knowledge")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target_file = outside / "keep.txt"
+    target_file.write_text("keep\n", encoding="utf-8")
+    link = graph.parent / "payloads"
+    link.symlink_to(outside, target_is_directory=True)
+    registry = tmp_path / "home" / ".episodic" / "graphs.json"
+    register_graph(graph, registry)
+
+    delete_graph("Knowledge", registry)
+
+    assert not graph.exists()
+    assert link.is_symlink()
+    assert target_file.read_text(encoding="utf-8") == "keep\n"
+    assert graph.parent.is_dir()
+    assert list_registered_graphs(registry) == []
+    assert json.loads(registry.read_text(encoding="utf-8")) == {}
+
+
 def test_clean_graphs_dry_run_reports_exact_registry_and_managed_directory_candidates(tmp_path):
     from episodic.graph import clean_graphs, managed_graph_directory
 
