@@ -21,7 +21,7 @@
 | **Registry & Locking** | `src/episodic/graph.py` | Central `~/.episodic/graphs.json` registry, `managed_graph_directory`, safe `clean_graphs`/`delete_graph`/`delete_node`, atomic writes (`write_text_atomic` via `NamedTemporaryFile` + `os.replace`), and reentrant in-process + cross-process locking (`path_lock` via `RLock` + `fcntl.flock`). |
 | **Ingestion** | `src/episodic/ingest/` | `markdown_node.py` (`ingest_markdown_node`, `ingest_file_context` writing `<graph_dir>/context/*.md` and pruning stale chunks on re-ingest) and `folder.py` (`create_context_graph` initializing a directory/file skeleton with `contains` edges, without parsing file contents). |
 | **CLI** | `src/episodic/cli/main.py` | Typer CLI commands operating on registered graphs under `path_lock`. |
-| **MCP Server** | `src/episodic/mcp_server.py` | Exposes 13 tools (`create_context_graph`, `list_graphs`, `create_graph`, `ingest_node`, `ingest_file`, `list_nodes`, `link`, `neighbors`, `get_payload`, `merge_graphs`, `delete_graph`, `delete_node`, `clean_graphs`); destructive tools are limited to the `all` profile. Also provides `ToolError` wrapping, `StrictInt` bounds on `list_nodes`, and HTTP host/token/directory guards. |
+| **MCP Server** | `src/episodic/mcp_server.py` | Exposes 16 tools (`create_context_graph`, `ingest_folder_markdown`, `list_graphs`, `create_graph`, `ingest_node`, `ingest_file`, `list_nodes`, `link`, `neighbors`, `context_search`, `engine_version`, `get_payload`, `merge_graphs`, `delete_graph`, `delete_node`, `clean_graphs`); destructive tools are limited to the `all` profile. Also provides `ToolError` wrapping, `StrictInt` bounds on `list_nodes`, and HTTP host/token/directory guards. |
 
 ---
 

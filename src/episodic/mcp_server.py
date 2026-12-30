@@ -516,7 +516,7 @@ def context_search_tool(
     ],
     question: Annotated[
         str,
-        Field(description="Natural-language question; ranked documents match its terms."),
+        Field(description="Ordinary-language question; ranked documents match its terms."),
     ],
     strategy: Annotated[
         str | None,
@@ -680,10 +680,14 @@ def delete_node_tool(
     return graph_store.delete_node(name, node, cascade=cascade)  # type: ignore[return-value]
 
 
+def _is_unknown_root_error(exc: Exception) -> bool:
+    return isinstance(exc, ContextSearchError) and "root is unknown" in str(exc)
+
+
 def _error_code(exc: Exception) -> str:
     if isinstance(exc, (graph_store.GraphNotFoundError, FileNotFoundError, KeyError)):
         return "NOT_FOUND"
-    if isinstance(exc, ContextSearchError) and "root is unknown" in str(exc):
+    if _is_unknown_root_error(exc):
         return "NOT_FOUND"
     if isinstance(exc, _PathEscapeError):
         return "PATH_ESCAPE"
@@ -721,7 +725,7 @@ def _mcp_tool(fn: Callable[..., Any]) -> Callable[..., Any]:
                 delete_node_tool,
             ):
                 hint = " Try list_nodes to find valid node IDs."
-            elif isinstance(exc, ContextSearchError) and "root is unknown" in str(exc):
+            elif _is_unknown_root_error(exc):
                 hint = " Try list_nodes to find valid node IDs."
             elif (
                 fn is create_context_graph_tool
