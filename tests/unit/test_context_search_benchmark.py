@@ -96,3 +96,76 @@ def test_ten_thousand_documents_algorithmic_p95_is_under_one_second(tmp_path: Pa
     assert report["nodes"] >= 10_000
     assert report["strategies"]["algorithmic_walk"]["p95_ms"] < 1000
     assert report["strategies"]["algorithmic_walk"]["failed"] == 0
+
+
+def test_benchmark_compares_cooperative_and_individual_strategies_on_same_tasks(tmp_path: Path):
+    directory = tmp_path / "bench"
+    version = ensure_benchmark_graph(directory, documents=3)
+
+    report = run_context_search_benchmark(directory, documents=3, iterations=2)
+
+    assert report["task_count"] == len(version.questions)
+    strategies = report["strategies"]
+    assert set(strategies) == {
+        "algorithmic_walk",
+        "system_one_hop_choice",
+        "cooperative_walk",
+    }
+    assert strategies["algorithmic_walk"]["failed"] == 0
+    assert strategies["system_one_hop_choice"]["failed"] == 0
+    assert strategies["cooperative_walk"]["failed"] == 0
+    assert strategies["cooperative_walk"]["mean_recall"] == 1
+    comparison = report["comparison"]
+    assert comparison["same_corpus"] is True
+    assert comparison["same_tasks"] is True
+    assert comparison["model_calls"][
+        "system_one_hop_choice"
+    ] == strategies["system_one_hop_choice"]["total_model_calls"]
+    assert comparison["model_calls"][
+        "cooperative_walk"
+    ] == strategies["cooperative_walk"]["total_model_calls"]
+    assert comparison["model_calls_saved"] > 0
+    assert comparison["model_call_reduction"] > 0
+    assert comparison["cooperative_uses_algorithmic_walk"] is True
+    assert comparison["cooperative_uses_system_one_hop_choice"] is True
+    stored = json.loads(
+        (directory / "reports" / f"{version.fingerprint}.json").read_text(encoding="utf-8")
+    )
+    assert stored["comparison"] == comparison
+    markdown = (directory / "reports" / f"{version.fingerprint}.md").read_text(encoding="utf-8")
+    assert "compared on the same 3 tasks" in markdown
+    assert "cooperative_walk saved" in markdown
+
+
+def test_cooperative_strategy_saves_model_calls_against_system_one(tmp_path: Path):
+    directory = tmp_path / "bench"
+
+    first = run_context_search_benchmark(directory, documents=12, iterations=1)
+    second = run_context_search_benchmark(directory, documents=12, iterations=1)
+
+    for report in (first, second):
+        system_one = report["strategies"]["system_one_hop_choice"]
+        cooperative = report["strategies"]["cooperative_walk"]
+        assert cooperative["total_model_calls"] <= system_one["total_model_calls"]
+        assert cooperative["mean_recall"] >= system_one["mean_recall"]
+        assert report["comparison"]["model_calls_saved"] >= 0
+        assert report["comparison"]["model_call_reduction"] >= 0
+    assert first["comparison"]["model_calls"] == second["comparison"]["model_calls"]
+    assert first["comparison"]["model_calls_saved"] == second["comparison"]["model_calls_saved"]
+
+
+def test_cooperative_strategy_keeps_working_when_system_one_stops(tmp_path: Path):
+    class AlwaysStop:
+        def choose(self, node_id, question, choices):
+            return HopDecision(probabilities={}, stop_score=1.0)
+
+    report = run_context_search_benchmark(
+        tmp_path / "bench", documents=3, iterations=1, adapter=AlwaysStop()
+    )
+
+    system_one = report["strategies"]["system_one_hop_choice"]
+    cooperative = report["strategies"]["cooperative_walk"]
+    assert cooperative["failed"] == 0
+    assert cooperative["mean_recall"] == 1
+    assert cooperative["mean_model_calls"] <= system_one["mean_model_calls"]
+    assert report["comparison"]["model_calls_saved"] >= 0

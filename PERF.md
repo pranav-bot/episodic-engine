@@ -77,6 +77,53 @@ the existing fast path:
 The side-store hot load is already under 1 ms, so no second hot file is added.
 These measurements are local microbenchmark results, not a CI latency budget.
 
+## Strategy comparison: algorithmic walk, System One hop choice, cooperative walk
+
+`run_context_search_benchmark` compares all three strategies on the same
+benchmark corpus, root, and fixed questions. `cooperative_walk` runs the
+zero-call algorithmic walk for the bounded structural package and asks System
+One only at ambiguous nodes (at most 3 calls) to choose which branches get the
+node budget first. It calls no model when a node has one unvisited choice, and
+when System One returns a stop score the algorithmic package still fills the
+rest of the bounded context without more calls.
+
+Measured with the deterministic `follow_inside` adapter on the synthetic
+benchmark graph (`documents=12`, 3 fixed tasks, 5 iterations, warm process):
+
+| Strategy | Mean recall | Total model calls | p50 (ms) | p95 (ms) |
+|---|---:|---:|---:|---:|
+| `algorithmic_walk` | 1.000 | 0 | 0.145 | 0.159 |
+| `system_one_hop_choice` | 0.000 | 65 | 0.076 | 0.086 |
+| `cooperative_walk` | 1.000 | 15 | 0.222 | 0.359 |
+
+The cooperative walk saved 50 model calls (76.9%) against System One hop
+choice and kept the algorithmic walk's recall. The adapter is in-process and
+does no network work, so model-call time is near zero in this table; with a
+real router each avoided call also avoids that call's latency.
+
+Reproduce the comparison:
+
+```bash
+uv run --extra dev pytest tests/unit/test_context_search_benchmark.py -q
+```
+
+Refresh the samples with the public runner:
+
+```bash
+uv run python - <<'PY'
+import tempfile
+from pathlib import Path
+from episodic.search.benchmark import run_context_search_benchmark
+
+work = Path(tempfile.mkdtemp(prefix="episodic-strategy-compare-"))
+report = run_context_search_benchmark(work, documents=12, iterations=5)
+print(report["strategies"]["algorithmic_walk"])
+print(report["strategies"]["system_one_hop_choice"])
+print(report["strategies"]["cooperative_walk"])
+print(report["comparison"])
+PY
+```
+
 ## Eval corpus ingest
 
 `ensure_eval_corpus` writes `ingest_cost.json` beside each corpus version. The

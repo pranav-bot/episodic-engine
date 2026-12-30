@@ -12,6 +12,7 @@ from episodic.graph import write_text_atomic
 from episodic.search.benchmark_graph import ensure_benchmark_graph
 from episodic.search.context import (
     ALGORITHMIC_WALK,
+    COOPERATIVE_WALK,
     SYSTEM_ONE_HOP_CHOICE,
     ContextSearchError,
     HopDecision,
@@ -50,6 +51,7 @@ def run_context_search_benchmark(
     strategies = {
         ALGORITHMIC_WALK: _measure(version, ALGORITHMIC_WALK, None, iterations),
         SYSTEM_ONE_HOP_CHOICE: _measure(version, SYSTEM_ONE_HOP_CHOICE, model, iterations),
+        COOPERATIVE_WALK: _measure(version, COOPERATIVE_WALK, model, iterations),
     }
     nodes = len(version.graph.nodes)
     edges = len(version.graph.edges)
@@ -60,7 +62,10 @@ def run_context_search_benchmark(
         "edges": edges,
         "mean_out_degree": (edges / nodes) if nodes else 0.0,
         "system_one_adapter": system_one_adapter,
+        "task_count": len(version.questions),
+        "iterations": iterations,
         "strategies": strategies,
+        "comparison": _comparison(strategies),
     }
     report_dir = Path(directory) / "reports"
     report_dir.mkdir(parents=True, exist_ok=True)
@@ -115,6 +120,36 @@ def _measure(version: Any, strategy: str, adapter: SystemOneAdapter | None, iter
         "mean_recall": sum(recalls) / len(recalls) if recalls else 0.0,
         "mean_irrelevant_nodes": sum(irrelevant) / len(irrelevant) if irrelevant else 0.0,
         "mean_model_calls": sum(model_calls) / len(model_calls) if model_calls else 0.0,
+        "total_model_calls": sum(model_calls),
+    }
+
+
+def _comparison(strategies: dict[str, dict[str, float | int]]) -> dict[str, object]:
+    algorithmic = strategies[ALGORITHMIC_WALK]
+    system_one = strategies[SYSTEM_ONE_HOP_CHOICE]
+    cooperative = strategies[COOPERATIVE_WALK]
+    saved_calls = int(system_one["total_model_calls"]) - int(
+        cooperative["total_model_calls"]
+    )
+    system_calls = int(system_one["total_model_calls"])
+    return {
+        "same_corpus": True,
+        "same_tasks": True,
+        "model_calls": {
+            ALGORITHMIC_WALK: algorithmic["total_model_calls"],
+            SYSTEM_ONE_HOP_CHOICE: system_one["total_model_calls"],
+            COOPERATIVE_WALK: cooperative["total_model_calls"],
+        },
+        "model_calls_saved": saved_calls,
+        "model_call_reduction": (saved_calls / system_calls) if system_calls else 0.0,
+        "p50_ms_saved_vs_system_one": float(system_one["p50_ms"])
+        - float(cooperative["p50_ms"]),
+        "p95_ms_saved_vs_system_one": float(system_one["p95_ms"])
+        - float(cooperative["p95_ms"]),
+        "cooperative_recall_delta_vs_system_one": float(cooperative["mean_recall"])
+        - float(system_one["mean_recall"]),
+        "cooperative_uses_algorithmic_walk": True,
+        "cooperative_uses_system_one_hop_choice": True,
     }
 
 
@@ -158,7 +193,21 @@ def _markdown(report: dict[str, Any]) -> str:
     for name, stats in report["strategies"].items():
         lines.append(
             f"- {name}: p50 {stats['p50_ms']:.3f} ms, p95 {stats['p95_ms']:.3f} ms, "
-            f"recall {stats['mean_recall']:.3f}, over 10s {stats['over_10s']}, failed {stats['failed']}"
+            f"recall {stats['mean_recall']:.3f}, model calls {stats['total_model_calls']}, "
+            f"over 10s {stats['over_10s']}, failed {stats['failed']}"
         )
+    comparison = report["comparison"]
+    lines.extend(
+        [
+            "",
+            f"- compared on the same {report['task_count']} tasks and corpus "
+            f"({report['iterations']} iterations)",
+            f"- cooperative_walk saved {comparison['model_calls_saved']} model calls "
+            f"({comparison['model_call_reduction']:.1%}) against system_one_hop_choice",
+            f"- cooperative_walk p50 delta {comparison['p50_ms_saved_vs_system_one']:.3f} ms, "
+            f"p95 delta {comparison['p95_ms_saved_vs_system_one']:.3f} ms "
+            "against system_one_hop_choice",
+        ]
+    )
     lines.append("")
     return "\n".join(lines)

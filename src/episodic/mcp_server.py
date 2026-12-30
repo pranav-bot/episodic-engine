@@ -532,7 +532,7 @@ def context_search_tool(
         Field(
             description=(
                 "Optional strategy: omit or algorithmic_walk; system_one_hop_choice "
-                "requires a configured server model."
+                "or cooperative_walk requires a configured server model."
             )
         ),
     ] = None,
