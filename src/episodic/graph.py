@@ -27,6 +27,10 @@ _PATH_LOCKS: dict[Path, threading.RLock] = {}
 _LOCK_DEPTHS: dict[Path, int] = {}
 _LOCK_HANDLES: dict[Path, IO[str]] = {}
 
+_TOKEN_LEDGER_NAME = "ingest_tokens.json"
+_OWNED_GRAPH_DIRS = ("payloads", "context")
+_OWNED_GRAPH_ENTRIES = frozenset({"graph.json", *_OWNED_GRAPH_DIRS, _TOKEN_LEDGER_NAME})
+
 
 def _lock_file_for(resolved: Path) -> Path:
     digest = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:16]
@@ -333,29 +337,54 @@ def delete_graph(name: str, path: Path | None = None) -> None:
         if graph_directory in {Path("/"), Path.home().resolve(), Path.cwd().resolve(), managed_root}:
             raise ValueError(f"refusing to delete unsafe graph directory: {graph_directory}")
 
+        updated = {
+            key: item
+            for key, item in entries.items()
+            if key != clean and str(Path(item).resolve()) != resolved
+        }
         with path_lock(graph_path):
-            if graph_directory.is_dir():
+            if not graph_directory.is_dir():
+                _write_registry_entries(registry, updated)
+            else:
                 names = {item.name for item in graph_directory.iterdir()}
                 managed = graph_directory.is_relative_to(managed_root)
-                owned_context = graph_directory / "context"
-                owned_payloads = graph_directory / "payloads"
-                managed_contents = names <= {"graph.json", "context", "payloads"} and (
-                    "context" not in names
-                    or (not owned_context.is_symlink() and owned_context.is_dir())
-                ) and (
-                    "payloads" not in names
-                    or (not owned_payloads.is_symlink() and owned_payloads.is_dir())
+                ledger = graph_directory / _TOKEN_LEDGER_NAME
+                managed_contents = names <= _OWNED_GRAPH_ENTRIES and (
+                    _TOKEN_LEDGER_NAME not in names
+                    or (not ledger.is_symlink() and ledger.is_file())
+                ) and all(
+                    owned_name not in names
+                    or (
+                        not (graph_directory / owned_name).is_symlink()
+                        and (graph_directory / owned_name).is_dir()
+                    )
+                    for owned_name in _OWNED_GRAPH_DIRS
                 )
-                if names <= {"graph.json"} or (managed and managed_contents):
-                    shutil.rmtree(graph_directory)
-                elif graph_path.is_file():
-                    graph_path.unlink()
-            updated = {
-                key: item
-                for key, item in entries.items()
-                if key != clean and str(Path(item).resolve()) != resolved
-            }
-            _write_registry_entries(registry, updated)
+                # Registry removed once deletion begins, even if cleanup fails.
+                deletion_begun = False
+                try:
+                    if managed and managed_contents:
+                        deletion_begun = True
+                        shutil.rmtree(graph_directory)
+                    else:
+                        deletion_begun = not graph_path.is_file()
+                        if graph_path.is_file():
+                            graph_path.unlink()
+                            deletion_begun = True
+                        if not managed:
+                            for owned_name in _OWNED_GRAPH_DIRS:
+                                owned_path = graph_directory / owned_name
+                                if owned_path.is_symlink():
+                                    continue
+                                if owned_path.is_dir():
+                                    shutil.rmtree(owned_path)
+                            if not ledger.is_symlink() and ledger.is_file():
+                                ledger.unlink()
+                            if graph_directory.is_dir() and not any(graph_directory.iterdir()):
+                                graph_directory.rmdir()
+                finally:
+                    if deletion_begun:
+                        _write_registry_entries(registry, updated)
 
 
 def clean_graphs(

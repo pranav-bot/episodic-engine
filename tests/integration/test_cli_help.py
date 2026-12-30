@@ -127,6 +127,9 @@ def test_delete_graph_help_documents_yes_and_cleanup_rules():
     assert "context/" in output
     assert "graph.json" in output
     assert "custom" in output.lower()
+    assert "payloads/" in output
+    assert "ingest_tokens.json" in output
+    assert "only graph.json is removed" in " ".join(output.split())
 
 
 def test_delete_node_confirmation_and_no_cascade_flag(monkeypatch, tmp_path):
