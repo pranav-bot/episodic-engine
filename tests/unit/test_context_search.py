@@ -936,3 +936,24 @@ def test_edge_types_filter_the_walk_but_not_the_ranked_subtree():
         ("calls", root.id, caller.id)
     ]
     assert [(hit.id, hit.score, hit.rank) for hit in package.ranked_documents] == [(runbook.id, 3, 1)]
+
+
+def test_missing_root_fails_before_ranking_runs(monkeypatch):
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    runbook = graph.add_node(document("runbook", "docs/runbook.md"))
+    incident = graph.add_node(chunk("section 39 mentioned", "docs/runbook.md"))
+    link(graph, root, runbook, "contains")
+    link(graph, runbook, incident, "contains")
+    graph.put_payload(runbook.id, b"BODY-39-HIDDEN")
+
+    def refuse(self, node_id):
+        raise AssertionError("a payload was read during the search")
+
+    monkeypatch.setattr(MemoryGraph, "get_payload", refuse)
+
+    with pytest.raises(ContextSearchError, match="subtree root is unknown"):
+        context_search(graph, "missing-root", "where is section 39 mentioned")
+
+    monkeypatch.undo()
+    assert graph.get_payload(runbook.id) == b"BODY-39-HIDDEN"
