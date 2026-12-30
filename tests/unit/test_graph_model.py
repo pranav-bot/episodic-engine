@@ -506,6 +506,67 @@ def test_save_graph_removes_stale_payload_files(tmp_path):
     assert not (path.parent / "payloads" / f"{caller.id}.json").exists()
 
 
+def test_save_graph_rejects_payload_id_climbing_out_of_store(tmp_path):
+    graph_dir = tmp_path / "graph"
+    graph_dir.mkdir()
+    path = graph_dir / "graph.json"
+    bad_id = "../../outside"
+    path.write_text(
+        json.dumps(
+            {
+                "name": "Code",
+                "nodes": [
+                    {
+                        "id": bad_id,
+                        "type": "document",
+                        "label": "escape",
+                        "provenance": {"source_path": "notes/escape.md", "locator": None},
+                    }
+                ],
+                "edges": [],
+                "payloads": {bad_id: {"text": "evil"}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    _name, graph = load_graph(path, load_payloads=False)
+
+    with pytest.raises(ValueError) as excinfo:
+        save_graph(path, "Code", graph)
+
+    assert bad_id in str(excinfo.value)
+    assert not (tmp_path / "outside.json").exists()
+    assert not (graph_dir / "payloads").exists()
+
+
+def test_read_payload_rejects_id_climbing_out_of_store(tmp_path):
+    graph_dir = tmp_path / "graph"
+    graph_dir.mkdir()
+    path = graph_dir / "graph.json"
+    path.write_text(
+        json.dumps({"name": "Code", "nodes": [], "edges": [], "payloads": {}}),
+        encoding="utf-8",
+    )
+    (tmp_path / "outside.json").write_text('{"text": "outside"}\n', encoding="utf-8")
+    bad_id = "../../outside"
+
+    with pytest.raises(ValueError) as excinfo:
+        read_payload(path, bad_id)
+
+    assert bad_id in str(excinfo.value)
+
+
+def test_ordinary_payload_round_trips_through_save_and_read(tmp_path):
+    graph = memory_graph()
+    note = graph.add_node(hot_node("ingested note", "note text"))
+    graph.put_payload(note.id, b"an ordinary ingested note")
+    path = tmp_path / "graph.json"
+
+    save_graph(path, "Notes", graph)
+
+    assert read_payload(path, note.id) == b"an ordinary ingested note"
+
+
 def test_load_graph_can_skip_payloads_without_losing_graph_structure(tmp_path):
     graph = memory_graph()
     caller = graph.add_node(hot_node("login", "login"))
