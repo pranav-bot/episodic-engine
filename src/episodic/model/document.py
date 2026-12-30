@@ -6,6 +6,7 @@ import base64
 import codecs
 import json
 import mmap
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -21,7 +22,8 @@ _CONTROL_BYTES = bytes(1 if byte < 0x20 else 0 for byte in range(256))
 _CONTAINER_TOKEN = re.compile(rb'"[^"\\]*(?:\\.[^"\\]*)*"|[\[\]{}]')
 _VALIDATION_CHUNK = 256 * 1024
 _EMPTY_PAYLOADS_MARKER = b'"payloads": {}'
-_EMPTY_PAYLOAD_CHECK_MAX_BYTES = 1024 * 1024
+_EMPTY_PAYLOADS_TAIL_BYTES = 256 * 1024
+_SMALL_FILE_BYTES = 1024 * 1024
 
 
 class _HotDocumentReader:
@@ -256,19 +258,24 @@ def load_graph(path: Path, load_payloads: bool = True, *, load_edges: bool = Tru
         capture = set(_HOT_CAPTURE_FIELDS)
         if not load_edges:
             capture.difference_update({"edges", "conflicts", "extra_provenance"})
-        size = path.stat().st_size
-        if size == 0:
-            json.loads("")
         with path.open("rb") as handle:
-            if size < _EMPTY_PAYLOAD_CHECK_MAX_BYTES:
+            size = os.fstat(handle.fileno()).st_size
+            if size == 0:
+                json.loads("")
+            if size < _SMALL_FILE_BYTES:
                 file_bytes = handle.read()
                 if _EMPTY_PAYLOADS_MARKER in file_bytes:
-                    data: Any = json.loads(file_bytes)
+                    data: Any = json.loads(file_bytes.decode("utf-8"))
                 else:
                     data = _HotDocumentReader(file_bytes, path, frozenset(capture)).read()
             else:
                 with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as raw:
-                    data = _HotDocumentReader(raw, path, frozenset(capture)).read()
+                    tail_start = max(0, size - _EMPTY_PAYLOADS_TAIL_BYTES)
+                    if raw.find(_EMPTY_PAYLOADS_MARKER, tail_start) != -1:
+                        handle.seek(0)
+                        data = json.loads(handle.read().decode("utf-8"))
+                    else:
+                        data = _HotDocumentReader(raw, path, frozenset(capture)).read()
     else:
         data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict) or not isinstance(data.get("nodes"), list):

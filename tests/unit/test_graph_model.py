@@ -780,3 +780,23 @@ def test_load_graph_hot_rejects_invalid_strings_in_a_skipped_payload(tmp_path, p
         load_graph(path, load_payloads=False)
     with pytest.raises(ValueError):
         load_graph(path)
+
+
+def test_load_graph_hot_loads_a_large_side_store_graph(tmp_path):
+    graph = memory_graph()
+    note = graph.add_node(
+        HotNode(
+            node_id("document", "docs/big.md", "big"),
+            "document",
+            "big label " * 120_000,
+            Provenance("docs/big.md", None),
+        )
+    )
+    path = tmp_path / "graph.json"
+    save_graph(path, "Big", graph)
+
+    assert path.stat().st_size > 1024 * 1024
+    _name, hot = load_graph(path, load_payloads=False)
+
+    assert hot.nodes == graph.nodes
+    assert hot.nodes[note.id].label == graph.nodes[note.id].label
