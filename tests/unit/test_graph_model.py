@@ -556,6 +556,28 @@ def test_read_payload_rejects_id_climbing_out_of_store(tmp_path):
     assert bad_id in str(excinfo.value)
 
 
+def test_load_graph_skips_payload_symlink_escaping_store(tmp_path):
+    graph = memory_graph()
+    caller = graph.add_node(hot_node("login", "login"))
+    callee = graph.add_node(hot_node("check", "check"))
+    graph.put_payload(caller.id, b"source bytes")
+    graph.put_payload(callee.id, b"other bytes")
+    path = tmp_path / "graph.json"
+    save_graph(path, "Code", graph)
+
+    outside = tmp_path / "outside.json"
+    outside.write_text(json.dumps({"text": "outside secret"}), encoding="utf-8")
+    link = path.parent / "payloads" / f"{caller.id}.json"
+    link.unlink()
+    link.symlink_to(outside)
+
+    _name, loaded = load_graph(path, load_payloads=True)
+
+    assert caller.id not in loaded.payloads
+    assert loaded.payloads == {callee.id: b"other bytes"}
+    assert link.is_symlink()
+
+
 def test_ordinary_payload_round_trips_through_save_and_read(tmp_path):
     graph = memory_graph()
     note = graph.add_node(hot_node("ingested note", "note text"))
