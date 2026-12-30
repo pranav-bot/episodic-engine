@@ -468,3 +468,23 @@ def test_ingest_file_context_rejects_context_path_resolving_outside_graph(tmp_pa
     assert sorted(item.name for item in context_dir.iterdir()) == [
         f"{source.name}-{file_id[:8]}.md"
     ]
+
+
+def test_reingest_markdown_drops_removed_chunk_body(tmp_path):
+    markdown = tmp_path / "note.md"
+    markdown.write_text("# Keep\n\nold body\n", encoding="utf-8")
+    graph = tmp_path / "graph.json"
+    graph.write_text(
+        '{"name": "notes", "nodes": [], "edges": [], "payloads": {}}\n',
+        encoding="utf-8",
+    )
+    ingest_markdown_node(markdown, graph)
+    chunk_id = node_id("chunk", str(markdown.resolve()), "Keep")
+    assert read_payload(graph, chunk_id) == b"old body"
+
+    markdown.write_text("# Keep\n\n# Empty\n\nnew body\n", encoding="utf-8")
+    ingest_markdown_node(markdown, graph)
+
+    assert read_payload(graph, chunk_id) is None
+    _name, loaded = load_graph(graph)
+    assert loaded.payloads.get(chunk_id) is None
