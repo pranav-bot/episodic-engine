@@ -97,6 +97,34 @@ Beyond CLI/MCP, the package exposes library APIs for harnesses and benchmarks:
 
 Eval manifests and citation resolution live in [`episodic.eval.manifest`](src/episodic/eval/manifest.py). Markdown ingest supports optional page-span metadata and procedural token-bounded chunks for eval parity (see [`ingest/markdown_node.py`](src/episodic/ingest/markdown_node.py)). Track open eval-corpus work under GitHub issue [#118](https://github.com/pranav-bot/episodic-engine/issues/118); agent triage rules are in [`docs/agents/triage-labels.md`](docs/agents/triage-labels.md).
 
+### Eval corpus media and domain coverage
+
+Every media/domain fixture enters through `ensure_eval_corpus`:
+
+| Surface | Owner module | Default-suite tests |
+|---|---|---|
+| Markdown into documents, chunks, and cold payloads | [`ingest/markdown_node.py`](src/episodic/ingest/markdown_node.py) (`add_markdown_file`) | [`tests/integration/test_eval_corpus.py`](tests/integration/test_eval_corpus.py), [`tests/integration/test_eval_media_coverage.py`](tests/integration/test_eval_media_coverage.py) |
+| Page spans from front matter, `Page N` headings, and `spans.csv` | [`eval/manifest.py`](src/episodic/eval/manifest.py) (`resolve_manifest`, `_chunks_for_pages`, `_sidecar_spans`) | [`tests/unit/test_eval_page_spans.py`](tests/unit/test_eval_page_spans.py), [`tests/integration/test_eval_media_coverage.py`](tests/integration/test_eval_media_coverage.py) |
+| Token-bounded chunks (`chunking="token"`, `max_tokens`) | [`ingest/markdown_node.py`](src/episodic/ingest/markdown_node.py) (`_token_pieces`, `_add_token_chunks`) | [`tests/unit/test_eval_token_chunks.py`](tests/unit/test_eval_token_chunks.py), [`tests/integration/test_eval_media_coverage.py`](tests/integration/test_eval_media_coverage.py) |
+| EntRAG row-to-manifest and domain layout | [`eval/entrag.py`](src/episodic/eval/entrag.py) (`entrag_manifest_from_records`) | [`tests/unit/test_entrag_adapter.py`](tests/unit/test_entrag_adapter.py), [`tests/integration/test_entrag_corpus.py`](tests/integration/test_entrag_corpus.py), [`tests/integration/test_eval_media_coverage.py`](tests/integration/test_eval_media_coverage.py) |
+| Dynamic API registry and graph links | [`eval/registry.py`](src/episodic/eval/registry.py) (`load_dynamic_sources`, `registry_covering`) | [`tests/integration/test_eval_registry.py`](tests/integration/test_eval_registry.py), [`tests/integration/test_eval_media_coverage.py`](tests/integration/test_eval_media_coverage.py) |
+| Versioned compile, load, fingerprint, and ingest cost | [`eval/corpus.py`](src/episodic/eval/corpus.py) (`ensure_eval_corpus`, `_fingerprint`) | [`tests/integration/test_eval_corpus.py`](tests/integration/test_eval_corpus.py), [`tests/integration/test_eval_media_coverage.py`](tests/integration/test_eval_media_coverage.py) |
+
+Decision owners: chunk size comes from `max_tokens` passed to `ensure_eval_corpus`/`add_markdown_file` in [`ingest/markdown_node.py`](src/episodic/ingest/markdown_node.py). Walk limits, model-call budgets, and the 1-second/10-second latency classes live in [`search/context.py`](src/episodic/search/context.py) (`DEPTH_CAP`, `NODE_CAP`, `CALL_BUDGET`, `COOPERATIVE_CALL_BUDGET`, `_latency_class`). Eval version fingerprints live in [`eval/corpus.py`](src/episodic/eval/corpus.py) (`_fingerprint`).
+
+Run the media/domain coverage suite (offline, no model calls):
+
+```bash
+uv run --extra dev pytest \
+  tests/integration/test_eval_media_coverage.py \
+  tests/unit/test_eval_page_spans.py \
+  tests/unit/test_eval_token_chunks.py \
+  tests/unit/test_entrag_adapter.py \
+  tests/integration/test_entrag_corpus.py \
+  tests/integration/test_eval_registry.py \
+  tests/integration/test_eval_corpus.py -q
+```
+
 ---
 
 ## CLI Usage (`episodic`)
