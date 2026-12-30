@@ -23,7 +23,7 @@ from episodic.model.types import EDGE_TYPES, Edge, HotNode, Provenance
 _SKIP = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build"}
 OnExistsMode = Literal["error", "refresh", "overwrite"]
 _ON_EXISTS_MODES = frozenset({"error", "refresh", "overwrite"})
-FolderIngestMode = Literal["markdown", "code", "multimodal"]
+FolderIngestMode = Literal["markdown"]
 _SUPPORTED_FOLDER_INGEST_MODES = frozenset({"markdown"})
 
 
@@ -110,7 +110,7 @@ def ingest_folder(
     edge_type: str = "contains",
 ) -> dict[str, Any]:
     """Refresh the folder skeleton when needed, ingest every file for ``mode``, save once."""
-    if mode not in _SUPPORTED_FOLDER_INGEST_MODES:
+    if not isinstance(mode, str) or mode not in _SUPPORTED_FOLDER_INGEST_MODES:
         raise ValueError(f"unknown ingest mode: {mode}")
     from episodic.ingest.markdown_node import _attach_to_folder, add_markdown_file
 
@@ -194,7 +194,6 @@ def ingest_folder_markdown(
     folder: Path,
     name: str,
     *,
-    mode: FolderIngestMode = "markdown",
     registry: Path | None = None,
     on_exists: OnExistsMode = "refresh",
     edge_type: str = "contains",
@@ -203,7 +202,7 @@ def ingest_folder_markdown(
     return ingest_folder(
         folder,
         name,
-        mode=mode,
+        mode="markdown",
         registry=registry,
         on_exists=on_exists,
         edge_type=edge_type,
