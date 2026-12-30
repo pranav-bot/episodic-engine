@@ -253,7 +253,10 @@ def context_search_cmd(
     strategy: str | None = typer.Option(
         None,
         "--strategy",
-        help="Optional strategy: algorithmic_walk (default) or system_one_hop_choice",
+        help=(
+            "Optional strategy: algorithmic_walk (default). system_one_hop_choice and "
+            "cooperative_walk need a configured adapter."
+        ),
     ),
 ) -> None:
     """Search one contains subtree and print ranked documents, then package counts."""

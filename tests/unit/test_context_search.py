@@ -1045,3 +1045,240 @@ def test_missing_root_fails_before_ranking_runs(monkeypatch):
 
     monkeypatch.undo()
     assert graph.get_payload(runbook.id) == b"BODY-39-HIDDEN"
+
+
+def test_cooperative_walk_without_an_adapter_fails():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+
+    with pytest.raises(ContextSearchError, match="cooperative walk needs a model"):
+        context_search(graph, root.id, "goal", strategy="cooperative_walk")
+
+
+def test_cooperative_walk_skips_the_model_on_an_unambiguous_chain():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    child = graph.add_node(node("child"))
+    grandchild = graph.add_node(node("grandchild"))
+    link(graph, root, child, "contains")
+    link(graph, child, grandchild, "contains")
+
+    class FailIfCalled:
+        def choose(self, node_id, question, choices):
+            raise AssertionError("adapter should not be called on an unambiguous chain")
+
+    package = context_search(
+        graph,
+        root.id,
+        "goal",
+        strategy="cooperative_walk",
+        adapter=FailIfCalled(),
+    )
+
+    assert package.strategy == "cooperative_walk"
+    assert {item.id for item in package.nodes} == {root.id, child.id, grandchild.id}
+    assert package.model_call_count == 0
+
+
+def _capped_branch_graph():
+    graph = MemoryGraph()
+    root = graph.add_node(HotNode("root", "directory", "root", Provenance("root", None)))
+    slow_branch = graph.add_node(
+        HotNode("a-branch", "directory", "A branch", Provenance("a", None))
+    )
+    guided_branch = graph.add_node(
+        HotNode("z-branch", "directory", "Z branch", Provenance("z", None))
+    )
+    target = graph.add_node(HotNode("target", "document", "Target", Provenance("target", None)))
+    link(graph, root, slow_branch, "contains")
+    link(graph, root, guided_branch, "contains")
+    link(graph, guided_branch, target, "contains")
+    for index in range(1997):
+        child = graph.add_node(
+            HotNode(f"a-child-{index:04d}", "file", f"child {index}", Provenance("a", None))
+        )
+        link(graph, slow_branch, child, "contains")
+    return graph, root, target
+
+
+def test_cooperative_walk_skips_the_model_when_the_algorithmic_walk_fits():
+    graph = MemoryGraph()
+    root = graph.add_node(HotNode("root", "directory", "root", Provenance("root", None)))
+    first = graph.add_node(HotNode("doc-a", "document", "A", Provenance("a.md", None)))
+    second = graph.add_node(HotNode("doc-b", "document", "B", Provenance("b.md", None)))
+    link(graph, root, first, "contains")
+    link(graph, root, second, "contains")
+
+    class FailIfCalled:
+        def choose(self, node_id, question, choices):
+            raise AssertionError("adapter should not be called when the walk fits")
+
+    package = context_search(
+        graph,
+        root.id,
+        "goal",
+        strategy="cooperative_walk",
+        adapter=FailIfCalled(),
+    )
+
+    assert package.strategy == "cooperative_walk"
+    assert {item.id for item in package.nodes} == {root.id, first.id, second.id}
+    assert package.model_call_count == 0
+
+
+def test_cooperative_walk_prioritizes_the_system_one_branch_under_the_node_cap():
+    graph, root, target = _capped_branch_graph()
+    baseline = context_search(graph, root.id, "find target")
+
+    class PreferGuidedBranch:
+        def __init__(self):
+            self.calls = 0
+
+        def choose(self, node_id, question, choices):
+            self.calls += 1
+            return HopDecision(
+                probabilities={
+                    choice.edge_id: 0.9
+                    for choice in choices
+                    if choice.other_id == "z-branch"
+                },
+                stop_score=0.1,
+            )
+
+    adapter = PreferGuidedBranch()
+    guided = context_search(
+        graph,
+        root.id,
+        "find target",
+        strategy="cooperative_walk",
+        adapter=adapter,
+    )
+
+    assert target.id not in {item.id for item in baseline.nodes}
+    assert target.id in {item.id for item in guided.nodes}
+    assert adapter.calls == 1
+    assert guided.model_call_count == 1
+    assert guided.strategy == "cooperative_walk"
+
+
+def test_cooperative_walk_stop_keeps_the_algorithmic_package_and_stops_spending():
+    graph, root, _target = _capped_branch_graph()
+    baseline = context_search(graph, root.id, "goal")
+
+    class AlwaysStop:
+        def __init__(self):
+            self.calls = 0
+
+        def choose(self, node_id, question, choices):
+            self.calls += 1
+            return HopDecision(probabilities={}, stop_score=1.0)
+
+    adapter = AlwaysStop()
+    package = context_search(
+        graph,
+        root.id,
+        "goal",
+        strategy="cooperative_walk",
+        adapter=adapter,
+    )
+
+    assert adapter.calls == 1
+    assert package.model_call_count == 1
+    assert package.nodes == baseline.nodes
+    assert package.interior_edges == baseline.interior_edges
+    assert package.boundary_edges == baseline.boundary_edges
+
+
+def test_cooperative_walk_adapter_failure_does_not_fall_back():
+    graph, root, _target = _capped_branch_graph()
+
+    class Broken:
+        def choose(self, node_id, question, choices):
+            raise RuntimeError("adapter down")
+
+    with pytest.raises(ContextSearchError, match="model call failed"):
+        context_search(
+            graph,
+            root.id,
+            "goal",
+            strategy="cooperative_walk",
+            adapter=Broken(),
+        )
+
+
+def test_cooperative_walk_does_not_spend_calls_for_a_depth_cap_only(monkeypatch):
+    graph = MemoryGraph()
+    root = graph.add_node(HotNode("root", "directory", "root", Provenance("root", None)))
+    leaf = graph.add_node(HotNode("z-leaf", "document", "Leaf", Provenance("z.md", None)))
+    link(graph, root, leaf, "contains")
+    current = root
+    ids = []
+    for index in range(6):
+        child = graph.add_node(
+            HotNode(f"a-{index}", "document", f"Doc {index}", Provenance("a.md", None))
+        )
+        link(graph, current, child, "contains")
+        current = child
+        ids.append(child.id)
+
+    class FailIfCalled:
+        def choose(self, node_id, question, choices):
+            raise AssertionError("depth-cap truncation cannot be improved by branch priority")
+
+    package = context_search(
+        graph,
+        root.id,
+        "goal",
+        strategy="cooperative_walk",
+        adapter=FailIfCalled(),
+    )
+
+    assert package.strategy == "cooperative_walk"
+    assert package.model_call_count == 0
+    assert ids[-1] not in {item.id for item in package.nodes}
+    assert leaf.id in {item.id for item in package.nodes}
+
+
+def test_cooperative_walk_stops_after_the_call_budget(monkeypatch):
+    monkeypatch.setattr("episodic.search.context.NODE_CAP", 10)
+    graph = MemoryGraph()
+    root = graph.add_node(HotNode("root", "directory", "root", Provenance("root", None)))
+    for branch in range(4):
+        child = graph.add_node(
+            HotNode(f"branch-{branch}", "directory", f"Branch {branch}", Provenance("b", None))
+        )
+        link(graph, root, child, "contains")
+        for index in range(4):
+            grandchild = graph.add_node(
+                HotNode(
+                    f"branch-{branch}-child-{index}",
+                    "file",
+                    f"File {index}",
+                    Provenance("b", None),
+                )
+            )
+            link(graph, child, grandchild, "contains")
+
+    class FollowAll:
+        def __init__(self):
+            self.calls = 0
+
+        def choose(self, node_id, question, choices):
+            self.calls += 1
+            return HopDecision(
+                probabilities={choice.edge_id: 0.9 for choice in choices if choice.inside},
+                stop_score=0.1,
+            )
+
+    adapter = FollowAll()
+    package = context_search(
+        graph,
+        root.id,
+        "goal",
+        strategy="cooperative_walk",
+        adapter=adapter,
+    )
+
+    assert adapter.calls == 3
+    assert package.model_call_count == 3
+    assert package.strategy == "cooperative_walk"

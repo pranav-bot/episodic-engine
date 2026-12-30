@@ -16,10 +16,12 @@ from episodic.model.types import EDGE_TYPES, HotNode, Provenance
 
 ALGORITHMIC_WALK = "algorithmic_walk"
 SYSTEM_ONE_HOP_CHOICE = "system_one_hop_choice"
+COOPERATIVE_WALK = "cooperative_walk"
 DEPTH_CAP = 5
 NODE_CAP = 2000
 BEAM_WIDTH = 3
 CALL_BUDGET = 8
+COOPERATIVE_CALL_BUDGET = 3
 RANKED_DOCUMENT_CAP = 20
 
 
@@ -103,10 +105,17 @@ def context_search(
     if graph is None:
         raise ContextSearchError("context graph is missing")
     question = _require_non_empty_text(question, "question is empty")
-    if strategy not in (None, ALGORITHMIC_WALK, SYSTEM_ONE_HOP_CHOICE):
+    if strategy not in (
+        None,
+        ALGORITHMIC_WALK,
+        SYSTEM_ONE_HOP_CHOICE,
+        COOPERATIVE_WALK,
+    ):
         raise ContextSearchError("strategy is unknown")
     if strategy == SYSTEM_ONE_HOP_CHOICE and adapter is None:
         raise ContextSearchError("system one hop choice needs a model")
+    if strategy == COOPERATIVE_WALK and adapter is None:
+        raise ContextSearchError("cooperative walk needs a model")
     allowed_edge_types = _allowed_edge_types(edge_types)
     now = clock or time.perf_counter
     started = now()
@@ -123,8 +132,23 @@ def context_search(
             graph, root_id, search_question, adapter, members, allowed_edge_types
         )
         strategy_name = SYSTEM_ONE_HOP_CHOICE
+    elif strategy == COOPERATIVE_WALK:
+        nodes, interior, boundary, hit_node_cap = _algorithmic_walk(
+            graph, root_id, members, allowed_edge_types
+        )
+        calls = 0
+        if hit_node_cap:
+            priority, calls = _system_one_guidance(
+                graph, root_id, search_question, adapter, members, allowed_edge_types
+            )
+            nodes, interior, boundary, _ = _algorithmic_walk(
+                graph, root_id, members, allowed_edge_types, priority=priority
+            )
+        strategy_name = COOPERATIVE_WALK
     else:
-        nodes, interior, boundary = _algorithmic_walk(graph, root_id, members, allowed_edge_types)
+        nodes, interior, boundary, _ = _algorithmic_walk(
+            graph, root_id, members, allowed_edge_types
+        )
         calls = 0
         strategy_name = ALGORITHMIC_WALK
     ranked_documents = _rank_documents(graph, members, question)
@@ -256,23 +280,106 @@ def _incident(
     return found
 
 
-def _algorithmic_walk(graph: MemoryGraph, root_id: str, members: set[str], edge_types: frozenset[str]):
+def _choose_hop(
+    adapter: SystemOneAdapter,
+    node_id: str,
+    question: str,
+    choices: tuple[IncidentChoice, ...],
+) -> HopDecision:
+    try:
+        return adapter.choose(node_id, question, choices)
+    except ContextSearchError:
+        raise
+    except Exception as exc:
+        raise ContextSearchError("model call failed") from exc
+
+
+def _ordered_incident(
+    graph: MemoryGraph,
+    node_id: str,
+    members: set[str],
+    edge_types: frozenset[str],
+    preferred: tuple[str, ...],
+) -> list[tuple[str, str, str, bool]]:
+    found = _incident(graph, node_id, members, edge_types)
+    if not preferred:
+        return found
+    rank = {other_id: index for index, other_id in enumerate(preferred)}
+    return sorted(
+        found,
+        key=lambda item: (rank.get(item[1], len(rank)), item[0], item[2], item[1]),
+    )
+
+
+def _system_one_guidance(
+    graph: MemoryGraph,
+    root_id: str,
+    question: str,
+    adapter: SystemOneAdapter,
+    members: set[str],
+    edge_types: frozenset[str],
+) -> tuple[dict[str, tuple[str, ...]], int]:
+    """Ask System One only at ambiguous nodes to prioritize branches under the walk caps."""
+    priority: dict[str, tuple[str, ...]] = {}
+    queue = [root_id]
+    visited = {root_id}
+    calls = 0
+    while queue and calls < COOPERATIVE_CALL_BUDGET:
+        current = queue.pop(0)
+        choices = _choices(graph, current, members, edge_types)
+        unvisited = [choice for choice in choices if choice.inside and choice.other_id not in visited]
+        if not unvisited:
+            priority[current] = ()
+            continue
+        if len(unvisited) == 1:
+            chosen = unvisited
+        else:
+            decision = _choose_hop(adapter, current, question, choices)
+            calls += 1
+            chosen = [
+                choice
+                for choice in _taken(decision, choices)
+                if choice.other_id not in visited
+            ][:BEAM_WIDTH]
+        priority[current] = tuple(choice.other_id for choice in chosen)
+        for choice in chosen:
+            if choice.other_id not in visited:
+                visited.add(choice.other_id)
+                queue.append(choice.other_id)
+    return priority, calls
+
+
+def _algorithmic_walk(
+    graph: MemoryGraph,
+    root_id: str,
+    members: set[str],
+    edge_types: frozenset[str],
+    *,
+    priority: Mapping[str, tuple[str, ...]] | None = None,
+):
     nodes = [graph.nodes[root_id]]
     depth_of = {root_id: 0}
     interior: list[InteriorEdge] = []
     boundary: list[BoundaryEdge] = []
     seen: set[tuple[str, str, str]] = set()
     queue = [root_id]
+    hit_node_cap = False
     while queue:
         current = queue.pop(0)
         depth = depth_of[current]
-        for kind, other_id, direction, inside in _incident(graph, current, members, edge_types):
+        preferred = priority.get(current, ()) if priority else ()
+        for kind, other_id, direction, inside in _ordered_incident(
+            graph, current, members, edge_types, preferred
+        ):
             source_id, target_id = (current, other_id) if direction == "out" else (other_id, current)
             if not inside:
                 boundary.append(BoundaryEdge(kind, current, other_id))
                 continue
             if other_id not in depth_of:
-                if depth + 1 > DEPTH_CAP or len(nodes) >= NODE_CAP:
+                if depth + 1 > DEPTH_CAP:
+                    continue
+                if len(nodes) >= NODE_CAP:
+                    hit_node_cap = True
                     continue
                 depth_of[other_id] = depth + 1
                 nodes.append(graph.nodes[other_id])
@@ -285,7 +392,7 @@ def _algorithmic_walk(graph: MemoryGraph, root_id: str, members: set[str], edge_
     nodes.sort(key=lambda item: (depth_of[item.id], item.id))
     interior.sort(key=lambda edge: (edge.destination_depth, edge.source_id, edge.type, edge.target_id))
     boundary.sort(key=lambda edge: (edge.inside_id, edge.type, edge.outside_id))
-    return tuple(nodes), tuple(interior), tuple(boundary)
+    return tuple(nodes), tuple(interior), tuple(boundary), hit_node_cap
 
 
 def _choices(
@@ -337,12 +444,7 @@ def _system_one_walk(
                 continue
             expanded.add(node_id)
             choices = _choices(graph, node_id, members, edge_types)
-            try:
-                decision = adapter.choose(node_id, question, choices)
-            except ContextSearchError:
-                raise
-            except Exception as exc:
-                raise ContextSearchError("model call failed") from exc
+            decision = _choose_hop(adapter, node_id, question, choices)
             calls += 1
             for choice in choices:
                 if not choice.inside:

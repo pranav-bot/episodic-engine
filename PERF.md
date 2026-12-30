@@ -77,6 +77,66 @@ the existing fast path:
 The side-store hot load is already under 1 ms, so no second hot file is added.
 These measurements are local microbenchmark results, not a CI latency budget.
 
+## Strategy comparison: algorithmic walk, System One hop choice, cooperative walk
+
+`run_context_search_benchmark` compares all three strategies on the same
+benchmark graph, root, and fixed questions. `cooperative_walk` runs the
+zero-call algorithmic walk first. If the walk fits under the depth and node
+caps, it returns that package with zero model calls. If a cap truncates the
+walk, System One is asked only at ambiguous nodes (at most 3 calls) to choose
+which branches get the node budget first, then the algorithmic walk runs again
+with those branches first. It calls no model when a node has one unvisited
+choice, and when System One returns a stop score the algorithmic package still
+fills the bounded context without more calls.
+
+Measured with the deterministic `follow_inside` adapter on the synthetic
+benchmark graph (`documents=12`, 3 fixed tasks, 5 iterations, warm process):
+
+| Strategy | Mean recall | Total model calls | p50 (ms) | p95 (ms) |
+|---|---:|---:|---:|---:|
+| `algorithmic_walk` | 1.000 | 0 | 0.144 | 0.152 |
+| `system_one_hop_choice` | 0.000 | 65 | 0.076 | 0.086 |
+| `cooperative_walk` | 1.000 | 0 | 0.145 | 0.222 |
+
+The cooperative walk saved all 65 model calls (100.0%) against System One hop
+choice on this fixture and matched the algorithmic walk's recall (1.000),
+because this fixture fits under the caps and needs no model guidance. When a
+cap binds, `cooperative_walk` spends up to 3 System One calls to prioritize
+branches and may return a different bounded slice than the plain algorithmic
+walk (covered by the node-cap unit test). The adapter is in-process and does no
+network work, so model-call time is near zero in this table; with a real router
+each avoided call also avoids that call's latency.
+
+Run the comparison assertions:
+
+```bash
+uv run --extra dev pytest tests/unit/test_context_search_benchmark.py -q
+```
+
+Run the 10k scale gate (it carries the `benchmark` marker):
+
+```bash
+uv run --extra dev pytest tests/unit/test_context_search_benchmark.py -q -m benchmark -o addopts=''
+```
+
+Print fresh samples with the public runner (counts and recall are
+deterministic; timings vary run to run):
+
+```bash
+uv run python - <<'PY'
+import tempfile
+from pathlib import Path
+from episodic.search.benchmark import run_context_search_benchmark
+
+work = Path(tempfile.mkdtemp(prefix="episodic-strategy-compare-"))
+report = run_context_search_benchmark(work, documents=12, iterations=5)
+print(report["strategies"]["algorithmic_walk"])
+print(report["strategies"]["system_one_hop_choice"])
+print(report["strategies"]["cooperative_walk"])
+print(report["comparison"])
+PY
+```
+
 ## Eval corpus ingest
 
 `ensure_eval_corpus` writes `ingest_cost.json` beside each corpus version. The

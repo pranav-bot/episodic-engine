@@ -79,7 +79,7 @@ Beyond CLI/MCP, the package exposes library APIs for harnesses and benchmarks:
 
 | API | Purpose |
 |---|---|
-| [`context_search`](src/episodic/search/context.py) | One ordinary-language question → one bounded [`ContextPackage`](src/episodic/search/context.py) (`algorithmic_walk` or `system_one_hop_choice`; optional [`LayaSystemOneAdapter`](src/episodic/search/laya.py)) |
+| [`context_search`](src/episodic/search/context.py) | One ordinary-language question → one bounded [`ContextPackage`](src/episodic/search/context.py) (`algorithmic_walk`, `system_one_hop_choice`, or `cooperative_walk`; optional [`LayaSystemOneAdapter`](src/episodic/search/laya.py)) |
 | [`ensure_benchmark_graph`](src/episodic/search/benchmark_graph.py) | Deterministic synthetic context graph versions + labeled questions for latency/search regression |
 | [`run_context_search_benchmark`](src/episodic/search/benchmark.py) | Offline timing report over a benchmark graph version |
 | [`ensure_eval_corpus`](src/episodic/eval/corpus.py) | Procedural compile of a Markdown tree + eval manifest → versioned graph outside the user registry, with [`ingest_cost`](src/episodic/eval/corpus.py) metadata (`model_calls` must stay zero on the default path) |
@@ -99,7 +99,7 @@ Inspect all commands with `uv run episodic --help`.
 | `episodic ingest-node --source F.md --name N [--type T]` | Parse a Markdown file into a `document` node + heading `chunk` nodes |
 | `episodic link --name N --source A --target B --type T` | Add a typed edge (`contains`, `imports`, `calls`, `references`, `describes`) |
 | `episodic neighbors --name N --node ID [--edge-type T] [--direction out\|in]` | Print one-hop neighbor IDs and labels without reading payloads |
-| `episodic context-search --name N --root-id ID --question Q [--strategy S]` | Search one subtree and print ranked documents, then package counts (read-only) |
+| `episodic context-search --name N --root-id ID --question Q [--strategy S]` | Search one subtree and print ranked documents, then package counts (read-only; `algorithmic_walk` default; the CLI does not configure a System One adapter, so `system_one_hop_choice` and `cooperative_walk` return an error) |
 | `episodic merge-graphs --into A --from B` | Merge graph `B` into `A` non-destructively and report clashes added by this merge |
 | `episodic delete-node --name N --node ID [--no-cascade] [--yes]` | Confirm and delete a node, its edges/payload, and optionally unreferenced child chunks |
 | `episodic clean-graphs [--dry-run] [--yes]` | Preview or confirm pruning stale registry entries and unregistered folders under `~/.episodic/graphs/` |
