@@ -760,6 +760,39 @@ def test_locators_count_toward_the_score():
     assert [(hit.id, hit.score, hit.rank) for hit in package.ranked_documents] == [(index.id, 3, 1)]
 
 
+def test_a_describes_linked_chunk_gives_no_credit_to_the_document():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    guide = graph.add_node(document("guide", "docs/guide.md"))
+    heading = graph.add_node(chunk("section 39", "docs/guide.md"))
+    link(graph, root, guide, "contains")
+    link(graph, guide, heading, "describes")
+
+    package = context_search(graph, root.id, "where is section 39 mentioned")
+
+    assert [item.id for item in package.nodes] == [root.id, guide.id]
+    assert [(edge.type, edge.inside_id, edge.outside_id) for edge in package.boundary_edges] == [
+        ("describes", guide.id, heading.id)
+    ]
+    assert package.ranked_documents == ()
+
+
+def test_a_references_edge_to_another_documents_chunk_gives_no_credit():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    alpha = graph.add_node(document("alpha", "docs/alpha.md"))
+    design = graph.add_node(document("design", "docs/design.md"))
+    heading = graph.add_node(chunk("section 39", "docs/design.md"))
+    link(graph, root, alpha, "contains")
+    link(graph, root, design, "contains")
+    link(graph, design, heading, "contains")
+    link(graph, alpha, heading, "references")
+
+    package = context_search(graph, root.id, "where is section 39 mentioned")
+
+    assert [(hit.id, hit.score) for hit in package.ranked_documents] == [(design.id, 2)]
+
+
 def test_matching_folds_case_in_the_question_and_the_labels():
     graph = MemoryGraph()
     root = graph.add_node(node("root"))

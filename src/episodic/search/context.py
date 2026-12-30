@@ -195,7 +195,8 @@ def _question_terms(question: str) -> tuple[str, ...]:
 
 
 def _document_chunks(graph: MemoryGraph, document_id: str) -> list[HotNode]:
-    return [graph.nodes[nid] for nid in graph.neighbors(document_id) if graph.nodes[nid].type == "chunk"]
+    chunk_ids = graph.neighbors(document_id, edge_type="contains", direction="out")
+    return [graph.nodes[nid] for nid in chunk_ids if graph.nodes[nid].type == "chunk"]
 
 
 def _document_texts(graph: MemoryGraph, document: HotNode) -> tuple[str, ...]:
