@@ -146,6 +146,37 @@ def test_overwrite_removes_owned_context_files_but_skips_symlinked_context_dir(t
     assert preserved.is_file()
 
 
+def test_create_context_graph_overwrite_drops_stale_token_ledger_entries(tmp_path):
+    from episodic.ingest.tokens import load_ingest_tokens, record_ingest_tokens
+
+    folder = tmp_path / "repo"
+    folder.mkdir()
+    kept = folder / "kept.py"
+    kept.write_text("pass\n", encoding="utf-8")
+    removed = folder / "removed.py"
+    removed.write_text("pass\n", encoding="utf-8")
+    registry = tmp_path / "home" / "graphs.json"
+
+    summary = create_context_graph(folder, "App", registry=registry)
+    graph_path = Path(summary["path"])
+    kept_id = node_id("file", str(kept.resolve()), kept.name)
+    removed_id = node_id("file", str(removed.resolve()), removed.name)
+    record_ingest_tokens(graph_path, {kept_id: 5, removed_id: 7})
+
+    removed.unlink()
+    create_context_graph(folder, "App", registry=registry, on_exists="overwrite")
+    tokens = load_ingest_tokens(graph_path)
+    assert tokens.graph_tokens == 5
+    assert dict(tokens.nodes) == {kept_id: 5}
+
+    kept.unlink()
+    create_context_graph(folder, "App", registry=registry, on_exists="overwrite")
+    tokens = load_ingest_tokens(graph_path)
+    assert tokens.graph_tokens == 0
+    assert dict(tokens.nodes) == {}
+    assert not (graph_path.parent / "ingest_tokens.json").exists()
+
+
 def test_ingest_folder_markdown_overwrite_removes_owned_context_files(tmp_path):
     folder = tmp_path / "repo"
     folder.mkdir()
