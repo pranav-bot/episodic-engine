@@ -26,8 +26,9 @@ packages = ["src/episodic"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
-addopts = "-m 'not benchmark and not ingest_cost'"
+addopts = "-m 'not benchmark and not ingest_cost and not open_rag_bench'"
 markers = [
     "benchmark: full-size context search benchmark, off the default run",
     "ingest_cost: repeat the eval ingest fixture to refresh the PERF.md baseline, off the default run",
+    "open_rag_bench: opt-in full Open RAG Bench run against a local dataset copy, off the default run",
 ]

@@ -1,0 +1,20 @@
+{
+  "q-quantum": {
+    "doc_id": "doc-quantum",
+    "section_id": 1
+  },
+  "q-exoplanet": {
+    "doc_id": "doc-exoplanet",
+    "section_id": 2
+  },
+  "q-garden": [
+    {
+      "doc_id": "doc-gardening",
+      "section_id": 1
+    },
+    {
+      "doc_id": "doc-cooking",
+      "section_id": 0
+    }
+  ]
+}

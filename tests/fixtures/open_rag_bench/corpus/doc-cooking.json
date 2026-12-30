@@ -1,0 +1,21 @@
+{
+  "id": "doc-cooking",
+  "title": "Sourdough Baking",
+  "abstract": "A starter culture leavens bread.",
+  "authors": ["Fixture Author"],
+  "categories": ["food"],
+  "sections": [
+    {
+      "section_id": 0,
+      "text": "#### Abstract\n\nA starter culture leavens bread.",
+      "tables": {},
+      "images": {}
+    },
+    {
+      "section_id": 1,
+      "text": "## Starter\n\nFeed the starter flour and water before baking.",
+      "tables": {},
+      "images": {}
+    }
+  ]
+}
