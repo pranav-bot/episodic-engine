@@ -745,3 +745,16 @@ def test_the_root_counts_when_itself_a_document():
     package = context_search(graph, root.id, "section 39")
 
     assert [(hit.id, hit.score, hit.rank) for hit in package.ranked_documents] == [(root.id, 2, 1)]
+
+
+def test_locators_count_toward_the_score():
+    graph = MemoryGraph()
+    root = graph.add_node(node("root"))
+    index = graph.add_node(document("index", "docs/index.md", "section 39"))
+    intro = graph.add_node(chunk("intro", "docs/index.md", "mentioned"))
+    link(graph, root, index, "contains")
+    link(graph, index, intro, "contains")
+
+    package = context_search(graph, root.id, "section 39 mentioned")
+
+    assert [(hit.id, hit.score, hit.rank) for hit in package.ranked_documents] == [(index.id, 3, 1)]

@@ -198,7 +198,14 @@ def _document_chunks(graph: MemoryGraph, document_id: str) -> list[HotNode]:
 
 
 def _document_texts(graph: MemoryGraph, document: HotNode) -> tuple[str, ...]:
-    return tuple(chunk.label for chunk in _document_chunks(graph, document.id))
+    texts = [document.label]
+    if document.provenance_ref.locator is not None:
+        texts.append(document.provenance_ref.locator)
+    for chunk in _document_chunks(graph, document.id):
+        texts.append(chunk.label)
+        if chunk.provenance_ref.locator is not None:
+            texts.append(chunk.provenance_ref.locator)
+    return tuple(texts)
 
 
 def _document_score(graph: MemoryGraph, document: HotNode, terms: tuple[str, ...]) -> int:
