@@ -142,18 +142,22 @@ never downloads it.
   excluded) with the same ranking rule and ranked-document cap.
 - Latency is the 50 timed `context_search` calls in milliseconds, with p50/p95
   using the nearest-rank rule.
+- The measurement renders under a fixed work directory in the system temp dir
+  by default, so document/chunk node ids and node-id tie breaks stay stable and
+  recall is reproducible across runs. Latency still varies slightly between
+  runs.
 
 ### Measurement
 
 | Metric | @1 | @5 | @20 |
 |---|---:|---:|---:|
-| Product `ranked_documents` recall | 0.36 (18/50) | 0.62 (31/50) | 0.74 (37/50) |
+| Product `ranked_documents` recall | 0.38 (19/50) | 0.60 (30/50) | 0.72 (36/50) |
 | Cold-text diagnostic recall | 0.64 (32/50) | 0.84 (42/50) | 1.00 (50/50) |
 
-Cold section text hits 14, 11, and 13 more queries than the hot-label product
+Cold section text hits 13, 12, and 14 more queries than the hot-label product
 rank at 1, 5, and 20 respectively.
 
-Search latency over 50 queries: p50 27.857 ms, p95 37.269 ms. These are local
+Search latency over 50 queries: p50 27.752 ms, p95 38.486 ms. These are local
 measurement results, not a CI latency budget.
 
 Reproduce against a local copy of the dataset:
