@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -210,19 +210,8 @@ def _stamp_registry_nodes(
             if source.registry_id is None or source.registry_id not in linked_ids or not task.root_id:
                 updated.append(source)
                 continue
-            updated.append(
-                ResolvedSource(source.filename, (source.registry_id,), source.resolution, source.registry_id)
-            )
-        stamped.append(
-            ResolvedEvalTask(
-                task.id,
-                tuple(updated),
-                task.question,
-                task.root_id,
-                task.relevant_ids,
-                task.distractor_ids,
-            )
-        )
+            updated.append(replace(source, node_ids=(source.registry_id,)))
+        stamped.append(replace(task, sources=tuple(updated)))
     return tuple(stamped)
 
 
@@ -241,17 +230,8 @@ def _drop_stale_api_node_ids(
             if kept == source.node_ids:
                 sources.append(source)
             else:
-                sources.append(ResolvedSource(source.filename, kept, source.resolution, source.registry_id))
-        filtered.append(
-            ResolvedEvalTask(
-                task.id,
-                tuple(sources),
-                task.question,
-                task.root_id,
-                task.relevant_ids,
-                task.distractor_ids,
-            )
-        )
+                sources.append(replace(source, node_ids=kept))
+        filtered.append(replace(task, sources=tuple(sources)))
     return tuple(filtered)
 
 
