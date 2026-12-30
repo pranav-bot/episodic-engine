@@ -131,8 +131,9 @@ def payload_store_dir(graph_path: Path) -> Path:
 
 def _payload_path(store: Path, node_id: str) -> Path:
     resolved_store = store.resolve()
-    candidate = (resolved_store / f"{node_id}.json").resolve()
-    if candidate == resolved_store or not candidate.is_relative_to(resolved_store):
+    candidate = store / f"{node_id}.json"
+    resolved = candidate.resolve()
+    if resolved == resolved_store or not resolved.is_relative_to(resolved_store):
         raise ValueError(f"payload id escapes payload store: {node_id}")
     return candidate
 

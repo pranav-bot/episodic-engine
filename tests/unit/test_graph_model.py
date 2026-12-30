@@ -578,6 +578,44 @@ def test_load_graph_skips_payload_symlink_escaping_store(tmp_path):
     assert link.is_symlink()
 
 
+def test_read_payload_rejects_symlink_escaping_store(tmp_path):
+    graph = memory_graph()
+    caller = graph.add_node(hot_node("login", "login"))
+    graph.put_payload(caller.id, b"source bytes")
+    path = tmp_path / "graph.json"
+    save_graph(path, "Code", graph)
+
+    outside = tmp_path / "outside.json"
+    outside.write_text(json.dumps({"text": "outside secret"}), encoding="utf-8")
+    link = path.parent / "payloads" / f"{caller.id}.json"
+    link.unlink()
+    link.symlink_to(outside)
+
+    with pytest.raises(ValueError):
+        read_payload(path, caller.id)
+
+
+def test_save_graph_replaces_symlinked_payload_file_inside_store(tmp_path):
+    graph = memory_graph()
+    caller = graph.add_node(hot_node("login", "login"))
+    callee = graph.add_node(hot_node("check", "check"))
+    graph.put_payload(caller.id, b"source bytes")
+    graph.put_payload(callee.id, b"other bytes")
+    path = tmp_path / "graph.json"
+    save_graph(path, "Code", graph)
+
+    link = path.parent / "payloads" / f"{caller.id}.json"
+    link.unlink()
+    link.symlink_to(path.parent / "payloads" / f"{callee.id}.json")
+
+    graph.put_payload(caller.id, b"new source bytes")
+    save_graph(path, "Code", graph)
+
+    assert not link.is_symlink()
+    assert read_payload(path, caller.id) == b"new source bytes"
+    assert read_payload(path, callee.id) == b"other bytes"
+
+
 def test_ordinary_payload_round_trips_through_save_and_read(tmp_path):
     graph = memory_graph()
     note = graph.add_node(hot_node("ingested note", "note text"))
