@@ -23,6 +23,8 @@ from episodic.model.types import EDGE_TYPES, Edge, HotNode, Provenance
 _SKIP = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build"}
 OnExistsMode = Literal["error", "refresh", "overwrite"]
 _ON_EXISTS_MODES = frozenset({"error", "refresh", "overwrite"})
+FolderIngestMode = Literal["markdown", "code", "multimodal"]
+_SUPPORTED_FOLDER_INGEST_MODES = frozenset({"markdown"})
 
 
 def create_context_graph(
@@ -98,15 +100,18 @@ def create_context_graph(
     }
 
 
-def ingest_folder_markdown(
+def ingest_folder(
     folder: Path,
     name: str,
     *,
+    mode: FolderIngestMode = "markdown",
     registry: Path | None = None,
     on_exists: OnExistsMode = "refresh",
     edge_type: str = "contains",
 ) -> dict[str, Any]:
-    """Refresh the folder skeleton when needed, ingest every Markdown file, save once."""
+    """Refresh the folder skeleton when needed, ingest every file for ``mode``, save once."""
+    if mode not in _SUPPORTED_FOLDER_INGEST_MODES:
+        raise ValueError(f"unknown ingest mode: {mode}")
     from episodic.ingest.markdown_node import _attach_to_folder, add_markdown_file
 
     if on_exists not in _ON_EXISTS_MODES:
@@ -183,6 +188,26 @@ def ingest_folder_markdown(
         "node_count": len(target.nodes),
         "edge_count": len(target.edges),
     }
+
+
+def ingest_folder_markdown(
+    folder: Path,
+    name: str,
+    *,
+    mode: FolderIngestMode = "markdown",
+    registry: Path | None = None,
+    on_exists: OnExistsMode = "refresh",
+    edge_type: str = "contains",
+) -> dict[str, Any]:
+    """Backward-compatible wrapper around :func:`ingest_folder`."""
+    return ingest_folder(
+        folder,
+        name,
+        mode=mode,
+        registry=registry,
+        on_exists=on_exists,
+        edge_type=edge_type,
+    )
 
 
 def _iter_markdown_files(folder: Path) -> list[Path]:
