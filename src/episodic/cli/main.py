@@ -20,6 +20,7 @@ from episodic.graph import (
 )
 from episodic.ingest.markdown_node import ingest_markdown_node
 from episodic.model.document import load_graph
+from episodic.search.context import context_search
 
 app = typer.Typer(
     name="episodic",
@@ -242,6 +243,42 @@ def neighbors_cmd(
     for neighbor_id in neighbor_ids:
         label = graph.nodes[neighbor_id].label
         typer.echo(f"{neighbor_id}\t{label}")
+
+
+@app.command("context-search")
+def context_search_cmd(
+    name: str = typer.Option(..., "--name", help="Registered graph name"),
+    root_id: str = typer.Option(..., "--root-id", "--root", help="Subtree root node id"),
+    question: str = typer.Option(..., "--question", help="Question to search the subtree for"),
+    strategy: str | None = typer.Option(
+        None,
+        "--strategy",
+        help="Optional strategy: algorithmic_walk (default) or system_one_hop_choice",
+    ),
+) -> None:
+    """Search one contains subtree and print ranked documents, then package counts."""
+    try:
+        _graph_name, graph = load_graph(
+            resolve_registered_graph(name), load_payloads=False
+        )
+        package = context_search(graph, root_id, question, strategy=strategy)
+    except (FileNotFoundError, KeyError, OSError, ValueError, json.JSONDecodeError) as exc:
+        typer.secho(str(exc), fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    for hit in package.ranked_documents:
+        locator = "" if hit.provenance.locator is None else hit.provenance.locator
+        typer.echo(
+            f"{hit.rank}\t{hit.score}\t{hit.label}\t{hit.id}\t{hit.type}\t"
+            f"{hit.provenance.source_path}\t{locator}"
+        )
+    typer.echo(
+        f"nodes={len(package.nodes)} interior_edges={len(package.interior_edges)} "
+        f"boundary_edges={len(package.boundary_edges)} "
+        f"ranked_documents={len(package.ranked_documents)} "
+        f"strategy={package.strategy} latency_class={package.latency_class} "
+        f"model_call_count={package.model_call_count} question={package.question}"
+    )
 
 
 @app.command("merge-graphs")

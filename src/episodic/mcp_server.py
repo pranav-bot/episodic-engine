@@ -28,7 +28,8 @@ import episodic.graph as graph_store
 from episodic.ingest.folder import OnExistsMode, create_context_graph, ingest_folder_markdown
 from episodic.ingest.markdown_node import ingest_file_context, ingest_markdown_node
 from episodic.model.document import _encode_payload, load_graph, read_payload
-from episodic.model.types import EDGE_TYPES
+from episodic.model.types import EDGE_TYPES, Provenance
+from episodic.search.context import ContextPackage, ContextSearchError, context_search
 
 _HTTP_TRANSPORT: contextvars.ContextVar[bool] = contextvars.ContextVar("_HTTP_TRANSPORT", default=False)
 _HTTP_WORKSPACE: contextvars.ContextVar[Path | None] = contextvars.ContextVar("_HTTP_WORKSPACE", default=None)
@@ -193,6 +194,45 @@ class GetPayloadResult(TypedDict):
     label: str
     provenance: ProvenanceRecord
     payload: dict[str, str] | None
+
+class ContextNodeRecord(TypedDict):
+    id: str
+    type: str
+    label: str
+    provenance: ProvenanceRecord
+
+
+class InteriorEdgeRecord(TypedDict):
+    type: str
+    source_id: str
+    target_id: str
+    destination_depth: int
+
+
+class BoundaryEdgeRecord(TypedDict):
+    type: str
+    inside_id: str
+    outside_id: str
+
+
+class RankedDocumentRecord(TypedDict):
+    id: str
+    type: str
+    label: str
+    provenance: ProvenanceRecord
+    score: int
+    rank: int
+
+
+class ContextSearchResult(TypedDict):
+    nodes: list[ContextNodeRecord]
+    interior_edges: list[InteriorEdgeRecord]
+    boundary_edges: list[BoundaryEdgeRecord]
+    question: str
+    strategy: str
+    model_call_count: int
+    latency_class: str
+    ranked_documents: list[RankedDocumentRecord]
 
 
 class ConflictRecord(TypedDict):
@@ -468,6 +508,84 @@ def neighbors_tool(
     return {"node": node, "direction": direction, "neighbors": items}
 
 
+def context_search_tool(
+    name: Annotated[str, Field(description=_REGISTERED_GRAPH_NAME_DESCRIPTION)],
+    root_id: Annotated[
+        str,
+        Field(description="Node ID of the subtree root to search from; not a file path."),
+    ],
+    question: Annotated[
+        str,
+        Field(description="Natural-language question; ranked documents match its terms."),
+    ],
+    strategy: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Optional strategy: omit or algorithmic_walk; system_one_hop_choice "
+                "requires a configured server model."
+            )
+        ),
+    ] = None,
+) -> ContextSearchResult:
+    """Read-only context search over one registered graph subtree; returns hot ranked documents."""
+    _graph_name, graph = load_graph(
+        graph_store.resolve_registered_graph(name), load_payloads=False
+    )
+    package = context_search(graph, root_id, question, strategy=strategy)
+    return _context_search_result(package)
+
+
+def _provenance_record(provenance: Provenance) -> ProvenanceRecord:
+    return {"source_path": provenance.source_path, "locator": provenance.locator}
+
+
+def _context_search_result(package: ContextPackage) -> ContextSearchResult:
+    return {
+        "nodes": [
+            {
+                "id": node.id,
+                "type": node.type,
+                "label": node.label,
+                "provenance": _provenance_record(node.provenance_ref),
+            }
+            for node in package.nodes
+        ],
+        "interior_edges": [
+            {
+                "type": edge.type,
+                "source_id": edge.source_id,
+                "target_id": edge.target_id,
+                "destination_depth": edge.destination_depth,
+            }
+            for edge in package.interior_edges
+        ],
+        "boundary_edges": [
+            {
+                "type": edge.type,
+                "inside_id": edge.inside_id,
+                "outside_id": edge.outside_id,
+            }
+            for edge in package.boundary_edges
+        ],
+        "question": package.question,
+        "strategy": package.strategy,
+        "model_call_count": package.model_call_count,
+        "latency_class": package.latency_class,
+        "ranked_documents": [
+            {
+                "id": hit.id,
+                "type": hit.type,
+                "label": hit.label,
+                "provenance": _provenance_record(hit.provenance),
+                "score": hit.score,
+                "rank": hit.rank,
+            }
+            for hit in package.ranked_documents
+        ],
+    }
+
+
 def get_payload_tool(
     name: Annotated[str, Field(description=_REGISTERED_GRAPH_NAME_DESCRIPTION)],
     node: Annotated[
@@ -565,6 +683,8 @@ def delete_node_tool(
 def _error_code(exc: Exception) -> str:
     if isinstance(exc, (graph_store.GraphNotFoundError, FileNotFoundError, KeyError)):
         return "NOT_FOUND"
+    if isinstance(exc, ContextSearchError) and "root is unknown" in str(exc):
+        return "NOT_FOUND"
     if isinstance(exc, _PathEscapeError):
         return "PATH_ESCAPE"
     message = str(exc)
@@ -600,6 +720,8 @@ def _mcp_tool(fn: Callable[..., Any]) -> Callable[..., Any]:
                 ingest_file_tool,
                 delete_node_tool,
             ):
+                hint = " Try list_nodes to find valid node IDs."
+            elif isinstance(exc, ContextSearchError) and "root is unknown" in str(exc):
                 hint = " Try list_nodes to find valid node IDs."
             elif (
                 fn is create_context_graph_tool
@@ -646,6 +768,7 @@ _CREATION_INSTRUCTIONS = (
 )
 _ALL_INSTRUCTIONS = (
     _CREATION_INSTRUCTIONS
+    + "\n- Search: context_search (read-only hot package plus ranked documents)."
     + "\n- Cold/Manage: get_payload; merge_graphs, delete_node, "
     "delete_graph, clean_graphs, engine_version."
 )
@@ -749,6 +872,9 @@ def build_server(
     server.tool(name="neighbors", annotations=read_only)(_mcp_tool(neighbors_tool))
     if tool_profile == "all":
         # creation profile's tool list is fixed by the mcp-sonar contract.
+        server.tool(name="context_search", annotations=read_only)(
+            _mcp_tool(context_search_tool)
+        )
         server.tool(name="engine_version", annotations=read_only)(_mcp_tool(engine_version_tool))
         server.tool(name="get_payload", annotations=read_only)(_mcp_tool(get_payload_tool))
         server.tool(name="merge_graphs")(_mcp_tool(merge_graphs_tool))

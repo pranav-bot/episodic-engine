@@ -434,3 +434,127 @@ def test_create_graph_rejects_duplicate_name_via_cli(monkeypatch, tmp_path):
     registry = json.loads((tmp_path / "home" / ".episodic" / "graphs.json").read_text(encoding="utf-8"))
     assert registry == {"Shared": str((first_dir / "graph.json").resolve())}
 
+
+
+def test_context_search_cli_prints_ranked_documents_then_counts(monkeypatch, tmp_path):
+    from episodic.model import Edge, HotNode, Provenance, edge_id, node_id
+    from episodic.model.document import load_graph, save_graph
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    runner = CliRunner()
+    graph_dir = tmp_path / "knowledge"
+    assert runner.invoke(
+        app, ["create-graph", "--name", "Code", "--directory", str(graph_dir)]
+    ).exit_code == 0
+    graph_name, graph = load_graph(graph_dir / "graph.json")
+    root = graph.add_node(
+        HotNode(
+            node_id("directory", "docs", "docs"),
+            "directory",
+            "docs",
+            Provenance("docs", None),
+        )
+    )
+    runbook = graph.add_node(
+        HotNode(
+            node_id("document", "docs/runbook.md", "runbook.md"),
+            "document",
+            "Runbook",
+            Provenance("docs/runbook.md", None),
+        )
+    )
+    runbook_chunk = graph.add_node(
+        HotNode(
+            node_id("chunk", "docs/runbook.md", "Section 39 mentioned"),
+            "chunk",
+            "Section 39 mentioned",
+            Provenance("docs/runbook.md", "Section 39 mentioned"),
+        )
+    )
+    design = graph.add_node(
+        HotNode(
+            node_id("document", "docs/design.md", "design.md"),
+            "document",
+            "Design",
+            Provenance("docs/design.md", None),
+        )
+    )
+    design_chunk = graph.add_node(
+        HotNode(
+            node_id("chunk", "docs/design.md", "Section 39"),
+            "chunk",
+            "Section 39",
+            Provenance("docs/design.md", "Section 39"),
+        )
+    )
+    for parent, child in (
+        (root, runbook),
+        (root, design),
+        (runbook, runbook_chunk),
+        (design, design_chunk),
+    ):
+        graph.add_edge(
+            Edge(
+                edge_id(parent.id, child.id, "contains"),
+                "contains",
+                parent.id,
+                child.id,
+            )
+        )
+    graph.put_payload(runbook.id, b"SECRET BODY 39")
+    save_graph(graph_dir / "graph.json", graph_name, graph)
+
+    result = runner.invoke(
+        app,
+        [
+            "context-search",
+            "--name",
+            "Code",
+            "--root-id",
+            root.id,
+            "--question",
+            "where is section 39 mentioned",
+        ],
+    )
+
+    assert result.exit_code == 0
+    assert "Runbook" in result.stdout
+    assert "SECRET BODY" not in result.stdout
+    assert result.stdout.index("Runbook") < result.stdout.index("nodes=")
+    assert "ranked_documents=2" in result.stdout
+    assert "strategy=algorithmic_walk" in result.stdout
+    assert "model_call_count=0" in result.stdout
+
+    unknown_strategy = runner.invoke(
+        app,
+        [
+            "context-search",
+            "--name",
+            "Code",
+            "--root-id",
+            root.id,
+            "--question",
+            "section 39",
+            "--strategy",
+            "page_rank",
+        ],
+    )
+    assert unknown_strategy.exit_code == 1
+    assert "strategy is unknown" in unknown_strategy.output
+
+    no_model = runner.invoke(
+        app,
+        [
+            "context-search",
+            "--name",
+            "Code",
+            "--root",
+            root.id,
+            "--question",
+            "section 39",
+            "--strategy",
+            "system_one_hop_choice",
+        ],
+    )
+    assert no_model.exit_code == 1
+    assert "system one hop choice needs a model" in no_model.output
