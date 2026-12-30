@@ -56,6 +56,14 @@ Context-search scale checks (offline, synthetic benchmark graph):
 uv run --extra dev pytest tests/unit/test_context_search_benchmark.py -q -m benchmark -o addopts=''
 ```
 
+Open RAG Bench opt-in (uses a local copy of `vectara/open_ragbench`; never downloaded by the default suite; point the dir at the dataset root or its `pdf/arxiv/` directory):
+
+```bash
+EPISODIC_OPEN_RAG_BENCH_DIR=/path/to/open_ragbench \
+EPISODIC_OPEN_RAG_BENCH_REVISION=<revision> \
+uv run --extra dev pytest tests/unit/test_open_rag_bench.py -q -m open_rag_bench -o addopts=''
+```
+
 ## Cross-repository graph-creation CI
 
 The `.github/workflows/episodic-ci.yml` workflow is the sole CI pipeline for testing Episodic Engine through mcp-sonar. Its first job runs the full Episodic test suite and CLI help checks. After it passes, a second job installs both projects in separate locked environments, runs mcp-sonar's full test suite, then checks creation-profile schemas, graph creation, Markdown and file ingestion, refresh/link preservation, neighbor lookup, and expected error codes over stdio. The Sonar JSON report is uploaded as a workflow artifact, including when the integration fails.

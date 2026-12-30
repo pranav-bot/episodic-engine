@@ -9,7 +9,11 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from benchmarks.open_rag_bench import load_open_rag_slice, run_open_rag_bench
+from benchmarks.open_rag_bench import (
+    load_open_rag_slice,
+    resolve_open_rag_bench_env,
+    run_open_rag_bench,
+)
 from episodic.graph import registry_path
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "open_rag_bench"
@@ -108,3 +112,86 @@ def test_loader_rejects_missing_and_malformed_files(tmp_path: Path):
     (slice_dir / "qrels.json").write_text('{"q-quantum": {"doc_id": "doc-quantum"}}', encoding="utf-8")
     with pytest.raises(ValueError, match="qrels missing for query: q-exoplanet"):
         load_open_rag_slice(slice_dir)
+
+
+def test_opt_in_gate_reports_missing_dataset_dir(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("EPISODIC_OPEN_RAG_BENCH_DIR", raising=False)
+    monkeypatch.delenv("EPISODIC_OPEN_RAG_BENCH_REVISION", raising=False)
+    env = resolve_open_rag_bench_env()
+    assert env.dataset_dir is None
+    assert env.revision is None
+
+    monkeypatch.setenv("EPISODIC_OPEN_RAG_BENCH_DIR", "   ")
+    monkeypatch.setenv("EPISODIC_OPEN_RAG_BENCH_REVISION", "")
+    env = resolve_open_rag_bench_env()
+    assert env.dataset_dir is None
+    assert env.revision is None
+
+
+def test_opt_in_gate_resolves_local_dataset_dir_and_revision(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    dataset = tmp_path / "open_ragbench"
+    monkeypatch.setenv("EPISODIC_OPEN_RAG_BENCH_DIR", str(dataset))
+    monkeypatch.setenv("EPISODIC_OPEN_RAG_BENCH_REVISION", "hf-sha")
+
+    env = resolve_open_rag_bench_env()
+
+    assert env.dataset_dir == dataset
+    assert env.revision == "hf-sha"
+
+
+def test_report_records_dataset_and_revision_from_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    monkeypatch.setenv("EPISODIC_OPEN_RAG_BENCH_REVISION", "env-sha")
+
+    report = run_open_rag_bench(FIXTURE, work_dir=tmp_path / "work")
+
+    assert report["dataset"] == "vectara/open_ragbench"
+    assert report["revision"] == "env-sha"
+
+
+def test_report_revision_argument_wins_over_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    monkeypatch.setenv("EPISODIC_OPEN_RAG_BENCH_REVISION", "env-sha")
+
+    report = run_open_rag_bench(FIXTURE, revision="arg-sha", work_dir=tmp_path / "work")
+
+    assert report["dataset"] == "vectara/open_ragbench"
+    assert report["revision"] == "arg-sha"
+
+
+def test_report_revision_defaults_to_unknown_without_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    monkeypatch.delenv("EPISODIC_OPEN_RAG_BENCH_REVISION", raising=False)
+
+    report = run_open_rag_bench(FIXTURE, work_dir=tmp_path / "work")
+
+    assert report["revision"] == "unknown"
+
+
+def test_limit_bounds_questions_to_positive_slice(tmp_path: Path):
+    report = run_open_rag_bench(FIXTURE, revision="limited", limit=1, work_dir=tmp_path / "work")
+
+    assert len(report["results"]) == 1
+    assert report["results"][0]["question_id"] == "q-quantum"
+    assert report["dataset"] == "vectara/open_ragbench"
+
+
+@pytest.mark.parametrize("bad_limit", [0, -1, True, "2", 1.5])
+def test_limit_rejects_non_positive_integer(tmp_path: Path, bad_limit):
+    with pytest.raises(ValueError, match="positive integer"):
+        run_open_rag_bench(FIXTURE, limit=bad_limit, work_dir=tmp_path / "work")
+
+
+@pytest.mark.open_rag_bench
+def test_opt_in_local_open_rag_bench_run(tmp_path: Path):
+    env = resolve_open_rag_bench_env()
+    if env.dataset_dir is None:
+        pytest.skip(
+            "set EPISODIC_OPEN_RAG_BENCH_DIR to a local copy of vectara/open_ragbench "
+            "(dataset root or pdf/arxiv) to run the full Open RAG Bench benchmark; "
+            "optionally set EPISODIC_OPEN_RAG_BENCH_REVISION"
+        )
+
+    report = run_open_rag_bench(env.dataset_dir, revision=env.revision, work_dir=tmp_path / "work", limit=5)
+
+    assert report["dataset"] == "vectara/open_ragbench"
+    assert report["revision"] == (env.revision or "unknown")
+    assert report["results"]
+    assert len(report["results"]) <= 5

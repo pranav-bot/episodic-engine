@@ -8,8 +8,10 @@ the MCP server, CLI, or context search. It consumes a local Open RAG Bench slice
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -19,7 +21,25 @@ from episodic.model import node_id
 from episodic.search.context import context_search
 
 DATASET_NAME = "vectara/open_ragbench"
+OPEN_RAG_BENCH_DIR_ENV = "EPISODIC_OPEN_RAG_BENCH_DIR"
+OPEN_RAG_BENCH_REVISION_ENV = "EPISODIC_OPEN_RAG_BENCH_REVISION"
 _SLICE_SUBDIR = ("pdf", "arxiv")
+
+
+@dataclass(frozen=True)
+class OpenRagBenchEnv:
+    dataset_dir: Path | None
+    revision: str | None
+
+
+def resolve_open_rag_bench_env(env: Mapping[str, str] | None = None) -> OpenRagBenchEnv:
+    """Resolve the opt-in local dataset directory and revision from the environment."""
+    source = os.environ if env is None else env
+    raw_dir = (source.get(OPEN_RAG_BENCH_DIR_ENV) or "").strip()
+    raw_revision = (source.get(OPEN_RAG_BENCH_REVISION_ENV) or "").strip()
+    dataset_dir = Path(raw_dir).expanduser() if raw_dir else None
+    revision = raw_revision or None
+    return OpenRagBenchEnv(dataset_dir=dataset_dir, revision=revision)
 
 
 @dataclass(frozen=True)
@@ -86,29 +106,39 @@ def render_document_markdown(document: OpenRagDocument) -> str:
 def run_open_rag_bench(
     dataset_dir: Path,
     *,
-    revision: str = "unknown",
+    revision: str | None = None,
     work_dir: Path | None = None,
     chunking: str = "heading",
     max_tokens: int | None = None,
+    limit: int | None = None,
 ) -> dict[str, Any]:
     """Build a context graph from a slice, score context search recall, return a report."""
-    if not isinstance(revision, str):
+    if revision is not None and not isinstance(revision, str):
         raise ValueError("Open RAG Bench revision must be a string")
+    if limit is not None and (
+        isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0
+    ):
+        raise ValueError("Open RAG Bench limit must be a positive integer")
+    resolved_revision = revision
+    if resolved_revision is None:
+        resolved_revision = resolve_open_rag_bench_env().revision or "unknown"
     if work_dir is None:
         with tempfile.TemporaryDirectory(prefix="episodic-open-rag-bench-") as temporary:
             return _run(
                 Path(dataset_dir),
-                revision=revision,
+                revision=resolved_revision,
                 work_root=Path(temporary),
                 chunking=chunking,
                 max_tokens=max_tokens,
+                limit=limit,
             )
     return _run(
         Path(dataset_dir),
-        revision=revision,
+        revision=resolved_revision,
         work_root=Path(work_dir),
         chunking=chunking,
         max_tokens=max_tokens,
+        limit=limit,
     )
 
 
@@ -119,8 +149,10 @@ def _run(
     work_root: Path,
     chunking: str,
     max_tokens: int | None,
+    limit: int | None,
 ) -> dict[str, Any]:
     slice_ = load_open_rag_slice(dataset_dir)
+    questions = slice_.questions[:limit] if limit is not None else slice_.questions
     root = work_root.resolve()
     corpus_dir = root / "corpus"
     versions_dir = root / "versions"
@@ -147,7 +179,7 @@ def _run(
     )
 
     results: list[dict[str, Any]] = []
-    for question in slice_.questions:
+    for question in questions:
         package = context_search(corpus.graph, corpus.root_id, question.query)
         ranked_doc_ids = []
         for ranked in package.ranked_documents:
