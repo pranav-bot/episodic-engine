@@ -168,6 +168,32 @@ def test_refresh_preserves_hand_added_note_and_link(tmp_path):
     assert refreshed["node_count"] == len(graph.nodes)
 
 
+def test_ingest_folder_markdown_overwrite_drops_stale_token_ledger_entries(tmp_path):
+    from episodic.ingest.tokens import load_ingest_tokens, record_ingest_tokens
+
+    folder = tmp_path / "repo"
+    folder.mkdir()
+    old = folder / "old.md"
+    old.write_text("# Old\n\nOld body.\n", encoding="utf-8")
+    kept = folder / "kept.md"
+    kept.write_text("# Kept\n\nKept body.\n", encoding="utf-8")
+    registry = tmp_path / "home" / "graphs.json"
+
+    summary = ingest_folder_markdown(folder, "Notes", registry=registry)
+    graph_path = Path(summary["path"])
+    _, graph = load_graph(graph_path)
+    old_document = node_id("document", str(old.resolve()), old.name)
+    kept_document = node_id("document", str(kept.resolve()), kept.name)
+    old_chunk = graph.neighbors(old_document, edge_type="contains")[0]
+    record_ingest_tokens(graph_path, {old_document: 6, old_chunk: 2, kept_document: 4})
+
+    old.unlink()
+    ingest_folder_markdown(folder, "Notes", registry=registry, on_exists="overwrite")
+    tokens = load_ingest_tokens(graph_path)
+    assert tokens.graph_tokens == 4
+    assert dict(tokens.nodes) == {kept_document: 4}
+
+
 def test_ingest_folder_markdown_rejects_bad_input_without_writing(tmp_path):
     folder = tmp_path / "repo"
     folder.mkdir()

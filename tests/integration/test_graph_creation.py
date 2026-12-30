@@ -128,6 +128,57 @@ def test_delete_graph_refuses_to_remove_symlinked_working_directory(monkeypatch,
     assert cwd_link.is_symlink()
 
 
+def test_delete_graph_refuses_symlinked_graph_directory_without_changes(tmp_path):
+    target = tmp_path / "target"
+    target.mkdir()
+    graph = create_graph(target, "Knowledge")
+    victim = target / "victim.txt"
+    victim.write_text("keep\n", encoding="utf-8")
+    linked_directory = tmp_path / "linked-graph"
+    linked_directory.symlink_to(target, target_is_directory=True)
+    registry = tmp_path / "home" / ".episodic" / "graphs.json"
+    registry.parent.mkdir(parents=True)
+    registry.write_text(
+        json.dumps({"Knowledge": str(linked_directory / "graph.json")}),
+        encoding="utf-8",
+    )
+    registry_before = registry.read_text(encoding="utf-8")
+
+    with pytest.raises(ValueError, match="symlink"):
+        delete_graph("Knowledge", registry)
+
+    assert registry.read_text(encoding="utf-8") == registry_before
+    assert graph.is_file()
+    assert victim.read_text(encoding="utf-8") == "keep\n"
+    assert linked_directory.is_symlink()
+
+
+def test_delete_graph_refuses_graph_file_resolving_outside_registered_directory(tmp_path):
+    target = tmp_path / "target"
+    target.mkdir()
+    outside_graph = create_graph(target, "Knowledge")
+    victim = target / "victim.txt"
+    victim.write_text("keep\n", encoding="utf-8")
+    graph_dir = tmp_path / "project"
+    graph_dir.mkdir()
+    (graph_dir / "graph.json").symlink_to(outside_graph)
+    registry = tmp_path / "home" / ".episodic" / "graphs.json"
+    registry.parent.mkdir(parents=True)
+    registry.write_text(
+        json.dumps({"Knowledge": str(graph_dir / "graph.json")}),
+        encoding="utf-8",
+    )
+    registry_before = registry.read_text(encoding="utf-8")
+
+    with pytest.raises(ValueError, match="different directory"):
+        delete_graph("Knowledge", registry)
+
+    assert registry.read_text(encoding="utf-8") == registry_before
+    assert outside_graph.is_file()
+    assert victim.read_text(encoding="utf-8") == "keep\n"
+    assert (graph_dir / "graph.json").is_symlink()
+
+
 def test_delete_graph_keeps_a_directory_that_holds_other_files(tmp_path):
     graph = create_graph(tmp_path / "knowledge", "Knowledge")
     extra = graph.parent / "notes.txt"
@@ -578,6 +629,57 @@ def test_list_registered_graphs_counts_legacy_inline_payloads_without_decoding(
 
     assert listed[0][:3] == ("Legacy", legacy_graph.resolve(), 2)
     assert listed[0][3]
+
+
+def test_list_registered_graphs_counts_legacy_inline_payloads_without_materializing(tmp_path):
+    import tracemalloc
+    from datetime import datetime
+
+    from episodic.model import node_id
+
+    legacy_dir = tmp_path / "legacy"
+    legacy_dir.mkdir()
+    legacy_graph = legacy_dir / "graph.json"
+    binary_id = node_id("file", "diagram.bin", "diagram.bin")
+    note_id = node_id("file", "note.txt", "note.txt")
+    large_payload = "x" * (4 * 1024 * 1024)
+    legacy_graph.write_text(
+        json.dumps(
+            {
+                "name": "Legacy",
+                "nodes": [
+                    {
+                        "id": binary_id,
+                        "type": "file",
+                        "label": "diagram.bin",
+                        "provenance": {"source_path": "diagram.bin", "locator": None},
+                    },
+                    {
+                        "id": note_id,
+                        "type": "file",
+                        "label": "note.txt",
+                        "provenance": {"source_path": "note.txt", "locator": None},
+                    },
+                ],
+                "edges": [],
+                "payloads": {binary_id: {"text": large_payload}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    registry = tmp_path / "graphs.json"
+    register_graph(legacy_graph, registry)
+    expected_updated = datetime.fromtimestamp(legacy_graph.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+
+    tracemalloc.start()
+    try:
+        listed = list_registered_graphs(registry)
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert listed == [("Legacy", legacy_graph.resolve(), 2, expected_updated)]
+    assert peak < 1024 * 1024
 
 
 def test_register_graph_leaves_no_temporary_file(tmp_path):
