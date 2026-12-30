@@ -165,12 +165,15 @@ def measure_open_rag_bench_recall(
     resolved_revision = revision
     if resolved_revision is None:
         resolved_revision = resolve_open_rag_bench_env().revision or "unknown"
-    temporary: tempfile.TemporaryDirectory[str] | None = None
+    # Document and chunk node ids fingerprint the rendered Markdown path, and
+    # ranking breaks equal-score ties by node id. A fixed default work root keeps
+    # those ids (and therefore recall) stable across runs on the same machine.
     if work_dir is None:
-        temporary = tempfile.TemporaryDirectory(prefix="episodic-open-rag-bench-")
-        work_root = Path(temporary.name)
+        work_root = Path(tempfile.gettempdir()) / "episodic-open-rag-bench-recall"
+        cleanup_run_root = True
     else:
         work_root = Path(work_dir)
+        cleanup_run_root = False
     try:
         return _measure_recall(
             Path(dataset_dir),
@@ -180,8 +183,8 @@ def measure_open_rag_bench_recall(
             extra_document_count=extra_document_count,
         )
     finally:
-        if temporary is not None:
-            temporary.cleanup()
+        if cleanup_run_root:
+            shutil.rmtree(work_root / "open_rag_bench", ignore_errors=True)
 
 
 def _require_positive_int(value: Any, message: str) -> None:

@@ -3,6 +3,7 @@ import math
 import shutil
 import socket
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -451,8 +452,85 @@ def test_recall_measurement_revision_comes_from_env_or_unknown(
     assert report["revision"] == "unknown"
 
 
+def _write_tied_recall_dataset(root: Path) -> Path:
+    slice_root = root / "pdf" / "arxiv"
+    corpus = slice_root / "corpus"
+    corpus.mkdir(parents=True)
+    queries = {
+        "q-01": {"query": "needle", "type": "extractive", "source": "text"},
+        "q-02": {"query": "staple", "type": "extractive", "source": "text"},
+    }
+    qrels = {
+        "q-01": {"doc_id": "doc-gold-a", "section_id": 0},
+        "q-02": {"doc_id": "doc-gold-b", "section_id": 0},
+    }
+    pdf_urls = {
+        "doc-gold-a": "https://example.invalid/doc-gold-a",
+        "doc-gold-b": "https://example.invalid/doc-gold-b",
+        "doc-extra-a": "https://example.invalid/doc-extra-a",
+        "doc-extra-b": "https://example.invalid/doc-extra-b",
+    }
+    documents = {
+        "doc-gold-a": {
+            "id": "doc-gold-a",
+            "title": "Needle Gold",
+            "sections": [{"text": "#### Notes\n\nneedle body", "tables": {}, "images": {}}],
+        },
+        "doc-extra-a": {
+            "id": "doc-extra-a",
+            "title": "Needle Extra",
+            "sections": [{"text": "#### Notes\n\nneedle body", "tables": {}, "images": {}}],
+        },
+        "doc-gold-b": {
+            "id": "doc-gold-b",
+            "title": "Staple Gold",
+            "sections": [{"text": "#### Notes\n\nstaple body", "tables": {}, "images": {}}],
+        },
+        "doc-extra-b": {
+            "id": "doc-extra-b",
+            "title": "Staple Extra",
+            "sections": [{"text": "#### Notes\n\nstaple body", "tables": {}, "images": {}}],
+        },
+    }
+    (slice_root / "queries.json").write_text(json.dumps(queries), encoding="utf-8")
+    (slice_root / "qrels.json").write_text(json.dumps(qrels), encoding="utf-8")
+    (slice_root / "pdf_urls.json").write_text(json.dumps(pdf_urls), encoding="utf-8")
+    for doc_id, record in documents.items():
+        (corpus / f"{doc_id}.json").write_text(json.dumps(record), encoding="utf-8")
+    return root
+
+
+def test_default_recall_measurement_is_reproducible_across_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    dataset = _write_tied_recall_dataset(tmp_path / "dataset")
+
+    def forbid_random_temp_dir(*args, **kwargs):
+        raise AssertionError(
+            "default recall measurement must use a fixed work directory, not TemporaryDirectory"
+        )
+
+    monkeypatch.setattr(tempfile, "TemporaryDirectory", forbid_random_temp_dir)
+
+    first = measure_open_rag_bench_recall(
+        dataset,
+        revision="fixture-v1",
+        query_count=2,
+        extra_document_count=2,
+    )
+    second = measure_open_rag_bench_recall(
+        dataset,
+        revision="fixture-v1",
+        query_count=2,
+        extra_document_count=2,
+    )
+
+    for key in ("dataset", "revision", "queries", "documents", "product", "cold_text"):
+        assert first[key] == second[key]
+
+
 @pytest.mark.open_rag_bench
-def test_opt_in_local_open_rag_bench_recall_measurement(tmp_path: Path):
+def test_opt_in_local_open_rag_bench_recall_measurement():
     env = resolve_open_rag_bench_env()
     if env.dataset_dir is None:
         pytest.skip(
@@ -464,7 +542,6 @@ def test_opt_in_local_open_rag_bench_recall_measurement(tmp_path: Path):
     report = measure_open_rag_bench_recall(
         env.dataset_dir,
         revision=env.revision,
-        work_dir=tmp_path / "work",
     )
     print(json.dumps(report, indent=2))
 
