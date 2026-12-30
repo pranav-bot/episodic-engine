@@ -351,6 +351,43 @@ def test_driver_writes_only_inside_the_work_dir(tmp_path: Path):
     assert list(work.rglob("graph.json"))
 
 
+def test_benchmark_rejects_symlinked_runner_directory_without_touching_victim(tmp_path: Path):
+    work = tmp_path / "work"
+    work.mkdir()
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    marker = victim / "keep.txt"
+    marker.write_text("keep", encoding="utf-8")
+    (work / "human_usefulness").symlink_to(victim, target_is_directory=True)
+
+    with pytest.raises(ValueError, match="symlink"):
+        run_human_usefulness_benchmark(FIXTURE, work_dir=work)
+
+    assert marker.read_text(encoding="utf-8") == "keep"
+    assert sorted(path.name for path in victim.iterdir()) == ["keep.txt"]
+
+
+def test_default_benchmark_rejects_symlinked_runner_directory_without_touching_victim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    temp_root = tmp_path / "temp"
+    temp_root.mkdir()
+    work_root = temp_root / "episodic-human-usefulness"
+    work_root.mkdir()
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    marker = victim / "keep.txt"
+    marker.write_text("keep", encoding="utf-8")
+    (work_root / "human_usefulness").symlink_to(victim, target_is_directory=True)
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(temp_root))
+
+    with pytest.raises(ValueError, match="symlink"):
+        run_human_usefulness_benchmark(FIXTURE)
+
+    assert marker.read_text(encoding="utf-8") == "keep"
+    assert sorted(path.name for path in victim.iterdir()) == ["keep.txt"]
+
+
 def test_work_dir_must_not_overlap_fixture(tmp_path: Path):
     fixture = _write_fixture(
         tmp_path / "fixture",

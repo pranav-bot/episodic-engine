@@ -95,6 +95,8 @@ def load_open_rag_slice(dataset_dir: Path) -> OpenRagSlice:
     qrels_raw = _read_json(qrels_path, "qrels.json")
     corpus_dir = _require_corpus_dir(root)
     qrels = _normalize_qrels(qrels_raw)
+    _validate_queries_document_ids(queries_raw, corpus_dir=corpus_dir)
+    _validate_qrels_document_paths(corpus_dir, qrels)
     questions = _parse_questions(queries_raw, qrels)
     documents = _parse_corpus(corpus_dir)
     return OpenRagSlice(questions=questions, documents=documents)
@@ -174,6 +176,7 @@ def measure_open_rag_bench_recall(
     else:
         resolved_work_dir = Path(work_dir)
         owns_work_dir = False
+    run_root = _runner_run_root(resolved_work_dir)
     with path_lock(resolved_work_dir):
         try:
             return _measure_recall(
@@ -185,7 +188,7 @@ def measure_open_rag_bench_recall(
             )
         finally:
             if owns_work_dir:
-                shutil.rmtree(resolved_work_dir / "open_rag_bench", ignore_errors=True)
+                shutil.rmtree(run_root, ignore_errors=True)
 
 
 def _require_positive_int(value: Any, message: str) -> None:
@@ -246,7 +249,11 @@ def _measure_recall(
     queries_raw = _read_json(slice_root / "queries.json", "queries.json")
     qrels_raw = _read_json(slice_root / "qrels.json", "qrels.json")
     pdf_urls_raw = _read_json(slice_root / "pdf_urls.json", "pdf_urls.json")
+    corpus_dir = _require_corpus_dir(slice_root)
     qrels = _normalize_qrels(qrels_raw)
+    _validate_queries_document_ids(queries_raw, corpus_dir=corpus_dir)
+    _validate_qrels_document_paths(corpus_dir, qrels)
+    _validate_pdf_urls_document_ids(pdf_urls_raw, corpus_dir=corpus_dir)
     questions = _select_questions(queries_raw, qrels, question_count)
     gold_ids = list(dict.fromkeys(doc_id for question in questions for doc_id in question.relevant_doc_ids))
     extra_ids = _select_extra_document_ids(pdf_urls_raw, gold_ids, extra_document_count)
@@ -413,6 +420,7 @@ def _select_extra_document_ids(
 ) -> list[str]:
     if not isinstance(pdf_urls_raw, dict):
         raise ValueError("Open RAG Bench pdf_urls.json must be a JSON object")
+    _validate_pdf_urls_document_ids(pdf_urls_raw)
     gold_set = set(gold_ids)
     extra = [doc_id for doc_id in pdf_urls_raw if doc_id not in gold_set][:extra_document_count]
     if len(extra) < extra_document_count:
@@ -430,7 +438,7 @@ def _load_selected_documents(
     corpus_dir = _require_corpus_dir(slice_root)
     documents: list[OpenRagDocument] = []
     for doc_id in document_ids:
-        path = corpus_dir / f"{doc_id}.json"
+        path = _corpus_document_path(corpus_dir, doc_id, label="corpus")
         document = _load_document_file(path)
         if document.id != doc_id:
             raise ValueError(
@@ -441,10 +449,93 @@ def _load_selected_documents(
 
 
 def _require_corpus_dir(slice_root: Path) -> Path:
-    corpus_dir = slice_root / "corpus"
+    resolved_slice_root = slice_root.resolve()
+    corpus_dir = resolved_slice_root / "corpus"
     if not corpus_dir.is_dir():
         raise FileNotFoundError(f"Open RAG Bench corpus directory not found: {corpus_dir}")
+    if not corpus_dir.resolve().is_relative_to(resolved_slice_root):
+        raise ValueError(
+            f"Open RAG Bench corpus directory resolves outside dataset directory: {corpus_dir}"
+        )
     return corpus_dir
+
+
+def _validate_document_id(doc_id: Any, *, label: str) -> str:
+    if not isinstance(doc_id, str) or not doc_id.strip():
+        raise ValueError(f"Open RAG Bench {label} document id must be a non-empty string")
+    if (
+        "/" in doc_id
+        or "\\" in doc_id
+        or "\x00" in doc_id
+        or doc_id == "."
+        or ".." in doc_id
+    ):
+        raise ValueError(
+            f"Open RAG Bench {label} document id contains a path separator or traversal: {doc_id!r}"
+        )
+    return doc_id
+
+
+def _corpus_document_path(corpus_dir: Path, doc_id: Any, *, label: str) -> Path:
+    valid_id = _validate_document_id(doc_id, label=label)
+    corpus_root = corpus_dir.resolve()
+    resolved = (corpus_root / f"{valid_id}.json").resolve()
+    if not resolved.is_relative_to(corpus_root):
+        raise ValueError(
+            f"Open RAG Bench document id resolves outside corpus directory: {valid_id!r}"
+        )
+    return resolved
+
+
+def _validate_qrels_document_paths(
+    corpus_dir: Path,
+    qrels: dict[str, tuple[str, ...]],
+) -> None:
+    for doc_ids in qrels.values():
+        for doc_id in doc_ids:
+            _corpus_document_path(corpus_dir, doc_id, label="qrels.json")
+
+
+def _validate_queries_document_ids(
+    queries_raw: Any,
+    *,
+    corpus_dir: Path | None = None,
+) -> None:
+    if not isinstance(queries_raw, dict):
+        return
+    for question_id, record in queries_raw.items():
+        if not isinstance(record, dict):
+            continue
+        label = f"queries.json query {question_id}"
+        for key in ("doc_id", "document_id"):
+            if key not in record:
+                continue
+            doc_id = _validate_document_id(record[key], label=label)
+            if corpus_dir is not None:
+                _corpus_document_path(corpus_dir, doc_id, label=label)
+        for key in ("doc_ids", "document_ids"):
+            if key not in record:
+                continue
+            values = record[key]
+            if not isinstance(values, list):
+                raise ValueError(f"Open RAG Bench {label} {key} must be a list")
+            for value in values:
+                doc_id = _validate_document_id(value, label=label)
+                if corpus_dir is not None:
+                    _corpus_document_path(corpus_dir, doc_id, label=label)
+
+
+def _validate_pdf_urls_document_ids(
+    pdf_urls_raw: Any,
+    *,
+    corpus_dir: Path | None = None,
+) -> None:
+    if not isinstance(pdf_urls_raw, dict):
+        raise ValueError("Open RAG Bench pdf_urls.json must be a JSON object")
+    for doc_id in pdf_urls_raw:
+        valid_id = _validate_document_id(doc_id, label="pdf_urls.json")
+        if corpus_dir is not None:
+            _corpus_document_path(corpus_dir, valid_id, label="pdf_urls.json")
 
 
 def _load_document_file(path: Path) -> OpenRagDocument:
@@ -452,8 +543,21 @@ def _load_document_file(path: Path) -> OpenRagDocument:
     return _parse_document(raw, path)
 
 
+def _runner_run_root(work_dir: Path) -> Path:
+    work_root = Path(work_dir).resolve()
+    run_root = work_root / "open_rag_bench"
+    if run_root.is_symlink():
+        raise ValueError(f"Open RAG Bench runner directory must not be a symlink: {run_root}")
+    resolved = run_root.resolve()
+    if not resolved.is_relative_to(work_root):
+        raise ValueError(
+            f"Open RAG Bench runner directory resolves outside work_dir: {run_root}"
+        )
+    return resolved
+
+
 def _prepare_run_root(work_dir: Path, slice_root: Path) -> Path:
-    run_root = (work_dir.resolve() / "open_rag_bench").resolve()
+    run_root = _runner_run_root(work_dir)
     if (
         run_root == slice_root
         or slice_root.is_relative_to(run_root)
@@ -538,6 +642,7 @@ def _normalize_qrels(raw: Any) -> dict[str, tuple[str, ...]]:
             doc_id = item.get("doc_id")
             if not isinstance(doc_id, str) or not doc_id.strip():
                 raise ValueError(f"Open RAG Bench qrel for {question_id} needs a doc_id")
+            _validate_document_id(doc_id, label="qrels.json")
             if doc_id not in doc_ids:
                 doc_ids.append(doc_id)
         normalized[question_id] = tuple(doc_ids)
@@ -572,6 +677,7 @@ def _question_from_record(
 
 
 def _parse_corpus(corpus_dir: Path) -> tuple[OpenRagDocument, ...]:
+    corpus_root = corpus_dir.resolve()
     paths = sorted(corpus_dir.glob("*.json"))
     if not paths:
         raise ValueError(f"Open RAG Bench corpus has no documents: {corpus_dir}")
@@ -579,6 +685,10 @@ def _parse_corpus(corpus_dir: Path) -> tuple[OpenRagDocument, ...]:
     seen_ids: set[str] = set()
     seen_filenames: set[str] = set()
     for path in paths:
+        if not path.resolve().is_relative_to(corpus_root):
+            raise ValueError(
+                f"Open RAG Bench corpus document path resolves outside corpus directory: {path.name}"
+            )
         document = _load_document_file(path)
         if document.id in seen_ids:
             raise ValueError(f"Open RAG Bench corpus repeats document id: {document.id}")
@@ -597,6 +707,7 @@ def _parse_document(raw: Any, path: Path) -> OpenRagDocument:
     doc_id = raw.get("id")
     if not isinstance(doc_id, str) or not doc_id.strip():
         raise ValueError(f"Open RAG Bench corpus document needs an id: {path}")
+    _validate_document_id(doc_id, label="corpus")
     title = raw.get("title")
     if not isinstance(title, str) or not title.strip():
         raise ValueError(f"Open RAG Bench corpus document {doc_id} needs a title")

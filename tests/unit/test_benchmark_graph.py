@@ -245,6 +245,20 @@ def test_directories_hold_at_most_one_hundred_files(tmp_path: Path):
     )
 
 
+def test_tampered_benchmark_version_fails_fingerprint_check(tmp_path: Path):
+    directory = tmp_path / "bench"
+    version = ensure_benchmark_graph(directory, documents=3)
+    graph_file = directory / version.fingerprint / "graph.json"
+    record = json.loads(graph_file.read_text(encoding="utf-8"))
+    record["nodes"][0]["label"] = "tampered"
+    graph_file.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="fingerprint"):
+        ensure_benchmark_graph(directory, fingerprint=version.fingerprint)
+    with pytest.raises(ValueError, match="fingerprint"):
+        ensure_benchmark_graph(directory, documents=3)
+
+
 def test_missing_questions_file_is_rewritten_without_touching_the_graph(tmp_path: Path):
     directory = tmp_path / "bench"
     version = ensure_benchmark_graph(directory, documents=3)

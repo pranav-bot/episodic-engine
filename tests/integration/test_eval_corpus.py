@@ -7,6 +7,8 @@ import pytest
 
 from episodic.graph import registry_path
 from episodic.eval import ensure_eval_corpus, load_manifest
+from episodic.model import node_id
+from episodic.model.document import load_graph
 
 # Soft ceiling documented in PERF.md. The measured median was 0.774 ms.
 # Tighten it only after a new sample row in that file.
@@ -116,6 +118,60 @@ def test_manifest_change_writes_new_version_and_old_fingerprint_still_loads(tmp_
         fingerprint=first.fingerprint,
     )
     assert len(loaded.tasks) == 3
+
+
+def test_body_edit_creates_a_new_version_with_new_payloads(tmp_path: Path):
+    corpus_root, versions_dir, manifest = _fixture_corpus(tmp_path)
+    first = ensure_eval_corpus(corpus_root, manifest, versions_dir=versions_dir)
+    document_id = node_id("document", str((corpus_root / "docs" / "a.md").resolve()), "a.md")
+
+    (corpus_root / "docs" / "a.md").write_text("# Alpha\n\nChanged body.\n", encoding="utf-8")
+    second = ensure_eval_corpus(corpus_root, manifest, versions_dir=versions_dir)
+
+    assert second.fingerprint != first.fingerprint
+    _first_name, first_graph = load_graph(versions_dir / first.fingerprint / "graph.json")
+    _second_name, second_graph = load_graph(versions_dir / second.fingerprint / "graph.json")
+    assert first_graph.payloads[document_id] == b"# Alpha\n\nOne.\n"
+    assert second_graph.payloads[document_id] == b"# Alpha\n\nChanged body.\n"
+
+
+def test_renamed_markdown_file_creates_a_new_version(tmp_path: Path):
+    corpus_root, versions_dir, manifest = _fixture_corpus(tmp_path)
+    first = ensure_eval_corpus(corpus_root, manifest, versions_dir=versions_dir)
+
+    (corpus_root / "docs" / "a.md").rename(corpus_root / "docs" / "renamed.md")
+    manifest["tasks"][0]["sources"][0]["filename"] = "docs/renamed.md"
+    second = ensure_eval_corpus(corpus_root, manifest, versions_dir=versions_dir)
+
+    assert second.fingerprint != first.fingerprint
+    assert (versions_dir / second.fingerprint / "graph.json").is_file()
+
+
+def test_adding_an_empty_markdown_file_creates_a_new_version(tmp_path: Path):
+    corpus_root, versions_dir, manifest = _fixture_corpus(tmp_path)
+    first = ensure_eval_corpus(corpus_root, manifest, versions_dir=versions_dir)
+
+    (corpus_root / "empty.md").write_text("", encoding="utf-8")
+    second = ensure_eval_corpus(corpus_root, manifest, versions_dir=versions_dir)
+
+    assert second.fingerprint != first.fingerprint
+    assert (versions_dir / second.fingerprint / "graph.json").is_file()
+
+
+def test_tampered_eval_version_fails_fingerprint_check_without_returning_graph(tmp_path: Path):
+    corpus_root, versions_dir, manifest = _fixture_corpus(tmp_path)
+    corpus = ensure_eval_corpus(corpus_root, manifest, versions_dir=versions_dir)
+    document_id = node_id("document", str((corpus_root / "docs" / "a.md").resolve()), "a.md")
+    payload = versions_dir / corpus.fingerprint / "payloads" / f"{document_id}.json"
+    payload.write_text(json.dumps({"text": "# Alpha\n\nTampered.\n"}), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="fingerprint"):
+        ensure_eval_corpus(
+            corpus_root,
+            manifest,
+            versions_dir=versions_dir,
+            fingerprint=corpus.fingerprint,
+        )
 
 
 @pytest.mark.ingest_cost
