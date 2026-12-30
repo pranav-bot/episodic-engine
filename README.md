@@ -151,6 +151,8 @@ Inspect all commands with `uv run episodic --help`.
 | `episodic link --name N --source A --target B --type T` | Add a typed edge (`contains`, `imports`, `calls`, `references`, `describes`) |
 | `episodic neighbors --name N --node ID [--edge-type T] [--direction out\|in]` | Print one-hop neighbor IDs and labels without reading payloads |
 | `episodic context-search --name N --root-id ID --question Q [--strategy S]` | Search one subtree and print ranked documents, then package counts (read-only; `algorithmic_walk` default; the CLI does not configure a System One adapter, so `system_one_hop_choice` and `cooperative_walk` return an error) |
+| `episodic save-epgraph --graph G --file F.epgraph` | Save a graph path or registered graph name as one appended `.epgraph` episode |
+| `episodic load-epgraph --file F.epgraph --directory D [--fingerprint H \| --at TIME]` | Load the latest, a named, or at/before UTC time episode into `D` as a normal `graph.json` + `payloads/` |
 | `episodic merge-graphs --into A --from B` | Merge graph `B` into `A` non-destructively and report clashes added by this merge |
 | `episodic delete-node --name N --node ID [--no-cascade] [--yes]` | Confirm and delete a node, its edges/payload, and optionally unreferenced child chunks |
 | `episodic clean-graphs [--dry-run] [--yes]` | Preview or confirm pruning stale registry entries and unregistered folders under `~/.episodic/graphs/` |

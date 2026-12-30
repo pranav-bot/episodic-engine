@@ -137,6 +137,98 @@ print(report["comparison"])
 PY
 ```
 
+## Context-graph bundle layout measurement
+
+This compares the three layouts on one fixture without changing the live
+`graph.json` layout or the hot-load parser. The live `save_graph`/`load_graph`
+path stays the default.
+
+Fixture: 128 `file` nodes, 127 `contains` edges, and 128 deterministic SHA-256
+payloads of 131,072 bytes each (16 MiB raw total). The same graph is stored as
+(a) the current `graph.json` plus `payloads/` side store, (b) a legacy inline
+`graph.json` carrying base64 bodies, and (c) one `.epgraph` zip with one
+episode. macOS arm64, CPython 3.13.15, OS-cache warm, two warm-up passes, then
+seven timed samples with `time.perf_counter`.
+
+| Layout | Size on disk | Hot load median (range) | Full load median (range) |
+|---|---:|---:|---:|
+| Current files: `graph.json` + `payloads/` | 22,438,267 B (66,555 B hot + 22,371,712 B payloads) | 0.573 ms (0.522–0.631) | 68.087 ms (66.685–72.716) |
+| Inline hot document: base64 bodies inside `graph.json`, hot load leaves them out of the parse | 22,449,149 B | 21.721 ms (19.424–27.640) | 64.637 ms (57.468–66.532) |
+| Packed episode: one `.epgraph` zip with one episode | 16,990,179 B | 1.342 ms (1.102–1.382) | 321.854 ms (304.323–390.065) |
+
+Hot load is structure only (`load_graph(..., load_payloads=False)`); full load
+reads every cold body. For the packed episode, hot load reads the episode's
+`episodes/000000/graph.json` entry from the zip into a temporary file and calls
+the same hot loader; full load is `load_epgraph` writing a destination
+`graph.json` and `payloads/` through the existing save path.
+
+The current files stay the fastest hot load and the default live layout. The
+bundle is smaller than both other layouts (it stores decoded base64 bytes under
+deflate) and is the shareable versioned format, but its full load is slower
+because it decompresses and writes each payload file. No layout becomes the
+default from this measurement.
+
+Reproduce with the committed helpers:
+
+```bash
+uv run python - <<'PY'
+import hashlib, json, statistics, tempfile, time, zipfile
+from pathlib import Path
+from episodic.epgraph import load_epgraph, save_epgraph
+from episodic.model import Edge, HotNode, MemoryGraph, Provenance, edge_id
+from episodic.model.document import _document, _encode_payload, load_graph, save_graph
+
+root = Path(tempfile.mkdtemp(prefix="episodic-layouts-"))
+graph = MemoryGraph()
+nodes = []
+for i in range(128):
+    node = graph.add_node(HotNode(f"{i:064x}", "file", f"file-{i}.md", Provenance(f"src/f{i}.md", None)))
+    nodes.append(node)
+    graph.put_payload(node.id, b"".join(
+        hashlib.sha256(f"epgraph-fixture-{i}-{chunk}".encode()).digest()
+        for chunk in range(4096)
+    ))
+for left, right in zip(nodes, nodes[1:]):
+    graph.add_edge(Edge(edge_id(left.id, right.id, "contains"), "contains", left.id, right.id))
+side = root / "side"
+save_graph(side / "graph.json", "Big", graph)
+inline = root / "inline" / "graph.json"
+inline.parent.mkdir()
+doc = _document("Big", graph)
+doc["payloads"] = {node.id: _encode_payload(graph.get_payload(node.id)) for node in nodes}
+inline.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+bundle = root / "big.epgraph"
+info = save_epgraph(bundle, graph, name="Big")
+
+def timed(fn):
+    for _ in range(2):
+        fn()
+    samples = []
+    for _ in range(7):
+        started = time.perf_counter()
+        fn()
+        samples.append((time.perf_counter() - started) * 1000)
+    return round(statistics.median(samples), 3), (round(min(samples), 3), round(max(samples), 3))
+
+def bundle_hot():
+    with zipfile.ZipFile(bundle) as archive:
+        raw = archive.read("episodes/000000/graph.json")
+    hot = root / "episode-hot.json"
+    hot.write_bytes(raw)
+    load_graph(hot, load_payloads=False)
+
+print("sizes", side.joinpath("graph.json").stat().st_size,
+      sum(path.stat().st_size for path in (side / "payloads").glob("*.json")),
+      inline.stat().st_size, bundle.stat().st_size)
+print("side hot/full", timed(lambda: load_graph(side / "graph.json", load_payloads=False)),
+      timed(lambda: load_graph(side / "graph.json")))
+print("inline hot/full", timed(lambda: load_graph(inline, load_payloads=False)),
+      timed(lambda: load_graph(inline)))
+print("bundle hot", timed(bundle_hot))
+print("bundle full", timed(lambda: load_epgraph(bundle, root / "loaded", fingerprint=info.fingerprint)))
+PY
+```
+
 ## Eval corpus ingest
 
 `ensure_eval_corpus` writes `ingest_cost.json` beside each corpus version. The
