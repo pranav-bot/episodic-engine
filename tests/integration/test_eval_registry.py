@@ -144,3 +144,63 @@ def test_link_registry_adds_references_only_when_asked(tmp_path: Path):
     hybrid = next(task for task in linked.tasks if task.id == "hybrid")
     assert hybrid.sources[1].node_ids == (api_id,)
     assert hybrid.sources[1].resolution == "external_api"
+
+
+def test_link_registry_mixed_rooted_and_rootless_tasks_sharing_one_api(tmp_path: Path):
+    root, manifest = _corpus(tmp_path)
+    root_id = node_id("directory", str(root.resolve()), root.name)
+    api_id = node_id("external_api", "finance_api", "finance_api")
+    manifest["tasks"] = [
+        {"id": "rooted", "sources": [{"filename": "finance_api"}], "root_id": root_id},
+        {"id": "rootless", "sources": [{"filename": "finance_api"}]},
+    ]
+
+    corpus = ensure_eval_corpus(root, manifest, versions_dir=tmp_path / "versions", link_registry=True)
+
+    rooted = next(task for task in corpus.tasks if task.id == "rooted")
+    rootless = next(task for task in corpus.tasks if task.id == "rootless")
+    assert rooted.sources[0].node_ids == (api_id,)
+    assert rooted.sources[0].resolution == "external_api"
+    assert rooted.sources[0].registry_id == api_id
+    assert rootless.sources[0].node_ids == ()
+    assert rootless.sources[0].resolution == "external_api"
+    assert rootless.sources[0].registry_id == api_id
+    assert [node for node in corpus.graph.nodes.values() if node.type == "external_api"] == [
+        corpus.graph.nodes[api_id]
+    ]
+    references = [
+        edge
+        for edge in corpus.graph.edges.values()
+        if edge.type == "references" and edge.target == api_id
+    ]
+    assert len(references) == 1
+    assert references[0].source == root_id
+
+
+def test_link_registry_two_rooted_tasks_sharing_one_api(tmp_path: Path):
+    root, manifest = _corpus(tmp_path)
+    root_id = node_id("directory", str(root.resolve()), root.name)
+    docs_id = node_id("directory", str((root / "docs").resolve()), "docs")
+    api_id = node_id("external_api", "finance_api", "finance_api")
+    manifest["tasks"] = [
+        {"id": "one", "sources": [{"filename": "finance_api"}], "root_id": root_id},
+        {"id": "two", "sources": [{"filename": "finance_api"}], "root_id": docs_id},
+    ]
+
+    corpus = ensure_eval_corpus(root, manifest, versions_dir=tmp_path / "versions", link_registry=True)
+
+    for task_id in ("one", "two"):
+        task = next(item for item in corpus.tasks if item.id == task_id)
+        assert task.sources[0].node_ids == (api_id,)
+        assert task.sources[0].resolution == "external_api"
+        assert task.sources[0].registry_id == api_id
+    assert [node for node in corpus.graph.nodes.values() if node.type == "external_api"] == [
+        corpus.graph.nodes[api_id]
+    ]
+    references = [
+        edge
+        for edge in corpus.graph.edges.values()
+        if edge.type == "references" and edge.target == api_id
+    ]
+    assert {edge.source for edge in references} == {root_id, docs_id}
+    assert len(references) == 2

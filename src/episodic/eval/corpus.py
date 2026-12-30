@@ -92,11 +92,12 @@ def ensure_eval_corpus(
 
     started = time.perf_counter()
     graph, bytes_read, markdown_files = _compile_corpus(corpus_root, chunking, max_tokens)
+    linked_ids: set[str] = set()
     if link_registry:
-        _link_registry(graph, loaded_manifest, covered)
+        linked_ids = _link_registry(graph, loaded_manifest, covered)
     resolved = resolve_manifest(graph, corpus_root, loaded_manifest, covered)
     if link_registry:
-        resolved = _stamp_registry_nodes(resolved, covered)
+        resolved = _stamp_registry_nodes(resolved, linked_ids)
     elapsed = time.perf_counter() - started
     digest = _fingerprint(graph, loaded_manifest, chunking, max_tokens, record, link_registry)
     cost = IngestCost(
@@ -174,7 +175,7 @@ def _registry_key(record: dict[str, object] | None) -> str | None:
     return hashlib.sha256(body.encode()).hexdigest()
 
 
-def _link_registry(graph: MemoryGraph, manifest: EvalManifest, sources: tuple[DynamicSource, ...]) -> None:
+def _link_registry(graph: MemoryGraph, manifest: EvalManifest, sources: tuple[DynamicSource, ...]) -> set[str]:
     if not sources:
         raise ValueError("link_registry requires a dynamic source")
     if not any(task.root_id for task in manifest.tasks):
@@ -195,23 +196,23 @@ def _link_registry(graph: MemoryGraph, manifest: EvalManifest, sources: tuple[Dy
                 graph.add_node(HotNode(entry.id, "external_api", entry.name, Provenance(entry.name, None)))
                 linked.add(entry.id)
             graph.add_edge(Edge(edge_id(task.root_id, entry.id, "references"), "references", task.root_id, entry.id))
+    return linked
 
 
 def _stamp_registry_nodes(
     tasks: tuple[ResolvedEvalTask, ...],
-    sources: tuple[DynamicSource, ...],
+    linked_ids: set[str],
 ) -> tuple[ResolvedEvalTask, ...]:
-    by_name = {item.name: item for item in sources}
     stamped: list[ResolvedEvalTask] = []
     for task in tasks:
         updated: list[ResolvedSource] = []
         for source in task.sources:
-            name = dynamic_source_name(source.filename, by_name)
-            if source.resolution != "external_api" or name is None or not task.root_id:
+            if source.registry_id is None or source.registry_id not in linked_ids or not task.root_id:
                 updated.append(source)
                 continue
-            registry_id = by_name[name].id
-            updated.append(ResolvedSource(source.filename, (registry_id,), "external_api", registry_id))
+            updated.append(
+                ResolvedSource(source.filename, (source.registry_id,), source.resolution, source.registry_id)
+            )
         stamped.append(
             ResolvedEvalTask(
                 task.id,
