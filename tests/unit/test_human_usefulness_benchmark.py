@@ -1,4 +1,5 @@
 import json
+import shutil
 import socket
 import sys
 from pathlib import Path
@@ -12,6 +13,8 @@ if str(REPO_ROOT) not in sys.path:
 import benchmarks.human_usefulness as human_usefulness
 from benchmarks.human_usefulness import (
     FixedTask,
+    bm25_full_text,
+    hot_label_keyword,
     load_fixed_tasks,
     run_human_usefulness_benchmark,
 )
@@ -329,3 +332,155 @@ def test_benchmark_module_is_not_referenced_by_shipped_package():
         text = path.read_text(encoding="utf-8")
         assert "human_usefulness" not in text
         assert "human-usefulness" not in text
+
+
+def test_bm25_full_text_ranks_rare_term_above_common_term():
+    documents = {
+        "alpha": "# Alpha\n\nrare common\n",
+        "beta": "# Beta\n\ncommon\n",
+        "gamma": "# Gamma\n\ncommon\n",
+        "delta": "# Delta\n\ncommon\n",
+    }
+
+    ranked = bm25_full_text(documents, "rare common")
+
+    assert ranked[0] == "alpha"
+    assert ranked == bm25_full_text(documents, "rare common")
+
+
+def test_bm25_full_text_breaks_ties_by_doc_id_deterministically():
+    documents = {"zeta": "# Same\n\nshared\n", "alpha": "# Same\n\nshared\n"}
+
+    first = bm25_full_text(documents, "shared")
+    second = bm25_full_text(documents, "shared")
+
+    assert first == ["alpha", "zeta"]
+    assert first == second
+
+
+def test_hot_label_keyword_matches_only_hot_label_text():
+    labels = {
+        "alpha": ("Alpha Widgets",),
+        "beta": ("Beta Gadgets", "Gadget Details"),
+        "gamma": ("Gamma",),
+    }
+
+    assert hot_label_keyword(labels, "widgets") == ["alpha"]
+    assert hot_label_keyword(labels, "details") == ["beta"]
+    assert hot_label_keyword(labels, "body") == []
+
+
+def test_hot_label_keyword_ignores_cold_body_text(tmp_path: Path):
+    fixture = _write_fixture(
+        tmp_path / "fixture",
+        {
+            "alpha": "# Alpha\n\nwidgets appear only in this cold body\n",
+            "beta": "# Beta Widgets\n\nplain body\n",
+        },
+        [_toy_task("t1", "widgets", ["beta"])],
+    )
+
+    report = run_human_usefulness_benchmark(fixture, work_dir=tmp_path / "work")
+
+    bm25_row = report["baselines"]["bm25_full_text"]["results"][0]
+    hot_row = report["baselines"]["hot_label_keyword"]["results"][0]
+    assert "alpha" in bm25_row["ranked_doc_ids"]
+    assert hot_row["ranked_doc_ids"] == ["beta"]
+
+
+BASELINE_NAMES = {"bm25_full_text", "hot_label_keyword"}
+BASELINE_AGGREGATE_KEYS = {
+    "relevance",
+    "completeness",
+    "recall_at_1",
+    "recall_at_5",
+    "recall_at_20",
+    "unnecessary_context",
+    "tasks",
+    "latency_ms",
+}
+BASELINE_RESULT_KEYS = {
+    "id",
+    "dataset",
+    "relevant_doc_ids",
+    "ranked_doc_ids",
+    "relevance",
+    "completeness",
+    "recall_at_1",
+    "recall_at_5",
+    "recall_at_20",
+    "unnecessary_context",
+}
+EXPECTED_TASKS_PER_DATASET = {
+    "isaacus/legal-rag-bench": 3,
+    "reglab/housing_qa": 1,
+    "reglab/barexam_qa": 2,
+    "onyx-dot-app/EnterpriseRAG-Bench": 5,
+}
+
+
+def test_benchmark_report_includes_baseline_structure(tmp_path: Path):
+    report = run_human_usefulness_benchmark(FIXTURE, work_dir=tmp_path / "work")
+
+    assert set(report["baselines"]) == BASELINE_NAMES
+    for name in BASELINE_NAMES:
+        baseline = report["baselines"][name]
+        assert set(baseline) == {"aggregates", "results"}
+        assert set(baseline["aggregates"]) == set(EXPECTED_TASKS_PER_DATASET)
+        for dataset, aggregate in baseline["aggregates"].items():
+            assert set(aggregate) == BASELINE_AGGREGATE_KEYS
+            assert aggregate["tasks"] == EXPECTED_TASKS_PER_DATASET[dataset]
+            for key in ("relevance", "completeness", "recall_at_1", "recall_at_5", "recall_at_20"):
+                assert 0.0 <= aggregate[key] <= 1.0
+            assert aggregate["unnecessary_context"] >= 0.0
+            assert aggregate["latency_ms"]["p50"] >= 0.0
+            assert aggregate["latency_ms"]["p95"] >= aggregate["latency_ms"]["p50"]
+        assert len(baseline["results"]) == 11
+        for row in baseline["results"]:
+            assert set(row) == BASELINE_RESULT_KEYS
+            assert row["ranked_doc_ids"]
+            for key in ("relevance", "completeness", "recall_at_1", "recall_at_5", "recall_at_20"):
+                assert 0.0 <= row[key] <= 1.0
+
+
+def test_fixture_baselines_find_every_expected_document(tmp_path: Path):
+    report = run_human_usefulness_benchmark(FIXTURE, work_dir=tmp_path / "work")
+
+    for name in BASELINE_NAMES:
+        for aggregate in report["baselines"][name]["aggregates"].values():
+            assert aggregate["completeness"] == 1.0
+
+
+def test_fixture_bm25_ranks_at_least_as_well_as_episodic_at_rank_one(tmp_path: Path):
+    report = run_human_usefulness_benchmark(FIXTURE, work_dir=tmp_path / "work")
+
+    for dataset, aggregate in report["aggregates"].items():
+        bm25 = report["baselines"]["bm25_full_text"]["aggregates"][dataset]
+        assert bm25["recall_at_1"] >= aggregate["recall_at_1"]
+
+
+@pytest.mark.benchmark
+def test_benchmark_scale_with_distractor_documents_meets_latency_bar(tmp_path: Path):
+    fixture = tmp_path / "fixture"
+    shutil.copytree(FIXTURE, fixture)
+    corpus_root = fixture / "corpus"
+    for corpus_dir in sorted(path for path in corpus_root.iterdir() if path.is_dir()):
+        for index in range(1500):
+            (corpus_dir / f"zzq{index:05d}.md").write_text(
+                f"# zzq{index:05d}\n\nzzq filler {index}\n",
+                encoding="utf-8",
+            )
+
+    report = run_human_usefulness_benchmark(fixture, work_dir=tmp_path / "work")
+
+    assert report["passed"] is True
+    assert report["tasks"] == 11
+    assert report["documents"] == 54 + 4 * 1500
+    for dataset, aggregate in report["aggregates"].items():
+        assert aggregate["passed"] is True
+        assert aggregate["completeness"] == 1.0
+        assert aggregate["evidence_quality"] == 1.0
+        assert aggregate["latency_ms"]["p95"] < 1000.0
+    for name in BASELINE_NAMES:
+        for aggregate in report["baselines"][name]["aggregates"].values():
+            assert aggregate["completeness"] == 1.0

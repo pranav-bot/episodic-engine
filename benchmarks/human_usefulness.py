@@ -9,12 +9,15 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import shutil
+import string
 import tempfile
 import time
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 
 from episodic.eval import ensure_eval_corpus
 from episodic.model.types import Provenance
@@ -23,6 +26,12 @@ from episodic.search.context import ALGORITHMIC_WALK, context_search
 DEFAULT_FIXTURE_DIR = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "human_usefulness"
 _RUN_SUBDIR = "human_usefulness"
 _DATASET_FIELDS = ("name", "url", "revision", "license", "corpus")
+_BASELINE_DOCUMENT_CAP = 20
+BM25_K1 = 1.5
+BM25_B = 0.75
+BASELINE_BM25_FULL_TEXT = "bm25_full_text"
+BASELINE_HOT_LABEL_KEYWORD = "hot_label_keyword"
+_BASELINE_NAMES = (BASELINE_BM25_FULL_TEXT, BASELINE_HOT_LABEL_KEYWORD)
 
 
 @dataclass(frozen=True)
@@ -72,10 +81,139 @@ class TaskScore:
 
 
 @dataclass(frozen=True)
+class BaselineScore:
+    id: str
+    dataset: str
+    relevant_doc_ids: tuple[str, ...]
+    ranked_doc_ids: tuple[str, ...]
+    relevance: float
+    completeness: float
+    recall_at_1: bool
+    recall_at_5: bool
+    recall_at_20: bool
+    unnecessary_context: int
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "dataset": self.dataset,
+            "relevant_doc_ids": list(self.relevant_doc_ids),
+            "ranked_doc_ids": list(self.ranked_doc_ids),
+            "relevance": self.relevance,
+            "completeness": self.completeness,
+            "recall_at_1": self.recall_at_1,
+            "recall_at_5": self.recall_at_5,
+            "recall_at_20": self.recall_at_20,
+            "unnecessary_context": self.unnecessary_context,
+        }
+
+
+@dataclass(frozen=True)
 class _Fixture:
     root: Path
     datasets: dict[str, dict[str, str]]
     tasks: tuple[FixedTask, ...]
+
+
+def bm25_full_text(
+    documents: Mapping[str, str],
+    question: str,
+    *,
+    limit: int = _BASELINE_DOCUMENT_CAP,
+) -> list[str]:
+    """Rank document ids with BM25 (k1=1.5, b=0.75) over full Markdown text.
+
+    Document tokens are ``re.findall(r"\\w+", text.casefold())``; question terms
+    follow the product rule (casefold, whitespace split, strip edge punctuation,
+    drop terms shorter than two characters). Ties sort by ascending document id.
+    """
+    terms = _question_terms(question)
+    if not documents or not terms or limit <= 0:
+        return []
+    tokenized = {
+        doc_id: re.findall(r"\w+", text.casefold())
+        for doc_id, text in documents.items()
+    }
+    doc_count = len(tokenized)
+    average_length = sum(len(tokens) for tokens in tokenized.values()) / doc_count
+    if average_length <= 0.0:
+        return []
+    token_sets = {doc_id: set(tokens) for doc_id, tokens in tokenized.items()}
+    doc_freq = {term: sum(1 for tokens in token_sets.values() if term in tokens) for term in terms}
+    idf = {
+        term: math.log(1.0 + (doc_count - count + 0.5) / (count + 0.5))
+        for term, count in doc_freq.items()
+        if count > 0
+    }
+    scored: list[tuple[float, str]] = []
+    for doc_id, tokens in tokenized.items():
+        if not tokens:
+            continue
+        counts = Counter(tokens)
+        length = len(tokens)
+        score = 0.0
+        for term, term_idf in idf.items():
+            frequency = counts.get(term, 0)
+            if frequency == 0:
+                continue
+            denominator = frequency + BM25_K1 * (
+                1.0 - BM25_B + BM25_B * length / average_length
+            )
+            score += term_idf * (frequency * (BM25_K1 + 1.0)) / denominator
+        if score > 0.0:
+            scored.append((score, doc_id))
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return [doc_id for _score, doc_id in scored[:limit]]
+
+
+def hot_label_keyword(
+    labels: Mapping[str, str | Iterable[str]],
+    question: str,
+    *,
+    limit: int = _BASELINE_DOCUMENT_CAP,
+) -> list[str]:
+    """Rank document ids by word-boundary matching over hot label text only.
+
+    ``labels`` maps each document id to its hot label/locator text (or an
+    iterable of them). The score is the number of distinct question terms that
+    match, using the same term rule as ``episodic.search.context``; ties sort
+    by ascending document id and the result is capped at ``limit``.
+    """
+    terms = _question_terms(question)
+    if not terms or limit <= 0:
+        return []
+    patterns = tuple(re.compile(rf"(?<!\w){re.escape(term)}(?!\w)") for term in terms)
+    scored: list[tuple[int, str]] = []
+    for doc_id, raw_labels in labels.items():
+        texts = (raw_labels,) if isinstance(raw_labels, str) else tuple(raw_labels)
+        folded = tuple(str(text).casefold() for text in texts)
+        score = sum(1 for pattern in patterns if any(pattern.search(text) for text in folded))
+        if score > 0:
+            scored.append((score, doc_id))
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return [doc_id for _score, doc_id in scored[:limit]]
+
+
+def _question_terms(question: str) -> tuple[str, ...]:
+    # Mirrors episodic.search.context._question_terms so the hot-label baseline
+    # uses the product's term rule.
+    stripped = (term.strip(string.punctuation) for term in question.casefold().split())
+    return tuple(term for term in dict.fromkeys(stripped) if len(term) >= 2)
+
+
+def _document_hot_texts(graph: Any, document_id: str) -> tuple[str, ...]:
+    node = graph.nodes[document_id]
+    texts = [node.label]
+    if node.provenance_ref.locator is not None:
+        texts.append(node.provenance_ref.locator)
+    for chunk_id in graph.neighbors(document_id, edge_type="contains", direction="out"):
+        chunk = graph.nodes[chunk_id]
+        if chunk.type != "chunk":
+            continue
+        texts.append(chunk.label)
+        if chunk.provenance_ref.locator is not None:
+            texts.append(chunk.provenance_ref.locator)
+    return tuple(text for text in texts if text)
 
 
 def load_fixed_tasks(fixture_dir: Path = DEFAULT_FIXTURE_DIR) -> tuple[FixedTask, ...]:
@@ -212,6 +350,10 @@ def _run_benchmark(fixture: _Fixture, *, work_root: Path) -> dict[str, Any]:
     dataset_order = list(dict.fromkeys(task.dataset for task in fixture.tasks))
     results: list[TaskScore] = []
     aggregates: dict[str, dict[str, Any]] = {}
+    baseline_scores: dict[str, list[BaselineScore]] = {name: [] for name in _BASELINE_NAMES}
+    baseline_aggregates: dict[str, dict[str, dict[str, Any]]] = {
+        name: {} for name in _BASELINE_NAMES
+    }
     documents_total = 0
     for dataset in dataset_order:
         metadata = fixture.datasets[dataset]
@@ -252,18 +394,34 @@ def _run_benchmark(fixture: _Fixture, *, work_root: Path) -> dict[str, Any]:
             versions_dir=dataset_run_dir / "versions",
         )
         node_to_doc_id: dict[str, str] = {}
+        doc_to_node_id: dict[str, str] = {}
         doc_filenames: dict[str, str] = {}
         for resolved_task in corpus.tasks:
             for source in resolved_task.sources:
                 doc_filenames[resolved_task.id] = source.filename
                 for node_id in source.node_ids:
                     node_to_doc_id[node_id] = resolved_task.id
+                    doc_to_node_id.setdefault(resolved_task.id, node_id)
         for doc_id in doc_ids:
-            if doc_id not in doc_filenames:
+            if doc_id not in doc_filenames or doc_id not in doc_to_node_id:
                 raise ValueError(f"human usefulness document did not resolve: {doc_id}")
+
+        doc_texts = {
+            path.stem: path.read_text(encoding="utf-8") for path in fixture_files
+        }
+        doc_hot_texts = {
+            doc_id: _document_hot_texts(corpus.graph, doc_to_node_id[doc_id])
+            for doc_id in doc_ids
+        }
 
         latencies: list[float] = []
         dataset_scores: list[TaskScore] = []
+        dataset_baseline_scores: dict[str, list[BaselineScore]] = {
+            name: [] for name in _BASELINE_NAMES
+        }
+        dataset_baseline_latencies: dict[str, list[float]] = {
+            name: [] for name in _BASELINE_NAMES
+        }
         for task in dataset_tasks:
             started = time.perf_counter()
             package = context_search(
@@ -284,8 +442,24 @@ def _run_benchmark(fixture: _Fixture, *, work_root: Path) -> dict[str, Any]:
             )
             dataset_scores.append(score)
             results.append(score)
+            for name in _BASELINE_NAMES:
+                baseline_started = time.perf_counter()
+                if name == BASELINE_BM25_FULL_TEXT:
+                    ranked = bm25_full_text(doc_texts, task.question)
+                else:
+                    ranked = hot_label_keyword(doc_hot_texts, task.question)
+                baseline_latency_ms = (time.perf_counter() - baseline_started) * 1000.0
+                baseline_score = _score_baseline(task, ranked)
+                dataset_baseline_scores[name].append(baseline_score)
+                dataset_baseline_latencies[name].append(baseline_latency_ms)
+                baseline_scores[name].append(baseline_score)
         documents_total += len(fixture_files)
         aggregates[dataset] = _aggregate(dataset_scores, documents=len(fixture_files), latencies=latencies)
+        for name in _BASELINE_NAMES:
+            baseline_aggregates[name][dataset] = _aggregate_baseline(
+                dataset_baseline_scores[name],
+                latencies=dataset_baseline_latencies[name],
+            )
 
     return {
         "version": 1,
@@ -298,6 +472,13 @@ def _run_benchmark(fixture: _Fixture, *, work_root: Path) -> dict[str, Any]:
         },
         "aggregates": aggregates,
         "results": [score.as_dict() for score in results],
+        "baselines": {
+            name: {
+                "aggregates": baseline_aggregates[name],
+                "results": [score.as_dict() for score in baseline_scores[name]],
+            }
+            for name in _BASELINE_NAMES
+        },
     }
 
 
@@ -408,6 +589,52 @@ def _provenance_resolves(
     if resolved.name != filename:
         return False
     return (fixture_corpus_dir / filename).is_file()
+
+
+def _score_baseline(task: FixedTask, ranked_doc_ids: list[str]) -> BaselineScore:
+    expected = task.relevant_doc_ids
+    expected_set = set(expected)
+    ranked_set = set(ranked_doc_ids)
+    matched = len(ranked_set & expected_set)
+    relevance = matched / len(ranked_doc_ids) if ranked_doc_ids else 0.0
+    completeness = matched / len(expected)
+    return BaselineScore(
+        id=task.id,
+        dataset=task.dataset,
+        relevant_doc_ids=expected,
+        ranked_doc_ids=tuple(ranked_doc_ids),
+        relevance=relevance,
+        completeness=completeness,
+        recall_at_1=any(doc_id in expected_set for doc_id in ranked_doc_ids[:1]),
+        recall_at_5=any(doc_id in expected_set for doc_id in ranked_doc_ids[:5]),
+        recall_at_20=any(doc_id in expected_set for doc_id in ranked_doc_ids[:20]),
+        unnecessary_context=len(ranked_doc_ids) - matched,
+    )
+
+
+def _aggregate_baseline(
+    scores: list[BaselineScore],
+    *,
+    latencies: list[float],
+) -> dict[str, Any]:
+    count = len(scores)
+
+    def mean(values: list[float]) -> float:
+        return sum(values) / count if count else 0.0
+
+    return {
+        "tasks": count,
+        "relevance": mean([score.relevance for score in scores]),
+        "completeness": mean([score.completeness for score in scores]),
+        "recall_at_1": mean([1.0 if score.recall_at_1 else 0.0 for score in scores]),
+        "recall_at_5": mean([1.0 if score.recall_at_5 else 0.0 for score in scores]),
+        "recall_at_20": mean([1.0 if score.recall_at_20 else 0.0 for score in scores]),
+        "unnecessary_context": mean([float(score.unnecessary_context) for score in scores]),
+        "latency_ms": {
+            "p50": _percentile(latencies, 50),
+            "p95": _percentile(latencies, 95),
+        },
+    }
 
 
 def _aggregate(
