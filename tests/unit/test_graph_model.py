@@ -506,6 +506,127 @@ def test_save_graph_removes_stale_payload_files(tmp_path):
     assert not (path.parent / "payloads" / f"{caller.id}.json").exists()
 
 
+def test_save_graph_rejects_payload_id_climbing_out_of_store(tmp_path):
+    graph_dir = tmp_path / "graph"
+    graph_dir.mkdir()
+    path = graph_dir / "graph.json"
+    bad_id = "../../outside"
+    path.write_text(
+        json.dumps(
+            {
+                "name": "Code",
+                "nodes": [
+                    {
+                        "id": bad_id,
+                        "type": "document",
+                        "label": "escape",
+                        "provenance": {"source_path": "notes/escape.md", "locator": None},
+                    }
+                ],
+                "edges": [],
+                "payloads": {bad_id: {"text": "evil"}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    _name, graph = load_graph(path, load_payloads=False)
+
+    with pytest.raises(ValueError) as excinfo:
+        save_graph(path, "Code", graph)
+
+    assert bad_id in str(excinfo.value)
+    assert not (tmp_path / "outside.json").exists()
+    assert not (graph_dir / "payloads").exists()
+
+
+def test_read_payload_rejects_id_climbing_out_of_store(tmp_path):
+    graph_dir = tmp_path / "graph"
+    graph_dir.mkdir()
+    path = graph_dir / "graph.json"
+    path.write_text(
+        json.dumps({"name": "Code", "nodes": [], "edges": [], "payloads": {}}),
+        encoding="utf-8",
+    )
+    (tmp_path / "outside.json").write_text('{"text": "outside"}\n', encoding="utf-8")
+    bad_id = "../../outside"
+
+    with pytest.raises(ValueError) as excinfo:
+        read_payload(path, bad_id)
+
+    assert bad_id in str(excinfo.value)
+
+
+def test_load_graph_skips_payload_symlink_escaping_store(tmp_path):
+    graph = memory_graph()
+    caller = graph.add_node(hot_node("login", "login"))
+    callee = graph.add_node(hot_node("check", "check"))
+    graph.put_payload(caller.id, b"source bytes")
+    graph.put_payload(callee.id, b"other bytes")
+    path = tmp_path / "graph.json"
+    save_graph(path, "Code", graph)
+
+    outside = tmp_path / "outside.json"
+    outside.write_text(json.dumps({"text": "outside secret"}), encoding="utf-8")
+    link = path.parent / "payloads" / f"{caller.id}.json"
+    link.unlink()
+    link.symlink_to(outside)
+
+    _name, loaded = load_graph(path, load_payloads=True)
+
+    assert caller.id not in loaded.payloads
+    assert loaded.payloads == {callee.id: b"other bytes"}
+    assert link.is_symlink()
+
+
+def test_read_payload_rejects_symlink_escaping_store(tmp_path):
+    graph = memory_graph()
+    caller = graph.add_node(hot_node("login", "login"))
+    graph.put_payload(caller.id, b"source bytes")
+    path = tmp_path / "graph.json"
+    save_graph(path, "Code", graph)
+
+    outside = tmp_path / "outside.json"
+    outside.write_text(json.dumps({"text": "outside secret"}), encoding="utf-8")
+    link = path.parent / "payloads" / f"{caller.id}.json"
+    link.unlink()
+    link.symlink_to(outside)
+
+    with pytest.raises(ValueError):
+        read_payload(path, caller.id)
+
+
+def test_save_graph_replaces_symlinked_payload_file_inside_store(tmp_path):
+    graph = memory_graph()
+    caller = graph.add_node(hot_node("login", "login"))
+    callee = graph.add_node(hot_node("check", "check"))
+    graph.put_payload(caller.id, b"source bytes")
+    graph.put_payload(callee.id, b"other bytes")
+    path = tmp_path / "graph.json"
+    save_graph(path, "Code", graph)
+
+    link = path.parent / "payloads" / f"{caller.id}.json"
+    link.unlink()
+    link.symlink_to(path.parent / "payloads" / f"{callee.id}.json")
+
+    graph.put_payload(caller.id, b"new source bytes")
+    save_graph(path, "Code", graph)
+
+    assert not link.is_symlink()
+    assert read_payload(path, caller.id) == b"new source bytes"
+    assert read_payload(path, callee.id) == b"other bytes"
+
+
+def test_ordinary_payload_round_trips_through_save_and_read(tmp_path):
+    graph = memory_graph()
+    note = graph.add_node(hot_node("ingested note", "note text"))
+    graph.put_payload(note.id, b"an ordinary ingested note")
+    path = tmp_path / "graph.json"
+
+    save_graph(path, "Notes", graph)
+
+    assert read_payload(path, note.id) == b"an ordinary ingested note"
+
+
 def test_load_graph_can_skip_payloads_without_losing_graph_structure(tmp_path):
     graph = memory_graph()
     caller = graph.add_node(hot_node("login", "login"))

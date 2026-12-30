@@ -129,17 +129,26 @@ def payload_store_dir(graph_path: Path) -> Path:
     return graph_path.parent / "payloads"
 
 
+def _payload_path(store: Path, node_id: str) -> Path:
+    resolved_store = store.resolve()
+    candidate = store / f"{node_id}.json"
+    resolved = candidate.resolve()
+    if resolved == resolved_store or not resolved.is_relative_to(resolved_store):
+        raise ValueError(f"payload id escapes payload store: {node_id}")
+    return candidate
+
+
 def read_payload(graph_path: Path, node_id: str) -> bytes | None:
     """Read one node's cold body; inline graph.json wins over the side store when both exist."""
+    side_path = _payload_path(payload_store_dir(graph_path), node_id)
     if graph_path.is_file():
         encoded = (json.loads(graph_path.read_text(encoding="utf-8")).get("payloads") or {}).get(
             node_id
         )
         if encoded is not None:
             return _decode_payload(encoded)
-    side = payload_store_dir(graph_path) / f"{node_id}.json"
-    if side.is_file():
-        return _decode_payload(json.loads(side.read_text(encoding="utf-8")))
+    if side_path.is_file():
+        return _decode_payload(json.loads(side_path.read_text(encoding="utf-8")))
     return None
 
 
@@ -154,11 +163,14 @@ def _load_payload_store(graph_path: Path, graph: Any) -> None:
     store = payload_store_dir(graph_path)
     if not store.is_dir():
         return
+    resolved_store = store.resolve()
     for item in store.iterdir():
         if item.suffix != ".json" or item.name.startswith("."):
             continue
         node_id = item.stem
         if node_id not in graph.nodes or node_id in graph.payloads:
+            continue
+        if not item.resolve().is_relative_to(resolved_store):
             continue
         graph.put_payload(node_id, _decode_payload(json.loads(item.read_text(encoding="utf-8"))))
 
@@ -167,11 +179,12 @@ def _sync_payload_store(graph_path: Path, graph: Any) -> None:
     from episodic.graph import write_text_atomic
 
     store = payload_store_dir(graph_path)
+    paths = {node_id: _payload_path(store, node_id) for node_id in graph.payloads}
     store.mkdir(parents=True, exist_ok=True)
     keep = set(graph.payloads)
     for node_id, body in graph.payloads.items():
         write_text_atomic(
-            store / f"{node_id}.json",
+            paths[node_id],
             json.dumps(_encode_payload(body), ensure_ascii=False) + "\n",
         )
     for item in store.iterdir():
