@@ -23,7 +23,12 @@ from typing import Any
 from episodic.eval import ensure_eval_corpus
 from episodic.graph import benchmark_runner_run_root, path_lock
 from episodic.model.types import Provenance
-from episodic.search.context import ALGORITHMIC_WALK, context_search
+from episodic.search.context import (
+    ALGORITHMIC_WALK,
+    SYSTEM_ONE_HOP_CHOICE,
+    SystemOneAdapter,
+    context_search,
+)
 
 DEFAULT_FIXTURE_DIR = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "human_usefulness"
 _RUN_SUBDIR = "human_usefulness"
@@ -272,8 +277,13 @@ def run_human_usefulness_benchmark(
     fixture_dir: Path = DEFAULT_FIXTURE_DIR,
     *,
     work_dir: Path | None = None,
+    adapter: SystemOneAdapter | None = None,
 ) -> dict[str, Any]:
     """Run every fixed task through context search and score the rubric.
+
+    Without an ``adapter`` the search uses the algorithmic walk and makes no
+    model calls. With a ``SystemOneAdapter`` every task uses System One hop
+    choice with that adapter, and the report records the strategy used.
 
     When ``work_dir`` is omitted, the run uses the fixed root
     ``<tempdir>/episodic-human-usefulness`` under a cross-process
@@ -293,7 +303,7 @@ def run_human_usefulness_benchmark(
     run_root = _runner_run_root(work_root)
     with path_lock(work_root):
         try:
-            return _run_benchmark(fixture, work_root=work_root)
+            return _run_benchmark(fixture, work_root=work_root, adapter=adapter)
         finally:
             if work_dir is None:
                 shutil.rmtree(run_root, ignore_errors=True)
@@ -400,7 +410,12 @@ def _runner_run_root(work_root: Path) -> Path:
     return benchmark_runner_run_root(work_root, _RUN_SUBDIR, label="human usefulness")
 
 
-def _run_benchmark(fixture: _Fixture, *, work_root: Path) -> dict[str, Any]:
+def _run_benchmark(
+    fixture: _Fixture,
+    *,
+    work_root: Path,
+    adapter: SystemOneAdapter | None,
+) -> dict[str, Any]:
     run_root = _runner_run_root(work_root)
     if (
         run_root == fixture.root
@@ -410,6 +425,7 @@ def _run_benchmark(fixture: _Fixture, *, work_root: Path) -> dict[str, Any]:
         raise ValueError("Human usefulness work_dir must not overlap the fixture directory")
     if run_root.exists():
         shutil.rmtree(run_root)
+    strategy = SYSTEM_ONE_HOP_CHOICE if adapter is not None else ALGORITHMIC_WALK
 
     dataset_order = list(dict.fromkeys(task.dataset for task in fixture.tasks))
     results: list[TaskScore] = []
@@ -497,7 +513,8 @@ def _run_benchmark(fixture: _Fixture, *, work_root: Path) -> dict[str, Any]:
                 corpus.graph,
                 corpus.root_id,
                 task.question,
-                strategy=ALGORITHMIC_WALK,
+                strategy=strategy,
+                adapter=adapter,
             )
             latency_ms = (time.perf_counter() - started) * 1000.0
             latencies.append(latency_ms)
@@ -529,6 +546,7 @@ def _run_benchmark(fixture: _Fixture, *, work_root: Path) -> dict[str, Any]:
 
     return {
         "version": 1,
+        "strategy": strategy,
         "passed": bool(results) and all(score.passed for score in results),
         "tasks": len(results),
         "documents": documents_total,

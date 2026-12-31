@@ -24,9 +24,39 @@ from benchmarks.human_usefulness import (
 )
 from episodic.graph import registry_path
 from episodic.model import MemoryGraph
-from episodic.search.context import ALGORITHMIC_WALK
+from episodic.search.context import ALGORITHMIC_WALK, SYSTEM_ONE_HOP_CHOICE, HopDecision
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "human_usefulness"
+
+
+class _StopAdapter:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def choose(self, node_id, question, choices):
+        self.calls += 1
+        return HopDecision(probabilities={}, stop_score=1.0)
+
+
+def test_default_benchmark_report_records_algorithmic_walk(tmp_path: Path):
+    report = run_human_usefulness_benchmark(FIXTURE, work_dir=tmp_path / "work")
+
+    assert report["strategy"] == ALGORITHMIC_WALK
+    assert report["model_call_count"] == 0
+
+
+def test_reasoning_adapter_uses_system_one_hop_choice(tmp_path: Path):
+    adapter = _StopAdapter()
+
+    report = run_human_usefulness_benchmark(FIXTURE, work_dir=tmp_path / "work", adapter=adapter)
+
+    assert report["strategy"] == SYSTEM_ONE_HOP_CHOICE
+    assert adapter.calls == report["tasks"]
+    assert report["model_call_count"] == report["tasks"]
+    assert report["passed"] is True
+    for row in report["results"]:
+        assert row["model_call_count"] == 1
+        assert row["passed"] is True
 
 
 def test_load_fixed_tasks_reads_committed_fixture():
