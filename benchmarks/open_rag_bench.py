@@ -24,6 +24,7 @@ from episodic.search.context import (
     ALGORITHMIC_WALK,
     SYSTEM_ONE_HOP_CHOICE,
     SystemOneAdapter,
+    bind_adapter_graph,
     context_search,
     prepare_question_terms,
 )
@@ -227,6 +228,7 @@ def _run_benchmark(
     slice_root = _resolve_slice_root(dataset_dir)
     run_root = _prepare_run_root(work_dir, slice_root)
     corpus, node_to_doc_id = _build_eval_corpus(run_root, slice_.documents)
+    bind_adapter_graph(adapter, corpus.graph)
     strategy = SYSTEM_ONE_HOP_CHOICE if adapter is not None else ALGORITHMIC_WALK
 
     results: list[dict[str, Any]] = []
@@ -290,6 +292,7 @@ def _measure_recall(
 
     run_root = _prepare_run_root(work_dir, slice_root)
     corpus, node_to_doc_id = _build_eval_corpus(run_root, documents)
+    bind_adapter_graph(adapter, corpus.graph)
     strategy = SYSTEM_ONE_HOP_CHOICE if adapter is not None else ALGORITHMIC_WALK
 
     for question in questions:

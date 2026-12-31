@@ -3,6 +3,7 @@ from __future__ import annotations
 import gc
 import json
 import os
+import re
 import socket
 import time
 import warnings
@@ -675,6 +676,51 @@ def test_graph_enrichment_uses_hot_fields_only_and_never_reads_payloads(monkeypa
 
     serialized_requests = json.dumps([req["body"] for req in server.requests])
     assert "SECRET_COLD" not in serialized_requests
+
+
+def test_bind_graph_enriches_criteria_and_state_with_labels_and_paths():
+    graph = MemoryGraph()
+    root = graph.add_node(
+        HotNode(
+            node_id("directory", "src", "src"),
+            "directory",
+            "src",
+            Provenance("src", None),
+        )
+    )
+    child = graph.add_node(
+        HotNode(
+            node_id("file", "src/auth.py", "auth.py"),
+            "file",
+            "auth.py",
+            Provenance("src/auth.py", None),
+        )
+    )
+    link(graph, root, child, "contains")
+
+    def respond(req, handler):
+        alias = next(iter(req["body"]["questions"]["next_hop"]["criteria"]))
+        return (
+            200,
+            {"answers": {"next_hop": {"probabilities": {alias: 0.9}}, "stop": {"noul": 0.1}}},
+            False,
+        )
+
+    with RecordingLayaServer(respond) as server:
+        with LayaSystemOneAdapter(server.base_url) as adapter:
+            adapter.bind_graph(graph)
+            context_search(graph, root.id, "where is auth", adapter=adapter)
+
+    body = server.requests[0]["body"]
+    assert body["state"]["current_node"] == {
+        "type": "directory",
+        "label": "src",
+        "source_path": "src",
+    }
+    criteria = body["questions"]["next_hop"]["criteria"]
+    assert criteria == {"1": "file auth.py at src/auth.py (out contains)"}
+    assert child.id not in json.dumps(body)
+    assert re.search(r"[0-9a-f]{64}", json.dumps(body)) is None
 
 
 def test_graph_enrichment_falls_back_when_node_missing_from_graph():

@@ -144,6 +144,9 @@ class LayaSystemOneAdapter:
             halt_on_model_abstain=halt_on_model_abstain,
         )
 
+    def bind_graph(self, graph: MemoryGraph) -> None:
+        self._graph = graph
+
     def choose(
         self,
         node_id: str,

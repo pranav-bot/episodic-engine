@@ -29,6 +29,7 @@ from episodic.search.context import (
     ALGORITHMIC_WALK,
     SYSTEM_ONE_HOP_CHOICE,
     SystemOneAdapter,
+    bind_adapter_graph,
     context_search,
     prepare_question_terms,
 )
@@ -468,6 +469,7 @@ def _run_benchmark(
             manifest,
             versions_dir=dataset_run_dir / "versions",
         )
+        bind_adapter_graph(adapter, corpus.graph)
         node_to_doc_id: dict[str, str] = {}
         doc_to_node_id: dict[str, str] = {}
         doc_filenames: dict[str, str] = {}

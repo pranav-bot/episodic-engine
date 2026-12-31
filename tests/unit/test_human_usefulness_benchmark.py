@@ -59,6 +59,35 @@ def test_reasoning_adapter_uses_system_one_hop_choice(tmp_path: Path):
         assert row["passed"] is True
 
 
+def test_adapter_receives_each_dataset_graph_before_its_tasks(tmp_path: Path):
+    class BindingAdapter:
+        def __init__(self) -> None:
+            self.events: list[tuple[str, object]] = []
+
+        def bind_graph(self, graph) -> None:
+            self.events.append(("bind", graph))
+
+        def choose(self, node_id, question, choices):
+            self.events.append(("choose", node_id))
+            return HopDecision(probabilities={}, stop_score=1.0)
+
+    adapter = BindingAdapter()
+    report = run_human_usefulness_benchmark(
+        FIXTURE, work_dir=tmp_path / "work", adapter=adapter
+    )
+
+    slugs = [metadata["corpus"] for metadata in report["datasets"].values()]
+    binds = [graph for kind, graph in adapter.events if kind == "bind"]
+    assert len(binds) == len(slugs) == 4
+    assert adapter.events[0][0] == "bind"
+    assert len({id(graph) for graph in binds}) == len(slugs)
+    for graph, slug in zip(binds, slugs):
+        source_paths = [
+            node.provenance_ref.source_path for node in graph.nodes.values()
+        ]
+        assert any(slug in path for path in source_paths)
+
+
 def test_load_fixed_tasks_reads_committed_fixture():
     tasks = load_fixed_tasks(FIXTURE)
 
