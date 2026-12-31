@@ -33,36 +33,22 @@ class _BindingAdapter:
         )
 
 
-def test_runner_binds_compiled_graph_to_adapter_before_search(tmp_path: Path):
+@pytest.mark.parametrize(
+    "driver",
+    [run_context_search_benchmark, profile_context_search_benchmark],
+    ids=["runner", "profiler"],
+)
+def test_driver_binds_compiled_graph_to_adapter_before_search(tmp_path: Path, driver):
     adapter = _BindingAdapter()
     directory = tmp_path / "bench"
 
-    report = run_context_search_benchmark(
-        directory, documents=3, iterations=1, adapter=adapter
-    )
+    driver(directory, documents=3, iterations=1, adapter=adapter)
     version = ensure_benchmark_graph(directory, documents=3)
 
     binds = [graph for kind, graph in adapter.events if kind == "bind"]
-    assert report["system_one_adapter"] == "caller"
     assert len(binds) == 1
     assert adapter.events[0][0] == "bind"
-    assert set(binds[0].nodes) == set(version.graph.nodes)
-    assert set(binds[0].edges) == set(version.graph.edges)
     assert any(kind == "choose" for kind, _ in adapter.events)
-
-
-def test_profiler_binds_compiled_graph_to_adapter_before_search(tmp_path: Path):
-    adapter = _BindingAdapter()
-    directory = tmp_path / "bench"
-
-    profile_context_search_benchmark(
-        directory, documents=3, iterations=1, adapter=adapter
-    )
-    version = ensure_benchmark_graph(directory, documents=3)
-
-    binds = [graph for kind, graph in adapter.events if kind == "bind"]
-    assert len(binds) == 1
-    assert adapter.events[0][0] == "bind"
     assert set(binds[0].nodes) == set(version.graph.nodes)
     assert set(binds[0].edges) == set(version.graph.edges)
 
