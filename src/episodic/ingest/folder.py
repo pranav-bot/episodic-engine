@@ -419,12 +419,6 @@ def _resolve_folder_entry(path: Path, folder: Path) -> Path | None:
     return resolved if resolved.is_relative_to(folder) else None
 
 
-def _is_safe_folder_entry(path: Path, folder: Path) -> Path | None:
-    if path.is_symlink():
-        return None
-    return _resolve_folder_entry(path, folder)
-
-
 def _directory_node(path: Path) -> HotNode:
     resolved = str(path)
     return HotNode(

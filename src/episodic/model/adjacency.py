@@ -16,6 +16,7 @@ class _TrackedPayloads(dict[str, bytes]):
     def __init__(self) -> None:
         super().__init__()
         self.removed: set[str] = set()
+        self.cleared_all = False
 
     def __setitem__(self, key: str, value: bytes) -> None:
         self.removed.discard(key)
@@ -41,9 +42,13 @@ class _TrackedPayloads(dict[str, bytes]):
         return key, value
 
     def update(self, *args: Any, **kwargs: Any) -> None:
-        added_keys = set(dict(*args, **kwargs))
-        super().update(*args, **kwargs)
-        self.removed.difference_update(added_keys)
+        incoming = dict(*args, **kwargs)
+        super().update(incoming)
+        self.removed.difference_update(incoming)
+
+    def __ior__(self, other: Any) -> _TrackedPayloads:
+        self.update(other)
+        return self
 
     def setdefault(self, key: str, default: bytes = b"") -> bytes:
         if key in self:
@@ -53,6 +58,7 @@ class _TrackedPayloads(dict[str, bytes]):
 
     def clear(self) -> None:
         self.removed.update(self)
+        self.cleared_all = True
         super().clear()
 
 
