@@ -18,7 +18,12 @@ class _QuietThreadingHTTPServer(ThreadingHTTPServer):
         return
 
 from episodic.model import Edge, HotNode, MemoryGraph, Provenance, edge_id, node_id
-from episodic.search import ContextSearchError, LayaSystemOneAdapter, context_search
+from episodic.search import (
+    ContextSearchError,
+    IncidentChoice,
+    LayaSystemOneAdapter,
+    context_search,
+)
 
 
 def make_node(name: str) -> HotNode:
@@ -1081,3 +1086,143 @@ def test_halt_on_model_abstain_still_preserves_metadata():
     assert decision.route == "review"
     assert decision.model == "vega"
     assert decision.latency_ms == 12.5
+
+
+def test_choose_bounds_criteria_once_and_reuses_it_for_chars_and_payload(monkeypatch):
+    import episodic.search.laya as laya
+
+    graph = MemoryGraph()
+    root = graph.add_node(make_node("root"))
+    choices = []
+    for index in range(64):
+        child = graph.add_node(
+            HotNode(
+                node_id("file", f"src/pkg_{index}/file.py", f"child_{index}"),
+                "file",
+                f"Child {index} " + "n" * 1_100,
+                Provenance(f"src/pkg_{index}/" + "segment_" * 70 + f"{index}.py", None),
+            )
+        )
+        eid = link(graph, root, child, "contains")
+        choices.append(IncidentChoice(eid, "contains", "out", child.id, True))
+
+    bound_calls = []
+    real_bound = laya._bound_criteria
+
+    def spy(criteria, *args, **kwargs):
+        bound_calls.append(dict(criteria))
+        return real_bound(criteria, *args, **kwargs)
+
+    monkeypatch.setattr(laya, "_bound_criteria", spy)
+
+    def respond(req, handler):
+        criteria = req["body"]["questions"]["next_hop"]["criteria"]
+        return (
+            200,
+            {
+                "answers": {
+                    "next_hop": {"probabilities": {key: 0.05 for key in criteria}},
+                    "stop": {"noul": 0.9},
+                }
+            },
+            False,
+        )
+
+    with RecordingLayaServer(respond) as server:
+        with LayaSystemOneAdapter(server.base_url, graph=graph) as adapter:
+            decision = adapter.choose(root.id, "goal", tuple(choices))
+
+    assert len(bound_calls) == 1
+    received = server.requests[0]["body"]["questions"]["next_hop"]["criteria"]
+    assert len(received) == 64
+    assert len(json.dumps(received, ensure_ascii=False)) <= 45_000
+    assert decision.criteria_chars == len(json.dumps(received, ensure_ascii=False))
+    assert decision.request_chars == len(server.requests[0]["raw_text"].encode("utf-8"))
+    assert set(decision.probabilities) == {choice.edge_id for choice in choices}
+
+
+def test_choose_deduplicates_repeated_edge_ids_and_payload_bytes_are_unchanged():
+    graph = MemoryGraph()
+    root = graph.add_node(
+        HotNode(
+            node_id("directory", "src", "root"),
+            "directory",
+            "root 😀",
+            Provenance("src/root", None),
+        )
+    )
+    child = graph.add_node(
+        HotNode(
+            node_id("file", "src/auth.py", "auth.py"),
+            "file",
+            "auth.py",
+            Provenance("src/auth.py", "L1"),
+        )
+    )
+    root_to_child = link(graph, root, child, "contains")
+    self_loop = link(graph, root, root, "calls")
+    choices = (
+        IncidentChoice(root_to_child, "contains", "out", child.id, True),
+        IncidentChoice(root_to_child, "contains", "in", child.id, True),
+        IncidentChoice(self_loop, "calls", "out", root.id, True),
+        IncidentChoice(self_loop, "calls", "in", root.id, True),
+        IncidentChoice("outside-edge", "calls", "out", "outside", False),
+    )
+
+    def respond(req, handler):
+        return (
+            200,
+            {
+                "answers": {
+                    "next_hop": {"probabilities": {"2": 0.8}},
+                    "stop": {"noul": 0.2},
+                }
+            },
+            False,
+        )
+
+    with RecordingLayaServer(respond) as server:
+        with LayaSystemOneAdapter(server.base_url, graph=graph) as adapter:
+            decision = adapter.choose(root.id, "find auth 😀", choices)
+
+    request = server.requests[0]
+    assert request["body"]["questions"]["next_hop"]["criteria"] == {
+        "1": "file auth.py at src/auth.py (out contains)",
+        "2": "directory root 😀 at src/root (out calls)",
+    }
+    assert decision.probabilities == {self_loop: 0.8}
+    expected_body = {
+        "state": {
+            "question": "find auth 😀",
+            "current_node": {
+                "type": "directory",
+                "label": "root 😀",
+                "source_path": "src/root",
+            },
+        },
+        "questions": {
+            "next_hop": {
+                "type": "choice",
+                "instructions": (
+                    "Select the most relevant incident edge to traverse next for the question. "
+                    "Prefer exact matches on the target type, label, or source path."
+                ),
+                "criteria": {
+                    "1": "file auth.py at src/auth.py (out contains)",
+                    "2": "directory root 😀 at src/root (out calls)",
+                },
+            },
+            "stop": {
+                "type": "noul",
+                "instructions": (
+                    "Should traversal stop now because current_node already answers the question?"
+                ),
+            },
+        },
+    }
+    expected_bytes = json.dumps(expected_body, ensure_ascii=False).encode("utf-8")
+    assert request["raw_text"].encode("utf-8") == expected_bytes
+    assert decision.request_chars == len(expected_bytes)
+    assert decision.criteria_chars == len(
+        json.dumps(expected_body["questions"]["next_hop"]["criteria"], ensure_ascii=False)
+    )

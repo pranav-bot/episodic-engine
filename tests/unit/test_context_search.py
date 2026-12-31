@@ -1011,8 +1011,8 @@ def test_ranking_time_counts_inside_the_latency_clock(monkeypatch):
     real_rank_documents = episodic.search.context._rank_documents
     fake_clock = {"elapsed": 0.0}
 
-    def slow_rank_documents(graph_argument, members, question):
-        ranked = real_rank_documents(graph_argument, members, question)
+    def slow_rank_documents(graph_argument, members, question, terms=None):
+        ranked = real_rank_documents(graph_argument, members, question, terms)
         fake_clock["elapsed"] += 11.0
         return ranked
 
@@ -1496,3 +1496,98 @@ def test_cooperative_walk_failure_after_one_call_keeps_the_call_count(monkeypatc
     assert adapter.calls == 2
     assert package.strategy == "cooperative_walk"
     assert package.model_call_count == 1
+
+
+def test_question_patterns_are_prepared_once_and_reused_for_hops_and_ranking(monkeypatch):
+    graph = MemoryGraph()
+    root = graph.add_node(HotNode("root", "directory", "root", Provenance("root", None)))
+    alpha = graph.add_node(
+        HotNode("doc-alpha", "document", "Alpha handbook section 39", Provenance("alpha.md", None))
+    )
+    alpha_chunk = graph.add_node(
+        HotNode("chunk-alpha", "chunk", "section 39 details", Provenance("alpha.md", "39"))
+    )
+    beta = graph.add_node(
+        HotNode("doc-beta", "document", "Beta handbook", Provenance("beta.md", None))
+    )
+    link(graph, root, alpha, "contains")
+    link(graph, alpha, alpha_chunk, "contains")
+    link(graph, root, beta, "contains")
+
+    real_prepare = episodic.search.context.prepare_question_terms
+    prepared_questions = []
+
+    def spy(question):
+        prepared_questions.append(question)
+        return real_prepare(question)
+
+    monkeypatch.setattr(episodic.search.context, "prepare_question_terms", spy)
+
+    class FollowAll:
+        def __init__(self):
+            self.calls = []
+
+        def choose(self, node_id, question, choices):
+            self.calls.append((node_id, choices))
+            return HopDecision(
+                probabilities={choice.edge_id: 0.9 for choice in choices if choice.inside},
+                stop_score=0.1,
+            )
+
+    adapter = FollowAll()
+    package = context_search(graph, root.id, "where is section 39 handbook", adapter=adapter)
+
+    assert prepared_questions == ["where is section 39 handbook"]
+    assert len(adapter.calls) >= 2
+    assert [(hit.id, hit.score, hit.rank) for hit in package.ranked_documents] == [
+        (alpha.id, 3, 1),
+        (beta.id, 1, 2),
+    ]
+
+
+def test_interpreter_prepares_original_ranking_terms_and_interpreted_search_terms(monkeypatch):
+    graph = MemoryGraph()
+    root = graph.add_node(HotNode("root", "directory", "root", Provenance("root", None)))
+    guide = graph.add_node(
+        HotNode("guide", "document", "guide handbook", Provenance("guide.md", None))
+    )
+    link(graph, root, guide, "contains")
+
+    real_prepare = episodic.search.context.prepare_question_terms
+    prepared_questions = []
+
+    def spy(question):
+        prepared_questions.append(question)
+        return real_prepare(question)
+
+    monkeypatch.setattr(episodic.search.context, "prepare_question_terms", spy)
+
+    package = context_search(
+        graph,
+        root.id,
+        "original guide question",
+        interpreter=FakeInterpreter("rewritten handbook question"),
+    )
+
+    assert prepared_questions == ["original guide question", "rewritten handbook question"]
+    assert [(hit.id, hit.score) for hit in package.ranked_documents] == [(guide.id, 1)]
+
+
+def test_wide_fanout_walk_keeps_all_children_sorted_once():
+    graph = MemoryGraph()
+    root = graph.add_node(HotNode("root", "directory", "root", Provenance("root", None)))
+    children = [
+        graph.add_node(
+            HotNode(f"child-{index:03d}", "document", f"Child {index}", Provenance("c.md", None))
+        )
+        for index in reversed(range(150))
+    ]
+    for child in children:
+        link(graph, root, child, "contains")
+
+    package = context_search(graph, root.id, "goal")
+
+    assert [node.id for node in package.nodes] == [root.id, *sorted(child.id for child in children)]
+    assert max(edge.destination_depth for edge in package.interior_edges) == 1
+    assert len(package.interior_edges) == len(children)
+

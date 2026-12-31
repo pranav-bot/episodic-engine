@@ -6,6 +6,7 @@ import re
 import string
 import time
 import warnings
+from collections import deque
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Protocol
@@ -135,9 +136,21 @@ def context_search(
     if root_id not in graph.nodes:
         raise ContextSearchError("subtree root is unknown")
     members = _subtree(graph, root_id)
+    ranking_terms = prepare_question_terms(question)
+    search_terms = (
+        ranking_terms
+        if search_question == question
+        else prepare_question_terms(search_question)
+    )
     if strategy == SYSTEM_ONE_HOP_CHOICE or (strategy is None and adapter is not None):
         nodes, interior, boundary, calls = _system_one_walk(
-            graph, root_id, search_question, adapter, members, allowed_edge_types
+            graph,
+            root_id,
+            search_question,
+            adapter,
+            members,
+            allowed_edge_types,
+            search_terms,
         )
         strategy_name = SYSTEM_ONE_HOP_CHOICE
     elif strategy == COOPERATIVE_WALK:
@@ -147,7 +160,13 @@ def context_search(
         calls = 0
         if hit_node_cap:
             priority, calls, guidance_error = _system_one_guidance(
-                graph, root_id, search_question, adapter, members, allowed_edge_types
+                graph,
+                root_id,
+                search_question,
+                adapter,
+                members,
+                allowed_edge_types,
+                search_terms,
             )
             if guidance_error is not None:
                 warnings.warn(
@@ -167,7 +186,7 @@ def context_search(
         )
         calls = 0
         strategy_name = ALGORITHMIC_WALK
-    ranked_documents = _rank_documents(graph, members, question)
+    ranked_documents = _rank_documents(graph, members, question, ranking_terms)
     return ContextPackage(
         nodes=nodes,
         interior_edges=interior,
@@ -225,7 +244,9 @@ def _subtree(graph: MemoryGraph, root_id: str) -> set[str]:
     stack = [root_id]
     while stack:
         current = stack.pop()
-        for child_id in graph.neighbors(current, edge_type="contains", direction="out"):
+        for child_id in graph._iter_neighbors(
+            current, edge_type="contains", direction="out"
+        ):
             if child_id in members:
                 raise ContextSearchError("contains edges revisit a node")
             members.add(child_id)
@@ -233,14 +254,50 @@ def _subtree(graph: MemoryGraph, root_id: str) -> set[str]:
     return members
 
 
-def _question_terms(question: str) -> tuple[str, ...]:
+@dataclass(frozen=True)
+class QuestionTerms:
+    """Prepared question terms and compiled word-boundary patterns."""
+
+    terms: tuple[str, ...]
+    patterns: tuple[re.Pattern[str], ...]
+
+    def matches(self, text: str) -> bool:
+        return any(pattern.search(text) for pattern in self.patterns)
+
+    def score_text(self, text: str) -> int:
+        return sum(1 for pattern in self.patterns if pattern.search(text))
+
+    def score_texts(self, texts: Iterable[str]) -> int:
+        materialized = texts if isinstance(texts, tuple) else tuple(texts)
+        return sum(
+            1
+            for pattern in self.patterns
+            if any(pattern.search(text) for text in materialized)
+        )
+
+
+def prepare_question_terms(question: str) -> QuestionTerms:
+    """Prepare question terms and compiled patterns once for reuse."""
     stripped = (term.strip(string.punctuation) for term in question.casefold().split())
-    return tuple(term for term in dict.fromkeys(stripped) if len(term) >= 2)
+    terms = tuple(term for term in dict.fromkeys(stripped) if len(term) >= 2)
+    patterns = tuple(
+        re.compile(rf"(?<!\w){re.escape(term)}(?!\w)") for term in terms
+    )
+    return QuestionTerms(terms, patterns)
+
+
+def _question_terms(question: str) -> tuple[str, ...]:
+    return prepare_question_terms(question).terms
 
 
 def _document_chunks(graph: MemoryGraph, document_id: str) -> list[HotNode]:
-    chunk_ids = graph.neighbors(document_id, edge_type="contains", direction="out")
-    return [graph.nodes[nid] for nid in chunk_ids if graph.nodes[nid].type == "chunk"]
+    return [
+        graph.nodes[nid]
+        for nid in graph._iter_neighbors(
+            document_id, edge_type="contains", direction="out"
+        )
+        if graph.nodes[nid].type == "chunk"
+    ]
 
 
 def _label_and_locator(node: HotNode) -> tuple[str, ...]:
@@ -257,27 +314,32 @@ def _document_texts(graph: MemoryGraph, document: HotNode) -> tuple[str, ...]:
     return tuple(texts)
 
 
-def _document_score(graph: MemoryGraph, document: HotNode, patterns: tuple[re.Pattern[str], ...]) -> int:
+def _document_score(
+    graph: MemoryGraph, document: HotNode, terms: QuestionTerms
+) -> int:
     texts = tuple(text.casefold() for text in _document_texts(graph, document))
-    return sum(1 for pattern in patterns if any(pattern.search(text) for text in texts))
+    return terms.score_texts(texts)
 
 
 def _term_patterns(question: str) -> tuple[re.Pattern[str], ...]:
-    return tuple(
-        re.compile(rf"(?<!\w){re.escape(term)}(?!\w)") for term in _question_terms(question)
-    )
+    return prepare_question_terms(question).patterns
 
 
-def _rank_documents(graph: MemoryGraph, members: set[str], question: str) -> tuple[RankedDocument, ...]:
-    patterns = _term_patterns(question)
-    if not patterns:
+def _rank_documents(
+    graph: MemoryGraph,
+    members: set[str],
+    question: str,
+    terms: QuestionTerms | None = None,
+) -> tuple[RankedDocument, ...]:
+    prepared = terms if terms is not None else prepare_question_terms(question)
+    if not prepared.patterns:
         return ()
     scored: list[tuple[int, str, HotNode]] = []
     for member_id in members:
         node = graph.nodes[member_id]
         if node.type != "document":
             continue
-        score = _document_score(graph, node, patterns)
+        score = _document_score(graph, node, prepared)
         if score > 0:
             scored.append((score, member_id, node))
     scored.sort(key=lambda item: (-item[0], item[1]))
@@ -287,18 +349,37 @@ def _rank_documents(graph: MemoryGraph, members: set[str], question: str) -> tup
     )
 
 
+def _incident_entries(
+    graph: MemoryGraph,
+    node_id: str,
+    members: set[str],
+    edge_types: frozenset[str],
+) -> list[tuple[str, str, str, str, bool]]:
+    found = []
+    for kind in sorted(edge_types):
+        for direction in ("out", "in"):
+            for other_id, stored_edge_id in graph._iter_neighbor_edges(
+                node_id, edge_type=kind, direction=direction
+            ):
+                found.append(
+                    (kind, other_id, direction, stored_edge_id, other_id in members)
+                )
+    found.sort(key=lambda item: (item[0], 0 if item[2] == "out" else 1, item[1]))
+    return found
+
+
 def _incident(
     graph: MemoryGraph,
     node_id: str,
     members: set[str],
     edge_types: frozenset[str],
 ) -> list[tuple[str, str, str, bool]]:
-    found = []
-    for kind in sorted(edge_types):
-        for direction in ("out", "in"):
-            for other_id in graph.neighbors(node_id, edge_type=kind, direction=direction):
-                found.append((kind, other_id, direction, other_id in members))
-    return found
+    return [
+        (kind, other_id, direction, inside)
+        for kind, other_id, direction, _stored_edge_id, inside in _incident_entries(
+            graph, node_id, members, edge_types
+        )
+    ]
 
 
 def _choose_hop(
@@ -328,14 +409,13 @@ def _choice_text(graph: MemoryGraph, choice: IncidentChoice) -> str:
 def _bounded_choices(
     graph: MemoryGraph,
     choices: Iterable[IncidentChoice],
-    question: str,
+    terms: QuestionTerms,
     limit: int,
 ) -> tuple[IncidentChoice, ...]:
-    patterns = _term_patterns(question)
     ranked = []
     for index, choice in enumerate(choices):
         text = _choice_text(graph, choice)
-        score = sum(1 for pattern in patterns if pattern.search(text))
+        score = terms.score_text(text)
         ranked.append((-score, index, choice))
     ranked.sort(key=lambda item: (item[0], item[1]))
     return tuple(choice for _score, _index, choice in ranked[:limit])
@@ -365,14 +445,15 @@ def _system_one_guidance(
     adapter: SystemOneAdapter,
     members: set[str],
     edge_types: frozenset[str],
+    terms: QuestionTerms,
 ) -> tuple[dict[str, tuple[str, ...]], int, ContextSearchError | None]:
     """Ask System One only at ambiguous nodes to prioritize branches under the walk caps."""
     priority: dict[str, tuple[str, ...]] = {}
-    queue = [root_id]
+    queue = deque([root_id])
     visited = {root_id}
     calls = 0
     while queue and calls < COOPERATIVE_CALL_BUDGET:
-        current = queue.pop(0)
+        current = queue.popleft()
         choices = _choices(graph, current, members, edge_types)
         unvisited = [choice for choice in choices if choice.inside and choice.other_id not in visited]
         if not unvisited:
@@ -385,7 +466,7 @@ def _system_one_guidance(
             chosen = unvisited
         else:
             offered = _bounded_choices(
-                graph, unvisited, question, COOPERATIVE_MAX_CHOICES
+                graph, unvisited, terms, COOPERATIVE_MAX_CHOICES
             )
             try:
                 decision = _choose_hop(adapter, current, question, offered)
@@ -417,10 +498,10 @@ def _algorithmic_walk(
     interior: list[InteriorEdge] = []
     boundary: list[BoundaryEdge] = []
     seen: set[tuple[str, str, str]] = set()
-    queue = [root_id]
+    queue = deque([root_id])
     hit_node_cap = False
     while queue:
-        current = queue.pop(0)
+        current = queue.popleft()
         depth = depth_of[current]
         preferred = priority.get(current, ()) if priority else ()
         for kind, other_id, direction, inside in _ordered_incident(
@@ -456,11 +537,12 @@ def _choices(
     members: set[str],
     edge_types: frozenset[str],
 ) -> tuple[IncidentChoice, ...]:
-    choices = []
-    for kind, other_id, direction, inside in _incident(graph, node_id, members, edge_types):
-        source_id, target_id = (node_id, other_id) if direction == "out" else (other_id, node_id)
-        choices.append(IncidentChoice(edge_id(source_id, target_id, kind), kind, direction, other_id, inside))
-    return tuple(choices)
+    return tuple(
+        IncidentChoice(stored_edge_id, kind, direction, other_id, inside)
+        for kind, other_id, direction, stored_edge_id, inside in _incident_entries(
+            graph, node_id, members, edge_types
+        )
+    )
 
 
 def _taken(decision: HopDecision, choices: tuple[IncidentChoice, ...]) -> list[IncidentChoice]:
@@ -480,6 +562,7 @@ def _system_one_walk(
     adapter: SystemOneAdapter,
     members: set[str],
     edge_types: frozenset[str],
+    terms: QuestionTerms,
 ):
     nodes = [graph.nodes[root_id]]
     depth_of = {root_id: 0}
@@ -508,7 +591,7 @@ def _system_one_walk(
                 if choice.inside and choice.other_id not in depth_of
             ]
             offered = _bounded_choices(
-                graph, unvisited, question, MAX_SYSTEM_ONE_CHOICES
+                graph, unvisited, terms, MAX_SYSTEM_ONE_CHOICES
             )
             if not offered:
                 continue
