@@ -8,11 +8,8 @@ the MCP server, CLI, or context search. It consumes a local Open RAG Bench slice
 from __future__ import annotations
 
 import json
-import math
 import os
-import re
 import shutil
-import string
 import tempfile
 import time
 from dataclasses import dataclass
@@ -22,11 +19,13 @@ from typing import Any
 from episodic.eval import ensure_eval_corpus
 from episodic.graph import benchmark_runner_run_root, path_lock
 from episodic.model.document import load_graph
+from episodic.search.benchmark_utils import latency_summary
 from episodic.search.context import (
     ALGORITHMIC_WALK,
     SYSTEM_ONE_HOP_CHOICE,
     SystemOneAdapter,
     context_search,
+    prepare_question_terms,
 )
 
 DATASET_NAME = "vectara/open_ragbench"
@@ -336,10 +335,7 @@ def _measure_recall(
         "documents": len(documents),
         "product": _aggregate_recall(results, "product"),
         "cold_text": _aggregate_recall(results, "cold_text"),
-        "latency_ms": {
-            "p50": _percentile(latency_samples, 50),
-            "p95": _percentile(latency_samples, 95),
-        },
+        "latency_ms": latency_summary(latency_samples),
         "results": results,
     }
 
@@ -399,24 +395,16 @@ def _cold_text_bodies(
     return bodies
 
 
-def _question_terms(question: str) -> tuple[str, ...]:
-    stripped = (term.strip(string.punctuation) for term in question.casefold().split())
-    return tuple(term for term in dict.fromkeys(stripped) if len(term) >= 2)
-
-
 def _cold_text_rankings(
     questions: tuple[OpenRagQuestion, ...],
     cold_bodies: dict[str, str],
 ) -> list[tuple[OpenRagQuestion, list[str]]]:
     rankings: list[tuple[OpenRagQuestion, list[str]]] = []
     for question in questions:
-        terms = _question_terms(question.question)
-        patterns = tuple(
-            re.compile(rf"(?<!\w){re.escape(term)}(?!\w)") for term in terms
-        )
+        terms = prepare_question_terms(question.question)
         scored: list[tuple[int, str]] = []
         for doc_id, body in cold_bodies.items():
-            score = sum(1 for pattern in patterns if pattern.search(body))
+            score = terms.score_text(body)
             if score > 0:
                 scored.append((score, doc_id))
         scored.sort(key=lambda item: (-item[0], item[1]))
@@ -615,14 +603,6 @@ def _build_eval_corpus(
         for node_id in source.node_ids
     }
     return corpus, node_to_doc_id
-
-
-def _percentile(samples: list[float], percent: int) -> float:
-    if not samples:
-        return 0.0
-    ordered = sorted(samples)
-    index = min(len(ordered) - 1, max(0, math.ceil(percent / 100 * len(ordered)) - 1))
-    return ordered[index]
 
 
 def _resolve_slice_root(dataset_dir: Path) -> Path:
