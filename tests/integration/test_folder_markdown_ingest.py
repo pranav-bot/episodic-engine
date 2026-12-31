@@ -1,10 +1,13 @@
 import json
+import os
+from collections import Counter
 from pathlib import Path
 
 import pytest
 
 from episodic.ingest.folder import create_context_graph, ingest_folder, ingest_folder_markdown
 from episodic.ingest.markdown_node import ingest_file_context
+from episodic.model import MemoryGraph
 from episodic.model.document import load_graph, save_graph
 from episodic.model.identity import edge_id, node_id
 from episodic.model.types import Edge
@@ -224,3 +227,139 @@ def graph_neighbors_chunk(graph_path: str, document_id: str) -> str:
         ]
     assert len(chunks) == 1
     return chunks[0]
+
+
+def test_ingest_folder_markdown_walks_tree_once_and_resolves_entries_once(monkeypatch, tmp_path):
+    folder = tmp_path / "repo"
+    (folder / "docs").mkdir(parents=True)
+    (folder / "docs" / "guide.md").write_text("# Guide\n\nBody.\n", encoding="utf-8")
+    (folder / "root.md").write_text("# Root\n\nBody.\n", encoding="utf-8")
+    (folder / "app.py").write_text("pass\n", encoding="utf-8")
+    (folder / "node_modules").mkdir()
+    (folder / "node_modules" / "ignored.md").write_text("# Ignored\n", encoding="utf-8")
+    registry = tmp_path / "home" / "graphs.json"
+
+    scandir_calls: list[Path] = []
+    original_scandir = os.scandir
+
+    def counting_scandir(path):
+        candidate = Path(path)
+        if candidate == folder or folder in candidate.parents:
+            scandir_calls.append(candidate)
+        return original_scandir(path)
+
+    resolve_calls: Counter[Path] = Counter()
+    original_resolve = Path.resolve
+
+    def counting_resolve(self, *args, **kwargs):
+        if self == folder or folder in self.parents:
+            resolve_calls[self] += 1
+        return original_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr("episodic.ingest.folder.os.scandir", counting_scandir)
+    monkeypatch.setattr(Path, "resolve", counting_resolve)
+
+    ingest_folder_markdown(folder, "Repo", registry=registry)
+
+    assert scandir_calls == [folder, folder / "docs"]
+    for entry in (
+        folder / "docs",
+        folder / "docs" / "guide.md",
+        folder / "root.md",
+        folder / "app.py",
+    ):
+        assert resolve_calls[entry] == 1, (entry, resolve_calls)
+    assert resolve_calls[folder / "node_modules"] == 0
+
+
+def test_ingest_folder_markdown_never_creates_markdown_file_stubs(monkeypatch, tmp_path):
+    folder = tmp_path / "repo"
+    folder.mkdir()
+    note = folder / "note.md"
+    note.write_text("# Note\n\nBody.\n", encoding="utf-8")
+    registry = tmp_path / "home" / "graphs.json"
+    stub_id = node_id("file", str(note.resolve()), note.name)
+
+    added_ids: list[str] = []
+    removed_ids: list[str] = []
+    original_add = MemoryGraph.add_node
+    original_remove = MemoryGraph.remove_node
+
+    def tracking_add(self, node):
+        added_ids.append(node.id)
+        return original_add(self, node)
+
+    def tracking_remove(self, node_id):
+        removed_ids.append(node_id)
+        return original_remove(self, node_id)
+
+    monkeypatch.setattr(MemoryGraph, "add_node", tracking_add)
+    monkeypatch.setattr(MemoryGraph, "remove_node", tracking_remove)
+
+    summary = ingest_folder_markdown(folder, "Repo", registry=registry)
+
+    assert stub_id not in added_ids
+    assert stub_id not in removed_ids
+    _, graph = load_graph(Path(summary["path"]))
+    assert stub_id not in graph.nodes
+    document_id = node_id("document", str(note.resolve()), note.name)
+    assert document_id in graph.nodes
+    assert graph.neighbors(folder_root_id(folder), edge_type="contains") == (document_id,)
+
+
+def folder_root_id(folder: Path) -> str:
+    resolved = folder.resolve()
+    return node_id("directory", str(resolved), resolved.name)
+
+
+def test_ingest_folder_markdown_skips_symlinks_without_creating_nodes(tmp_path):
+    folder = tmp_path / "repo"
+    folder.mkdir()
+    inside = folder / "inside.md"
+    inside.write_text("# Inside\n\nBody.\n", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside_note = outside / "secret.md"
+    outside_note.write_text("# Secret\n\nOutside.\n", encoding="utf-8")
+    (folder / "escaped.md").symlink_to(outside_note)
+    (folder / "vendor").symlink_to(outside, target_is_directory=True)
+    registry = tmp_path / "home" / "graphs.json"
+
+    summary = ingest_folder_markdown(folder, "Repo", registry=registry)
+
+    assert summary["markdown_files"] == 1
+    assert summary["document_count"] == 1
+    _, graph = load_graph(Path(summary["path"]))
+    assert all(
+        Path(node.provenance_ref.source_path).is_relative_to(folder.resolve())
+        for node in graph.nodes.values()
+    )
+    assert {node.label for node in graph.nodes.values() if node.type == "document"} == {"Inside"}
+
+
+def test_refresh_from_skeleton_preserves_manual_links_and_replaces_markdown_stubs(tmp_path):
+    folder = tmp_path / "repo"
+    folder.mkdir()
+    note = folder / "note.md"
+    note.write_text("# Note\n\nBody.\n", encoding="utf-8")
+    other = folder / "other.py"
+    other.write_text("pass\n", encoding="utf-8")
+    registry = tmp_path / "home" / "graphs.json"
+
+    created = create_context_graph(folder, "Repo", registry=registry)
+    graph_path = Path(created["path"])
+    note_stub_id = node_id("file", str(note.resolve()), note.name)
+    other_stub_id = node_id("file", str(other.resolve()), other.name)
+    _, skeleton = load_graph(graph_path)
+    skeleton.add_edge(Edge(edge_id(other_stub_id, note_stub_id, "references"), "references", other_stub_id, note_stub_id))
+    save_graph(graph_path, "Repo", skeleton)
+
+    ingest_folder_markdown(folder, "Repo", registry=registry, on_exists="refresh")
+
+    _, graph = load_graph(graph_path)
+    document_id = node_id("document", str(note.resolve()), note.name)
+    assert note_stub_id not in graph.nodes
+    assert other_stub_id in graph.nodes
+    assert document_id in graph.nodes
+    assert document_id in graph.neighbors(other_stub_id, edge_type="references")
+    assert document_id in graph.neighbors(created["root_id"], edge_type="contains")
