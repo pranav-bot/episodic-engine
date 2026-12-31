@@ -401,10 +401,10 @@ def profile_context_search_benchmark(
     directory = Path(directory)
     version = ensure_benchmark_graph(directory, documents=documents)
     model, system_one_adapter = _resolve_adapter(adapter)
-    bind_adapter_graph(model, version.graph)
     algorithmic_model = _RecordingAdapter(_FollowInside())
     system_one_model = _RecordingAdapter(model)
     cooperative_model = _RecordingAdapter(model)
+    system_one_model.bind_graph(version.graph)
     timings_by_strategy = {
         ALGORITHMIC_WALK: _sample_strategy(
             version, ALGORITHMIC_WALK, algorithmic_model, iterations
