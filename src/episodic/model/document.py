@@ -10,6 +10,7 @@ import os
 import re
 import tempfile
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +25,6 @@ _CONTROL_BYTES = bytes(1 if byte < 0x20 else 0 for byte in range(256))
 _CONTAINER_TOKEN = re.compile(rb'"[^"\\]*(?:\\.[^"\\]*)*"|[\[\]{}]')
 _VALIDATION_CHUNK = 256 * 1024
 _EMPTY_PAYLOADS_MARKER = b'"payloads": {}'
-_EMPTY_PAYLOADS_TAIL_BYTES = 256 * 1024
 _SMALL_FILE_BYTES = 1024 * 1024
 
 
@@ -255,8 +255,21 @@ def empty_graph_text(name: str) -> str:
     return json.dumps(_document(name, MemoryGraph()), indent=2) + "\n"
 
 
+def _bytes_have_empty_payloads_marker(raw: bytes) -> bool:
+    return _EMPTY_PAYLOADS_MARKER in raw
+
+
+def _file_has_empty_payloads_marker(path: Path) -> bool:
+    with path.open("rb") as handle:
+        size = os.fstat(handle.fileno()).st_size
+        if size < _SMALL_FILE_BYTES:
+            return _EMPTY_PAYLOADS_MARKER in handle.read()
+        with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as raw:
+            return raw.find(_EMPTY_PAYLOADS_MARKER) != -1
+
+
 def load_graph(path: Path, load_payloads: bool = True, *, load_edges: bool = True) -> tuple[str, Any]:
-    _validated_payload_store_dir(path)
+    graph_dir, store, resolved_store = _resolve_graph_and_payload_store(path)
     if not load_payloads:
         capture = set(_HOT_CAPTURE_FIELDS)
         if not load_edges:
@@ -273,8 +286,7 @@ def load_graph(path: Path, load_payloads: bool = True, *, load_edges: bool = Tru
                     data = _HotDocumentReader(file_bytes, path, frozenset(capture)).read()
             else:
                 with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as raw:
-                    tail_start = max(0, size - _EMPTY_PAYLOADS_TAIL_BYTES)
-                    if raw.find(_EMPTY_PAYLOADS_MARKER, tail_start) != -1:
+                    if raw.find(_EMPTY_PAYLOADS_MARKER) != -1:
                         handle.seek(0)
                         data = json.loads(handle.read().decode("utf-8"))
                     else:
@@ -300,7 +312,13 @@ def load_graph(path: Path, load_payloads: bool = True, *, load_edges: bool = Tru
         if load_payloads:
             for node_id, payload in (data.get("payloads") or {}).items():
                 graph.put_payload(str(node_id), _decode_payload(payload))
-            _load_payload_store(path, graph)
+            _load_payload_store(
+                path,
+                graph,
+                graph_dir=graph_dir,
+                store=store,
+                resolved_store=resolved_store,
+            )
         if load_edges:
             for raw_edge in data.get("edges") or []:
                 kind = str(raw_edge["type"])
@@ -337,17 +355,26 @@ def load_graph(path: Path, load_payloads: bool = True, *, load_edges: bool = Tru
 
 
 def save_graph(path: Path, name: str, graph: Any) -> None:
-    store = _validated_payload_store_dir(path)
+    graph_dir, store, resolved_store = _resolve_graph_and_payload_store(path)
+    hot_load = bool(getattr(graph, "_payloads_skipped", False))
     old_graph_text: str | None = None
     if path.is_file():
-        old_graph_text = path.read_text(encoding="utf-8")
-        _merge_inline_payloads_for_save(graph, json.loads(old_graph_text))
-    if getattr(graph, "_payloads_skipped", False):
-        _merge_side_store_payloads_for_save(path, graph, store)
+        raw_old = path.read_bytes()
+        old_graph_text = raw_old.decode("utf-8")
+        if not _bytes_have_empty_payloads_marker(raw_old):
+            _merge_inline_payloads_for_save(graph, json.loads(old_graph_text))
+    if hot_load and store.is_dir():
+        _validate_side_store_entries(store, resolved_store, graph_dir)
 
     targets: list[tuple[Path, str]] = []
     for node_id, body in graph.payloads.items():
-        target = _payload_path(store, node_id, path.parent)
+        target = _payload_path(
+            store,
+            node_id,
+            graph_dir,
+            resolved_store=resolved_store,
+            resolved_graph_dir=graph_dir,
+        )
         encoded_text = json.dumps(_encode_payload(body), ensure_ascii=False) + "\n"
         targets.append((target, encoded_text))
 
@@ -383,11 +410,17 @@ def save_graph(path: Path, name: str, graph: Any) -> None:
         _discard_staged(store, staged, created_store)
         raise
 
+    keep = set(graph.payloads)
+    if hot_load:
+        removed_payloads = getattr(graph.payloads, "removed", ())
+        keep.update(
+            node_id for node_id in graph.nodes if node_id not in removed_payloads
+        )
     _commit_payload_store(
         path=path,
         store=store,
         staged=staged,
-        keep=set(graph.payloads),
+        keep=keep,
         old_graph_text=old_graph_text,
         created_store=created_store,
     )
@@ -564,7 +597,7 @@ def payload_store_dir(graph_path: Path) -> Path:
     return graph_path.parent / "payloads"
 
 
-def _validated_payload_store_dir(graph_path: Path) -> Path:
+def _resolve_graph_and_payload_store(graph_path: Path) -> tuple[Path, Path, Path]:
     graph_dir = graph_path.parent.resolve()
     store = payload_store_dir(graph_path)
     if store.is_symlink():
@@ -572,25 +605,75 @@ def _validated_payload_store_dir(graph_path: Path) -> Path:
     resolved_store = store.resolve()
     if not resolved_store.is_relative_to(graph_dir):
         raise ValueError(f"payload store escapes graph directory: {store}")
-    return store
+    return graph_dir, store, resolved_store
 
 
-def _payload_path(store: Path, node_id: str, graph_dir: Path) -> Path:
-    resolved_store = store.resolve()
+def _payload_path(
+    store: Path,
+    node_id: str,
+    graph_dir: Path,
+    *,
+    resolved_store: Path | None = None,
+    resolved_graph_dir: Path | None = None,
+) -> Path:
+    resolved_store = store.resolve() if resolved_store is None else resolved_store
+    resolved_graph_dir = graph_dir.resolve() if resolved_graph_dir is None else resolved_graph_dir
     candidate = store / f"{node_id}.json"
     resolved = candidate.resolve()
     if resolved == resolved_store or not resolved.is_relative_to(resolved_store):
         raise ValueError(f"payload id escapes payload store: {node_id}")
-    if not resolved.is_relative_to(graph_dir.resolve()):
+    if not resolved.is_relative_to(resolved_graph_dir):
         raise ValueError(f"payload path escapes graph directory: {node_id}")
     return candidate
 
 
+def iter_stored_payloads(graph_path: Path, graph: MemoryGraph) -> Iterator[tuple[str, bytes]]:
+    """Yield stored payload bodies for a hot-loaded graph sorted by node id, one at a time.
+
+    Inline payloads in graph.json win over side-store files for the same node id.
+    """
+    _graph_dir, store, resolved_store = _resolve_graph_and_payload_store(graph_path)
+    inline_raw: dict[str, Any] = {}
+    if graph_path.is_file() and not _file_has_empty_payloads_marker(graph_path):
+        loaded = json.loads(graph_path.read_text(encoding="utf-8"))
+        payloads = loaded.get("payloads") or {}
+        if not isinstance(payloads, dict):
+            raise ValueError(f"invalid graph.json: {graph_path}")
+        for raw_node_id, raw_payload in payloads.items():
+            node_id_value = str(raw_node_id)
+            if node_id_value not in graph.nodes:
+                raise ValueError(f"invalid graph.json: {graph_path}")
+            inline_raw[node_id_value] = raw_payload
+    side_paths: dict[str, Path] = {}
+    if store.is_dir():
+        for item in store.iterdir():
+            if item.name.startswith(".") or item.suffix != ".json":
+                continue
+            if not item.resolve().is_relative_to(resolved_store):
+                raise ValueError(f"payload path escapes payload store: {item}")
+            node_id_value = item.stem
+            if node_id_value not in graph.nodes or node_id_value in inline_raw:
+                continue
+            side_paths[node_id_value] = item
+    for node_id_value in sorted(set(inline_raw) | set(side_paths)):
+        if node_id_value in inline_raw:
+            yield node_id_value, _decode_payload(inline_raw[node_id_value])
+        else:
+            raw = json.loads(side_paths[node_id_value].read_text(encoding="utf-8"))
+            yield node_id_value, _decode_payload(raw)
+
+
 def read_payload(graph_path: Path, node_id: str) -> bytes | None:
     """Read one node's cold body; inline graph.json wins over the side store when both exist."""
-    store = _validated_payload_store_dir(graph_path)
-    side_path = _payload_path(store, node_id, graph_path.parent)
-    if graph_path.is_file():
+    graph_dir, store, resolved_store = _resolve_graph_and_payload_store(graph_path)
+    side_path = _payload_path(
+        store,
+        node_id,
+        graph_dir,
+        resolved_store=resolved_store,
+        resolved_graph_dir=graph_dir,
+    )
+    if graph_path.is_file() and not _file_has_empty_payloads_marker(graph_path):
         encoded = (json.loads(graph_path.read_text(encoding="utf-8")).get("payloads") or {}).get(
             node_id
         )
@@ -608,12 +691,8 @@ def _merge_inline_payloads_for_save(graph: Any, data: dict[str, Any]) -> None:
             graph.put_payload(str(node_id), _decode_payload(encoded))
 
 
-def _merge_side_store_payloads_for_save(graph_path: Path, graph: Any, store: Path) -> None:
-    if not store.is_dir():
-        return
-    resolved_store = store.resolve()
-    graph_dir = graph_path.parent.resolve()
-    for item in sorted(store.iterdir(), key=lambda path: path.name):
+def _validate_side_store_entries(store: Path, resolved_store: Path, graph_dir: Path) -> None:
+    for item in store.iterdir():
         if item.name.startswith(".") or item.suffix != ".json":
             continue
         resolved_item = item.resolve()
@@ -621,10 +700,6 @@ def _merge_side_store_payloads_for_save(graph_path: Path, graph: Any, store: Pat
             graph_dir
         ):
             raise ValueError(f"payload path escapes graph directory: {item}")
-        node_id = item.stem
-        if node_id not in graph.nodes or node_id in graph.payloads:
-            continue
-        graph.put_payload(node_id, _decode_payload(json.loads(item.read_text(encoding="utf-8"))))
 
 
 def _write_staging_file(store: Path, filename: str, text: str) -> Path:
@@ -666,15 +741,23 @@ def _remove_dir_if_empty(path: Path) -> None:
         pass
 
 
-def _load_payload_store(graph_path: Path, graph: Any) -> None:
-    store = _validated_payload_store_dir(graph_path)
+def _load_payload_store(
+    graph_path: Path,
+    graph: Any,
+    *,
+    graph_dir: Path | None = None,
+    store: Path | None = None,
+    resolved_store: Path | None = None,
+) -> None:
+    if graph_dir is None or store is None or resolved_store is None:
+        graph_dir, store, resolved_store = _resolve_graph_and_payload_store(graph_path)
     if not store.is_dir():
         return
-    resolved_store = store.resolve()
     for item in store.iterdir():
         if item.suffix != ".json" or item.name.startswith("."):
             continue
-        if not item.resolve().is_relative_to(resolved_store):
+        resolved_item = item.resolve()
+        if not resolved_item.is_relative_to(resolved_store):
             raise ValueError(f"payload path escapes payload store: {item}")
         node_id = item.stem
         if node_id not in graph.nodes or node_id in graph.payloads:

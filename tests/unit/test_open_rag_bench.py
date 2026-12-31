@@ -492,6 +492,57 @@ def test_recall_measurement_cold_text_diagnostic_scores_section_bodies(tmp_path:
     assert by_id["q-01"]["cold_text"] == {"at_1": True, "at_5": True, "at_20": True}
 
 
+def test_recall_measurement_cold_text_uses_canonical_question_terms_and_word_boundaries(
+    tmp_path: Path,
+):
+    dataset = _write_recall_dataset(
+        tmp_path / "dataset",
+        queries={
+            "q-01": {"query": "CAT?", "type": "extractive", "source": "text"},
+            "q-02": {"query": "mouse", "type": "extractive", "source": "text"},
+        },
+        qrels={
+            "q-01": {"doc_id": "doc-a", "section_id": 0},
+            "q-02": {"doc_id": "doc-b", "section_id": 0},
+        },
+        pdf_urls={
+            "doc-a": "https://example.invalid/doc-a",
+            "doc-b": "https://example.invalid/doc-b",
+            "doc-c": "https://example.invalid/doc-c",
+        },
+        documents={
+            "doc-a": {
+                "id": "doc-a",
+                "title": "Feline",
+                "sections": [{"text": "feline animal", "tables": {}, "images": {}}],
+            },
+            "doc-b": {
+                "id": "doc-b",
+                "title": "Mouse",
+                "sections": [{"text": "mouse facts", "tables": {}, "images": {}}],
+            },
+            "doc-c": {
+                "id": "doc-c",
+                "title": "Catalog",
+                "sections": [{"text": "concatenate catalog", "tables": {}, "images": {}}],
+            },
+        },
+    )
+
+    report = measure_open_rag_bench_recall(
+        dataset,
+        revision="fixture-v1",
+        work_dir=tmp_path / "work",
+        question_count=2,
+        extra_document_count=1,
+    )
+
+    by_id = {row["question_id"]: row for row in report["results"]}
+    assert by_id["q-01"]["cold_text"] == {"at_1": False, "at_5": False, "at_20": False}
+    assert by_id["q-02"]["cold_text"] == {"at_1": True, "at_5": True, "at_20": True}
+    assert report["cold_text"]["recall_at_1"] == pytest.approx(0.5)
+
+
 def test_recall_measurement_runs_without_network(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     def blocked(*args, **kwargs):
         raise AssertionError("network access attempted")

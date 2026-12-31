@@ -225,13 +225,103 @@ def test_profiler_warms_up_each_strategy_before_timing(
 
     monkeypatch.setattr(benchmark_module, "_search", spy)
 
-    report = profile_context_search_benchmark(tmp_path / "bench", documents=3, iterations=2)
+    directory = tmp_path / "bench"
+    report = profile_context_search_benchmark(directory, documents=3, iterations=2)
 
     questions = report["task_count"]
     for strategy in ("algorithmic_walk", "system_one_hop_choice", "cooperative_walk"):
-        # The runner pass and the profiler pass each warm up once per question,
-        # then time ``iterations`` calls per question.
-        assert calls.count(strategy) == 2 * questions * (1 + 2)
+        # One warmed-up pass per strategy: warm up once per question, then time
+        # ``iterations`` calls per question.
+        assert calls.count(strategy) == questions * (1 + 2)
+
+    fingerprint = report["fingerprint"]
+    for report_kind in ("reports", "profiles"):
+        assert (directory / report_kind / f"{fingerprint}.json").is_file()
+        assert (directory / report_kind / f"{fingerprint}.md").is_file()
+
+
+def test_profiler_runs_adapter_once_per_standalone_pass(tmp_path: Path):
+    class CountingAdapter:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def choose(self, node_id, question, choices):
+            self.calls += 1
+            return HopDecision(
+                probabilities={choice.edge_id: 0.9 for choice in choices if choice.inside},
+                stop_score=0.1,
+            )
+
+    standalone_adapter = CountingAdapter()
+    profile_adapter = CountingAdapter()
+
+    run_context_search_benchmark(
+        tmp_path / "runner",
+        documents=3,
+        iterations=2,
+        adapter=standalone_adapter,
+    )
+    profile_context_search_benchmark(
+        tmp_path / "profile",
+        documents=3,
+        iterations=2,
+        adapter=profile_adapter,
+    )
+
+    assert standalone_adapter.calls > 0
+    assert profile_adapter.calls == standalone_adapter.calls
+
+
+def test_profiler_runner_and_profile_reports_share_schema_and_measurements(tmp_path: Path):
+    profile_dir = tmp_path / "profile"
+    runner_dir = tmp_path / "runner"
+
+    profile_report = profile_context_search_benchmark(
+        profile_dir, documents=3, iterations=2
+    )
+    standalone_report = run_context_search_benchmark(
+        runner_dir, documents=3, iterations=2
+    )
+
+    fingerprint = profile_report["fingerprint"]
+    runner = json.loads(
+        (profile_dir / "reports" / f"{fingerprint}.json").read_text(encoding="utf-8")
+    )
+    profile = json.loads(
+        (profile_dir / "profiles" / f"{fingerprint}.json").read_text(encoding="utf-8")
+    )
+    assert set(runner) == set(standalone_report)
+    assert set(runner["comparison"]) == set(standalone_report["comparison"])
+    for name, stats in runner["strategies"].items():
+        assert set(stats) == set(standalone_report["strategies"][name])
+    assert profile == profile_report
+    assert set(profile) == {
+        "driver",
+        "fingerprint",
+        "documents",
+        "iterations",
+        "task_count",
+        "system_one_adapter",
+        "adapter_name",
+        "strategies",
+        "deltas",
+    }
+    assert set(profile["strategies"]) == set(runner["strategies"])
+    for name, profile_stats in profile["strategies"].items():
+        runner_stats = runner["strategies"][name]
+        for key in (
+            "p50_ms",
+            "p95_ms",
+            "max_ms",
+            "failed",
+            "mean_recall",
+            "mean_irrelevant_nodes",
+            "mean_model_calls",
+            "total_model_calls",
+        ):
+            assert profile_stats[key] == runner_stats[key]
+    assert (profile_dir / "reports" / f"{fingerprint}.md").is_file()
+    assert (profile_dir / "profiles" / f"{fingerprint}.md").is_file()
 
 
 def test_profiler_counts_failing_adapter_without_fallback(tmp_path: Path):

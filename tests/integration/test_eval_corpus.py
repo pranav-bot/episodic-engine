@@ -1,4 +1,5 @@
 import json
+import os
 import statistics
 import time
 from pathlib import Path
@@ -7,7 +8,7 @@ import pytest
 
 from episodic.graph import registry_path
 from episodic.eval import ensure_eval_corpus, load_manifest
-from episodic.model import node_id
+from episodic.model import MemoryGraph, node_id
 from episodic.model.document import load_graph
 
 # Soft ceiling documented in PERF.md. The measured median was 0.774 ms.
@@ -172,6 +173,140 @@ def test_tampered_eval_version_fails_fingerprint_check_without_returning_graph(t
             versions_dir=versions_dir,
             fingerprint=corpus.fingerprint,
         )
+
+
+def test_tampered_inline_payload_fails_fingerprint_check(tmp_path: Path):
+    corpus_root, versions_dir, manifest = _fixture_corpus(tmp_path)
+    corpus = ensure_eval_corpus(corpus_root, manifest, versions_dir=versions_dir)
+    document_id = node_id("document", str((corpus_root / "docs" / "a.md").resolve()), "a.md")
+    graph_path = versions_dir / corpus.fingerprint / "graph.json"
+    document = json.loads(graph_path.read_text(encoding="utf-8"))
+    document["payloads"] = {document_id: {"text": "# Alpha\n\nInline tamper.\n"}}
+    graph_path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="fingerprint"):
+        ensure_eval_corpus(
+            corpus_root,
+            manifest,
+            versions_dir=versions_dir,
+            fingerprint=corpus.fingerprint,
+        )
+
+
+def test_ensure_eval_corpus_walks_tree_once_and_never_creates_markdown_file_stubs(
+    monkeypatch, tmp_path: Path
+):
+    corpus_root, versions_dir, manifest = _fixture_corpus(tmp_path)
+    scandir_calls: list[Path] = []
+    original_scandir = os.scandir
+
+    def counting_scandir(path):
+        candidate = Path(path)
+        if candidate == corpus_root or corpus_root in candidate.parents:
+            scandir_calls.append(candidate)
+        return original_scandir(path)
+
+    md_stub_ids = {
+        node_id("file", str(path.resolve()), path.name)
+        for path in (corpus_root / "docs" / "a.md", corpus_root / "docs" / "b.md", corpus_root / "notes" / "c.md")
+    }
+    added_ids: list[str] = []
+    removed_ids: list[str] = []
+    original_add = MemoryGraph.add_node
+    original_remove = MemoryGraph.remove_node
+
+    def tracking_add(self, node):
+        added_ids.append(node.id)
+        return original_add(self, node)
+
+    def tracking_remove(self, node_id):
+        removed_ids.append(node_id)
+        return original_remove(self, node_id)
+
+    monkeypatch.setattr("episodic.ingest.folder.os.scandir", counting_scandir)
+    monkeypatch.setattr(MemoryGraph, "add_node", tracking_add)
+    monkeypatch.setattr(MemoryGraph, "remove_node", tracking_remove)
+
+    corpus = ensure_eval_corpus(corpus_root, manifest, versions_dir=versions_dir)
+
+    assert scandir_calls == [corpus_root, corpus_root / "docs", corpus_root / "notes"]
+    assert md_stub_ids.isdisjoint(added_ids)
+    assert md_stub_ids.isdisjoint(removed_ids)
+    assert corpus.ingest_cost.model_calls == 0
+    assert corpus.graph.payloads == {}
+
+
+def test_ensure_eval_corpus_skips_symlinked_markdown_and_directories(tmp_path: Path):
+    root = tmp_path / "corpus"
+    root.mkdir()
+    (root / "inside.md").write_text("# Inside\n\nBody.\n", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside_note = outside / "secret.md"
+    outside_note.write_text("# Secret\n\nOutside.\n", encoding="utf-8")
+    (root / "escaped.md").symlink_to(outside_note)
+    (root / "vendor").symlink_to(outside, target_is_directory=True)
+    manifest = {
+        "version": 1,
+        "tasks": [{"id": "inside", "sources": [{"filename": "inside.md"}]}],
+    }
+
+    corpus = ensure_eval_corpus(root, manifest, versions_dir=tmp_path / "versions")
+
+    assert corpus.ingest_cost.markdown_files == 1
+    assert corpus.ingest_cost.model_calls == 0
+    assert all(
+        Path(node.provenance_ref.source_path).is_relative_to(root.resolve())
+        for node in corpus.graph.nodes.values()
+    )
+
+
+def test_stored_version_rejects_symlinked_payload_escaping_store(tmp_path: Path):
+    corpus_root, versions_dir, manifest = _fixture_corpus(tmp_path)
+    corpus = ensure_eval_corpus(corpus_root, manifest, versions_dir=versions_dir)
+    document_id = node_id("document", str((corpus_root / "docs" / "a.md").resolve()), "a.md")
+    outside = tmp_path / "outside.json"
+    outside.write_text(json.dumps({"text": "# Alpha\n\nOne.\n"}), encoding="utf-8")
+    payload = versions_dir / corpus.fingerprint / "payloads" / f"{document_id}.json"
+    payload.unlink()
+    payload.symlink_to(outside)
+
+    with pytest.raises(ValueError, match="escapes payload store"):
+        ensure_eval_corpus(
+            corpus_root,
+            manifest,
+            versions_dir=versions_dir,
+            fingerprint=corpus.fingerprint,
+        )
+
+
+def test_stored_version_verification_loads_hot_graph_without_payloads(
+    monkeypatch, tmp_path: Path
+):
+    corpus_root, versions_dir, manifest = _fixture_corpus(tmp_path)
+    corpus = ensure_eval_corpus(corpus_root, manifest, versions_dir=versions_dir)
+    import episodic.eval.corpus as corpus_module
+
+    original_load_graph = corpus_module.load_graph
+    load_payloads_calls: list[bool] = []
+
+    def recording_load_graph(path, load_payloads=True, **kwargs):
+        load_payloads_calls.append(load_payloads)
+        return original_load_graph(path, load_payloads=load_payloads, **kwargs)
+
+    monkeypatch.setattr(corpus_module, "load_graph", recording_load_graph)
+
+    loaded = ensure_eval_corpus(
+        corpus_root,
+        manifest,
+        versions_dir=versions_dir,
+        fingerprint=corpus.fingerprint,
+    )
+
+    assert load_payloads_calls
+    assert all(load_payloads is False for load_payloads in load_payloads_calls)
+    assert loaded.graph.payloads == {}
+    assert loaded.ingest_cost == corpus.ingest_cost
 
 
 @pytest.mark.ingest_cost
