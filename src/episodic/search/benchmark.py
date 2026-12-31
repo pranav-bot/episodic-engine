@@ -19,6 +19,7 @@ from episodic.search.context import (
     HopDecision,
     IncidentChoice,
     SystemOneAdapter,
+    bind_adapter_graph,
     context_search,
 )
 
@@ -114,6 +115,9 @@ class _RecordingAdapter:
 
     def reset(self) -> None:
         self.calls = []
+
+    def bind_graph(self, graph: Any) -> None:
+        bind_adapter_graph(self._adapter, graph)
 
     def choose(
         self,
@@ -224,6 +228,7 @@ def run_context_search_benchmark(
     directory = Path(directory)
     version = ensure_benchmark_graph(directory, documents=documents)
     model, system_one_adapter = _resolve_adapter(adapter)
+    bind_adapter_graph(model, version.graph)
     strategies = {
         ALGORITHMIC_WALK: _measure(version, ALGORITHMIC_WALK, None, iterations),
         SYSTEM_ONE_HOP_CHOICE: _measure(version, SYSTEM_ONE_HOP_CHOICE, model, iterations),
@@ -399,6 +404,7 @@ def profile_context_search_benchmark(
     algorithmic_model = _RecordingAdapter(_FollowInside())
     system_one_model = _RecordingAdapter(model)
     cooperative_model = _RecordingAdapter(model)
+    system_one_model.bind_graph(version.graph)
     timings_by_strategy = {
         ALGORITHMIC_WALK: _sample_strategy(
             version, ALGORITHMIC_WALK, algorithmic_model, iterations

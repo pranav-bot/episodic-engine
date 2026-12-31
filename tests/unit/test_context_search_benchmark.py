@@ -18,6 +18,52 @@ class _Down:
         raise ContextSearchError("model call failed")
 
 
+class _BindingAdapter:
+    def __init__(self) -> None:
+        self.events: list[tuple[str, object]] = []
+
+    def bind_graph(self, graph: MemoryGraph) -> None:
+        self.events.append(("bind", graph))
+
+    def choose(self, node_id, question, choices):
+        self.events.append(("choose", node_id))
+        return HopDecision(
+            probabilities={choice.edge_id: 0.9 for choice in choices if choice.inside},
+            stop_score=0.1,
+        )
+
+
+@pytest.mark.parametrize(
+    "driver",
+    [run_context_search_benchmark, profile_context_search_benchmark],
+    ids=["runner", "profiler"],
+)
+def test_driver_binds_compiled_graph_to_adapter_before_search(tmp_path: Path, driver):
+    adapter = _BindingAdapter()
+    directory = tmp_path / "bench"
+
+    driver(directory, documents=3, iterations=1, adapter=adapter)
+    version = ensure_benchmark_graph(directory, documents=3)
+
+    binds = [graph for kind, graph in adapter.events if kind == "bind"]
+    assert len(binds) == 1
+    assert adapter.events[0][0] == "bind"
+    assert any(kind == "choose" for kind, _ in adapter.events)
+    assert set(binds[0].nodes) == set(version.graph.nodes)
+    assert set(binds[0].edges) == set(version.graph.edges)
+
+
+def test_recording_adapter_forwards_bind_graph_and_skips_plain_adapters():
+    from episodic.search.benchmark import _RecordingAdapter
+
+    adapter = _BindingAdapter()
+    graph = MemoryGraph()
+    _RecordingAdapter(adapter).bind_graph(graph)
+    _RecordingAdapter(_Down()).bind_graph(graph)
+
+    assert adapter.events == [("bind", graph)]
+
+
 def test_benchmark_records_the_whole_graph_version(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     directory = tmp_path / "bench"
     version = ensure_benchmark_graph(directory, documents=3)

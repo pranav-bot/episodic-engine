@@ -90,6 +90,66 @@ def test_recall_measurement_with_adapter_uses_system_one_hop_choice(tmp_path: Pa
     assert adapter.calls == len(report["results"]) * 2  # warm-up + timed pass per result
 
 
+class _BindingAdapter:
+    def __init__(self) -> None:
+        self.events: list[tuple[str, object]] = []
+
+    def bind_graph(self, graph) -> None:
+        self.events.append(("bind", graph))
+
+    def choose(self, node_id, question, choices):
+        self.events.append(("choose", node_id))
+        return HopDecision(probabilities={}, stop_score=1.0)
+
+
+def test_run_binds_compiled_graph_to_adapter_before_search(tmp_path: Path):
+    adapter = _BindingAdapter()
+
+    report = run_open_rag_bench(
+        FIXTURE,
+        revision="fixture-v1",
+        work_dir=tmp_path / "work",
+        adapter=adapter,
+    )
+
+    binds = [graph for kind, graph in adapter.events if kind == "bind"]
+    assert report["strategy"] == SYSTEM_ONE_HOP_CHOICE
+    assert len(binds) == 1
+    assert adapter.events[0][0] == "bind"
+    source_paths = {
+        node.provenance_ref.source_path for node in binds[0].nodes.values()
+    }
+    assert any(path.endswith("doc-quantum.md") for path in source_paths)
+    assert any(kind == "choose" for kind, _ in adapter.events)
+
+
+def test_recall_measurement_binds_compiled_graph_to_adapter_before_search(
+    tmp_path: Path,
+):
+    dataset = _write_synthetic_recall_dataset(tmp_path / "dataset")
+    adapter = _BindingAdapter()
+
+    report = measure_open_rag_bench_recall(
+        dataset,
+        revision="fixture-v1",
+        work_dir=tmp_path / "work",
+        question_count=3,
+        extra_document_count=2,
+        adapter=adapter,
+    )
+
+    binds = [graph for kind, graph in adapter.events if kind == "bind"]
+    assert report["strategy"] == SYSTEM_ONE_HOP_CHOICE
+    assert len(binds) == 1
+    assert adapter.events[0][0] == "bind"
+    source_paths = {
+        node.provenance_ref.source_path for node in binds[0].nodes.values()
+    }
+    assert any(path.endswith("doc-gold-one.md") for path in source_paths)
+    assert any(path.endswith("doc-extra-one.md") for path in source_paths)
+    assert any(kind == "choose" for kind, _ in adapter.events)
+
+
 def _assert_latency_report(latency_ms: dict[str, float]) -> None:
     assert set(latency_ms) == {"p50", "p95"}
     for value in latency_ms.values():
