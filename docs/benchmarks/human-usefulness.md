@@ -1,9 +1,10 @@
 # Human usefulness benchmark
 
 The fixed-task human usefulness benchmark scores `context_search` (the
-`algorithmic_walk` strategy) against a committed slice of four public legal and
-enterprise retrieval datasets, with no model calls, no embedding calls, and no
-network access. The driver is [`benchmarks/human_usefulness.py`](../../benchmarks/human_usefulness.py);
+`algorithmic_walk` strategy by default, or `system_one_hop_choice` when a
+`SystemOneAdapter` is supplied) against a committed slice of four public legal
+and enterprise retrieval datasets. The default run makes no model calls, no
+embedding calls, and no network access. The driver is [`benchmarks/human_usefulness.py`](../../benchmarks/human_usefulness.py);
 the fixture lives under [`tests/fixtures/human_usefulness/`](../../tests/fixtures/human_usefulness/).
 It is outside the shipped `episodic` package and is not imported by the MCP
 server, CLI, or context search.
@@ -126,6 +127,33 @@ dataset's episodic latency p95 is under 1,000 ms):
 uv run --extra dev pytest tests/unit/test_human_usefulness_benchmark.py -q -m benchmark -o addopts=''
 ```
 
+System One hop choice uses the same driver with an optional `SystemOneAdapter`
+(default remains `algorithmic_walk`):
+- `run_human_usefulness_benchmark(..., adapter=adapter)`
+- `run_open_rag_bench(..., adapter=adapter)`
+- `measure_open_rag_bench_recall(..., adapter=adapter)`
+
+Live fixture run with the local text-encoder laya-router (set
+`EPISODIC_LAYA_URL` and `EPISODIC_LAYA_API_KEY`):
+
+```bash
+EPISODIC_LAYA_URL=http://127.0.0.1:8100 \
+EPISODIC_LAYA_API_KEY="$LAYA_API_KEY" \
+uv run python - <<'PY'
+from pathlib import Path
+from benchmarks.human_usefulness import run_human_usefulness_benchmark
+from benchmarks.open_rag_bench import run_open_rag_bench
+from episodic.search.laya import LayaSystemOneAdapter
+
+adapter = LayaSystemOneAdapter.from_env(timeout=30)
+try:
+    print(run_human_usefulness_benchmark(adapter=adapter))
+    print(run_open_rag_bench(Path("tests/fixtures/open_rag_bench"), revision="fixture-v1", adapter=adapter))
+finally:
+    adapter.close()
+PY
+```
+
 ## Measured fixture results
 
 Fresh run on the committed fixture (2026-12-30, macOS arm64, CPython 3.13.15).
@@ -189,6 +217,64 @@ Every task has `answerability = 1.0`, `completeness = 1.0`,
   asserts every dataset's episodic p95 stays under the 1,000 ms bar; in that
   run it stayed in the tens of milliseconds. Latency varies slightly between
   runs.
+
+## System One hop choice runs
+
+Run on 2026-12-31 (macOS arm64, CPython 3.13.15) against the local text-first
+laya-router on `http://127.0.0.1:8100` (`/health`: `loaded:
+["typed-decisions","multilingual","english"]`, `device: "mps"`). The adapter is
+`LayaSystemOneAdapter.from_env(timeout=30)`; the run used the local router and no
+live external service or model downloads. The ranking rule is shared with the
+algorithmic walk, so completeness and recall@5/@20 match the algorithmic rows
+above; equal-score tie breaks can shift rank-1 because this run used a separate
+work directory. The walked package differs by strategy, which affects
+answerability when an expected document is outside the ranked top 20.
+
+| Dataset | Tasks | Docs | Model calls | p50 ms | p95 ms | R@1 | R@5 | R@20 | Passed |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `isaacus/legal-rag-bench` | 3 | 10 | 6 | 427.92 | 738.75 | 0.333 | 1.000 | 1.000 | true |
+| `reglab/housing_qa` | 1 | 12 | 3 | 340.86 | 340.86 | 1.000 | 1.000 | 1.000 | true |
+| `reglab/barexam_qa` | 2 | 16 | 8 | 588.97 | 1,406.63 | 1.000 | 1.000 | 1.000 | true |
+| `onyx-dot-app/EnterpriseRAG-Bench` | 5 | 16 | 9 | 200.98 | 573.55 | 0.600 | 0.800 | 1.000 | true |
+
+Overall: `strategy = "system_one_hop_choice"`, `passed = true`, `tasks = 11`,
+`documents = 54`, `model_call_count = 26`, elapsed `5.24 s`. Every dataset has
+`completeness = 1.0`, `evidence_quality = 1.0`, and `answerability = 1.0`.
+The `model_call_count` is the sum of System One adapter calls across the four
+fixed-task datasets; the local router’s per-call latency dominates this run.
+
+Open RAG Bench committed fixture (`tests/fixtures/open_rag_bench`, 3 questions)
+with the same adapter: `strategy = "system_one_hop_choice"`,
+`mean_recall = 0.5`, 3 results, elapsed `1.25 s`. The fixture has only 3
+documents, so the System One walk still resolves the same ranked document ids as
+the algorithmic run.
+
+Open RAG Bench recall measurement on the local full dataset copy (first 50
+`source == "text"` questions and 50 extra papers, 98 documents total) with the
+same adapter, run in a temporary work directory: `strategy =
+"system_one_hop_choice"`, product recall@1/@5/@20 = `0.400 / 0.580 / 0.800`,
+cold-text diagnostic = `0.640 / 0.840 / 1.000`, latency p50 `1,094.71 ms` and
+p95 `1,597.58 ms`, elapsed `141.18 s`. The temporary work directory means node
+ids (and equal-score tie breaks) can differ from the fixed-default Open RAG
+Bench numbers above; the cold-text diagnostic is unchanged.
+
+Full human-usefulness dataset copies (the same non-committed fixture directories
+used for the full-slice algorithmic notes), with the live System One adapter:
+
+| Full fixture | Tasks | Docs | Model calls | p50 ms | p95 ms | R@1 | R@5 | R@20 | Completeness | Answerability | Elapsed s | Passed |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `isaacus_full` | 100 | 2,761 | 110 | 754.11 | 1,369.80 | 0.010 | 0.070 | 0.120 | 0.120 | 0.120 | 122.92 | false |
+| `housing_wyoming_full` | 99 | 15,777 | 115 | 1,660.72 | 3,771.23 | 0.020 | 0.051 | 0.061 | 0.061 | 0.061 | 291.43 | false |
+| `enterprise_evidence_full` | 470 | 1,442 | 700 | 727.71 | 1,092.30 | 0.079 | 0.138 | 0.228 | 0.167 | 0.170 | 434.27 | false |
+
+These are the same ranking rule and corpora as the full-slice algorithmic
+measurements above: recall is essentially unchanged, while System One costs
+model calls and latency. Answerability is lower than the algorithmic report on
+these full copies because the System One walk follows fewer branches after the
+model stops, so expected documents are often not in the walked package. The
+85,677-document `barexam_full` copy was not run with System One in this pass
+(its algorithmic p50 alone is 16.8 s per question over 117 tasks); the committed
+barexam fixture run above covers the driver path.
 
 ## Full-slice measurements
 

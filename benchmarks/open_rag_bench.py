@@ -22,7 +22,12 @@ from typing import Any
 from episodic.eval import ensure_eval_corpus
 from episodic.graph import benchmark_runner_run_root, path_lock
 from episodic.model.document import load_graph
-from episodic.search.context import ALGORITHMIC_WALK, context_search
+from episodic.search.context import (
+    ALGORITHMIC_WALK,
+    SYSTEM_ONE_HOP_CHOICE,
+    SystemOneAdapter,
+    context_search,
+)
 
 DATASET_NAME = "vectara/open_ragbench"
 OPEN_RAG_BENCH_DIR_ENV = "EPISODIC_OPEN_RAG_BENCH_DIR"
@@ -122,8 +127,14 @@ def run_open_rag_bench(
     revision: str | None = None,
     work_dir: Path | None = None,
     limit: int | None = None,
+    adapter: SystemOneAdapter | None = None,
 ) -> dict[str, Any]:
-    """Build a context graph from a slice, score context search recall, return a report."""
+    """Build a context graph from a slice, score context search recall, return a report.
+
+    Without an ``adapter`` the search uses the algorithmic walk and makes no
+    model calls. With a ``SystemOneAdapter`` every search uses System One hop
+    choice.
+    """
     if revision is not None and not isinstance(revision, str):
         raise ValueError("Open RAG Bench revision must be a string")
     if limit is not None and (
@@ -145,6 +156,7 @@ def run_open_rag_bench(
             revision=resolved_revision,
             work_dir=resolved_work_dir,
             limit=limit,
+            adapter=adapter,
         )
     finally:
         if temporary is not None:
@@ -158,8 +170,14 @@ def measure_open_rag_bench_recall(
     work_dir: Path | None = None,
     question_count: int = 50,
     extra_document_count: int = 50,
+    adapter: SystemOneAdapter | None = None,
 ) -> dict[str, Any]:
-    """Measure product and cold-text recall plus search latency on an Open RAG Bench slice."""
+    """Measure product and cold-text recall plus search latency on an Open RAG Bench slice.
+
+    Without an ``adapter`` the search uses the algorithmic walk and makes no
+    model calls. With a ``SystemOneAdapter`` every search uses System One hop
+    choice.
+    """
     if revision is not None and not isinstance(revision, str):
         raise ValueError("Open RAG Bench revision must be a string")
     _require_positive_int(question_count, _QUESTION_COUNT_ERROR)
@@ -185,6 +203,7 @@ def measure_open_rag_bench_recall(
                 work_dir=resolved_work_dir,
                 question_count=question_count,
                 extra_document_count=extra_document_count,
+                adapter=adapter,
             )
         finally:
             if owns_work_dir:
@@ -202,16 +221,24 @@ def _run_benchmark(
     revision: str,
     work_dir: Path,
     limit: int | None,
+    adapter: SystemOneAdapter | None,
 ) -> dict[str, Any]:
     slice_ = load_open_rag_slice(dataset_dir)
     questions = slice_.questions[:limit] if limit is not None else slice_.questions
     slice_root = _resolve_slice_root(dataset_dir)
     run_root = _prepare_run_root(work_dir, slice_root)
     corpus, node_to_doc_id = _build_eval_corpus(run_root, slice_.documents)
+    strategy = SYSTEM_ONE_HOP_CHOICE if adapter is not None else ALGORITHMIC_WALK
 
     results: list[dict[str, Any]] = []
     for question in questions:
-        package = context_search(corpus.graph, corpus.root_id, question.question)
+        package = context_search(
+            corpus.graph,
+            corpus.root_id,
+            question.question,
+            strategy=strategy,
+            adapter=adapter,
+        )
         ranked_doc_ids = _ranked_doc_ids(package, node_to_doc_id)
         ranked_set = set(ranked_doc_ids)
         matched = sum(doc_id in ranked_set for doc_id in question.relevant_doc_ids)
@@ -232,6 +259,7 @@ def _run_benchmark(
     return {
         "dataset": DATASET_NAME,
         "revision": revision,
+        "strategy": strategy,
         "mean_recall": mean_recall,
         "results": results,
     }
@@ -244,6 +272,7 @@ def _measure_recall(
     work_dir: Path,
     question_count: int,
     extra_document_count: int,
+    adapter: SystemOneAdapter | None,
 ) -> dict[str, Any]:
     slice_root = _resolve_slice_root(dataset_dir)
     queries_raw = _read_json(slice_root / "queries.json", "queries.json")
@@ -262,13 +291,15 @@ def _measure_recall(
 
     run_root = _prepare_run_root(work_dir, slice_root)
     corpus, node_to_doc_id = _build_eval_corpus(run_root, documents)
+    strategy = SYSTEM_ONE_HOP_CHOICE if adapter is not None else ALGORITHMIC_WALK
 
     for question in questions:
         context_search(
             corpus.graph,
             corpus.root_id,
             question.question,
-            strategy=ALGORITHMIC_WALK,
+            strategy=strategy,
+            adapter=adapter,
         )
 
     product_flags: dict[str, dict[str, bool]] = {}
@@ -279,7 +310,8 @@ def _measure_recall(
             corpus.graph,
             corpus.root_id,
             question.question,
-            strategy=ALGORITHMIC_WALK,
+            strategy=strategy,
+            adapter=adapter,
         )
         latency_samples.append((time.perf_counter() - started) * 1000.0)
         ranked_doc_ids = _ranked_doc_ids(package, node_to_doc_id)
@@ -299,6 +331,7 @@ def _measure_recall(
     return {
         "dataset": DATASET_NAME,
         "revision": revision,
+        "strategy": strategy,
         "questions": len(questions),
         "documents": len(documents),
         "product": _aggregate_recall(results, "product"),
