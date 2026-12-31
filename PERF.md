@@ -182,38 +182,101 @@ with tempfile.TemporaryDirectory() as tmp:
 PY
 ```
 
-Measured on 2026-12-31 (macOS arm64, CPython 3.13.15). Timings vary with machine
+Measured on 2026-12-31 (macOS arm64, CPython 3.13.15) with the merged Laya
+hop-choice bounds and profiler trace changes (#192). Timings vary with machine
 load; counts and recall are deterministic. "Before" ran the same profiler command
-with the same default iterations against a Vega-default router
-(`LAYA_VEGA_DEFAULT=1`, `/health` `loaded: ["vega"]`, device `mps`); "After"
-ran against the rebuilt text-first router (`loaded: ["english","multilingual","typed-decisions"]`,
-device `mps`).
+against a Vega-default router (`LAYA_VEGA_DEFAULT=1`, `/health`
+`loaded: ["vega"]`, device `mps`); "After" ran against the rebuilt text-first
+router (`loaded: ["english","multilingual","typed-decisions"]`, device `mps`).
 
 | documents | iterations | Strategy | Before p50 / p95 ms | Before recall / calls | After p50 / p95 ms | After recall / calls |
 |---:|---:|---|---|---:|---|---:|---|
-| 3 | 5 | `algorithmic_walk` | 0.066 / 0.074 | 1.000 / 0 | 0.166 / 0.224 | 1.000 / 0 |
-| 3 | 5 | `system_one_hop_choice` | 697.101 / 1,280.656 | 0.000 / 20 | 1,978.462 / 2,832.621 | 0.667 / 95 |
-| 3 | 5 | `cooperative_walk` | 0.038 / 0.148 | 1.000 / 0 | 0.069 / 0.174 | 1.000 / 0 |
-| 12 | 5 | `algorithmic_walk` | 0.367 / 0.450 | 1.000 / 0 | 0.697 / 4.328 | 1.000 / 0 |
-| 12 | 5 | `system_one_hop_choice` | 1,731.427 / 2,623.695 | 0.000 / 20 | 652.176 / 1,208.566 | 0.333 / 50 |
-| 12 | 5 | `cooperative_walk` | 0.107 / 0.118 | 1.000 / 0 | 0.367 / 1.009 | 1.000 / 0 |
-| 10,000 | 1 | `algorithmic_walk` | — | — | 3.103 / 46.671 | 0.333 / 0 |
-| 10,000 | 1 | `system_one_hop_choice` | 7,559.247 / 7,875.246 (earlier Vega run) | 0.000 / 3 | 833.252 / 902.956 | 0.000 / 3 |
-| 10,000 | 1 | `cooperative_walk` | 4.736 / 7,665.913 (earlier Vega run) | 0.333 / 1 | 2.409 / 1,025.355 | 0.333 / 1 |
+| 3 | 5 | `algorithmic_walk` | 0.036 / 0.102 | 1.000 / 0 | 0.115 / 0.131 | 1.000 / 0 |
+| 3 | 5 | `system_one_hop_choice` | 761.466 / 1,360.710 | 0.000 / 20 | 1,350.181 / 1,631.767 | 1.000 / 65 |
+| 3 | 5 | `cooperative_walk` | 0.078 / 0.134 | 1.000 / 0 | 0.157 / 0.201 | 1.000 / 0 |
+| 12 | 5 | `algorithmic_walk` | 0.109 / 0.113 | 1.000 / 0 | 0.253 / 0.280 | 1.000 / 0 |
+| 12 | 5 | `system_one_hop_choice` | 1,568.484 / 2,142.098 | 0.000 / 20 | 1,074.878 / 1,266.256 | 0.667 / 40 |
+| 12 | 5 | `cooperative_walk` | 0.104 / 0.128 | 1.000 / 0 | 0.099 / 0.133 | 1.000 / 0 |
+| 10,000 | 1 | `algorithmic_walk` | 1.388 / 33.121 | 0.333 / 0 | 1.210 / 30.742 | 0.333 / 0 |
+| 10,000 | 1 | `system_one_hop_choice` | 7,729.348 / 7,750.803 | 0.000 / 3 | 671.761 / 929.177 | 0.000 / 4 |
+| 10,000 | 1 | `cooperative_walk` | 1.119 / 32.199 | 0.333 / 0 | 1.066 / 29.286 | 0.333 / 0 |
 
 Per-question `system_one_hop_choice` trace summary after the router change:
-- `documents=3`: q0 1,728.021/2,079.135 ms recall 1.000 (30 calls); q1 1,854.527/2,579.340 ms recall 0.000 (30 calls); q2 2,225.132/2,832.621 ms recall 1.000 (35 calls)
-- `documents=12`: q0 652.176/671.984 ms recall 0.000 (15 calls); q1 1,196.182/1,208.566 ms recall 1.000 (25 calls); q2 465.775/466.366 ms recall 0.000 (10 calls)
-- `documents=10_000`: q0 831.794 ms recall 0.000 (1 call); q1 833.252 ms recall 0.000 (1 call); q2 902.956 ms recall 0.000 (1 call)
+- `documents=3`: q0 1,569.378/1,631.767 ms recall 1.000 (25 calls); q1 1,321.507/1,350.181 ms recall 1.000 (20 calls); q2 1,335.553/1,370.148 ms recall 1.000 (20 calls)
+- `documents=12`: q0 1,219.418/1,266.256 ms recall 1.000 (15 calls); q1 1,144.999/1,244.713 ms recall 1.000 (15 calls); q2 837.090/863.467 ms recall 0.000 (10 calls)
+- `documents=10_000`: q0 666.348 ms recall 0.000 (1 call); q1 929.177 ms recall 0.000 (2 calls); q2 671.761 ms recall 0.000 (1 call)
 
 The text encoder speeds each individual hop (133–193 ms warm vs 240–2,450 ms for
-Vega) and at 10,000 documents cuts the System One search p50 from 7,559 ms to
-833 ms while keeping 3 calls. On the 3-document graph the encoder does not stop
-early, so it makes 95 calls (5–6 per search) and the aggregate p50 is higher
-than Vega's 20-call run, while recall rises from 0.000 to 0.667; at 12 documents
-it cuts p50 from 1,731 ms to 652 ms and raises recall from 0.000 to 0.333. The
-cooperative walk stays at algorithmic-walk speed (0 calls) on every graph that
-fits the caps.
+Vega) and at 10,000 documents cuts the System One search p50 from 7,729 ms to
+672 ms while keeping recall at 0.000 (3 calls before, 4 after, under the
+64-choice adapter cap). On the 3-document graph the encoder does not stop early,
+so it makes 65 calls (3–4 per search) and the aggregate p50 is higher than
+Vega's 20-call run, while recall rises from 0.000 to 1.000; at 12 documents it
+cuts p50 from 1,568 ms to 1,075 ms and raises recall from 0.000 to 0.667. The
+cooperative walk stays at algorithmic-walk speed (0 calls) on all three graphs:
+the 3- and 12-document walks fit under the caps, and the 10,000-document root
+offers 100 choices, above the 16-choice cooperative guidance budget, so
+guidance is skipped.
+
+## Laya hop-choice bounds and profiler trace
+
+`System One hop choice` and `cooperative_walk` now omit already-visited nodes and cap adapter choices at 64 (`COOPERATIVE_MAX_CHOICES` is 16, so cooperative guidance is skipped when an ambiguous node has more than 16 unvisited choices). `HopDecision` preserves Laya's `abstain`, `route`, `model`, `latency_ms`, request size, and criteria size; the profiler records the adapter name plus one trace per call. `cooperative_walk` falls back to the algorithmic package with a RuntimeWarning if optional model guidance fails and does not follow abstained/review answers.
+
+Live profiler against the local laya-router on `127.0.0.1:8100` (the router still forces Vega; see the laya-router spec), deterministic benchmark graph, one iteration, timeout 30 s:
+
+```bash
+EPISODIC_LAYA_URL=http://127.0.0.1:8100 \
+EPISODIC_LAYA_API_KEY=<local-router-key> \
+uv run python - <<'PY'
+import tempfile
+from pathlib import Path
+from episodic.search.benchmark import profile_context_search_benchmark
+from episodic.search.laya import LayaSystemOneAdapter
+
+adapter = LayaSystemOneAdapter.from_env(timeout=30)
+try:
+    for docs in (3, 12, 10_000):
+        work = Path(tempfile.mkdtemp(prefix=f"episodic-laya-{docs}-"))
+        report = profile_context_search_benchmark(work, documents=docs, iterations=1, adapter=adapter)
+        print("docs", docs, "adapter_name", report["adapter_name"])
+        for name, stats in report["strategies"].items():
+            print(name, stats["p50_ms"], stats["p95_ms"], stats["mean_recall"], stats["total_model_calls"], stats["failed"])
+            for question in stats["per_question"]:
+                print(" ", question["question_index"], question["question"], question["calls"])
+finally:
+    adapter.close()
+PY
+```
+
+Before (same live router, `documents=3` / `12` / `10_000`):
+
+| Documents | algorithmic_walk | system_one_hop_choice | cooperative_walk |
+|---:|---|---|---|
+| 3 | recall 1.000, p50 0.03 ms, 0 calls | recall 0.000, p50 202.9 ms, p95 369.8 ms, 4 calls | recall 1.000, p50 0.03 ms, 0 calls |
+| 12 | recall 1.000, p50 0.3 ms, 0 calls | recall 0.000, p50 470.3 ms, p95 649.9 ms, 4 calls | recall 1.000, p50 0.1 ms, 0 calls |
+| 10,000 | recall 0.333, p50 1.0 ms, p95 25.5 ms | recall 0.000, p50 7,536.4 ms, p95 8,727.3 ms, 1 call per question | recall 0.333, p50 1.4 ms, p95 10,643.4 ms, 1 call, 10-second warning |
+
+After (same live router, same command, new adapter/profiler):
+
+| Documents | algorithmic_walk | system_one_hop_choice | cooperative_walk |
+|---:|---|---|---|
+| 3 | recall 1.000, p50 0.04 ms, p95 0.04 ms, 0 calls | recall 0.000, p50 1,976.5 ms, p95 2,758.8 ms, 4 calls | recall 1.000, p50 0.04 ms, p95 0.04 ms, 0 calls |
+| 12 | recall 1.000, p50 0.10 ms, p95 0.11 ms, 0 calls | recall 0.000, p50 3,650.1 ms, p95 4,423.7 ms, 4 calls | recall 1.000, p50 0.23 ms, p95 0.27 ms, 0 calls |
+| 10,000 | recall 0.333, p50 1.28 ms, p95 32.27 ms, 0 calls | recall 0.000, p50 17,347.6 ms, p95 17,406.0 ms, 3 calls, 64 options | recall 0.333, p50 1.05 ms, p95 28.66 ms, 0 calls |
+
+Per-call trace summary from the after run (node ids abbreviated; edge ids mapped back to benchmark labels):
+
+- `documents=3`:
+  - Q0 "where is doc-001": root `benchmark` options 1, elapsed 1151.4 ms, router 1149.8 ms, top `d000` prob 1.000, stop 0.961, abstained false, route auto, model vega, request 564 chars, criteria 89 chars. At `d000`: options 3, elapsed 1607.0 ms, router 1604.9 ms, probabilities `{doc-001: 0.3535, doc-002: 0.3195, doc-003: 0.3270}`, top `doc-001` 0.3535, stop 0.949, abstained true, route review, model vega, request 742 chars, criteria 267 chars.
+  - Q1 "where is doc-001 in this directory": `d000` options 3, elapsed 1976.2 ms, router 1974.1 ms, probabilities `{doc-001: 0.3537, doc-002: 0.3156, doc-003: 0.3307}`, top `doc-001` 0.3537, stop 0.958, abstained true, route review, model vega, request 760 chars, criteria 267 chars.
+  - Q2 "where is doc-002": `d000` options 3, elapsed 1713.2 ms, router 1711.2 ms, probabilities `{doc-001: 0.3379, doc-002: 0.3316, doc-003: 0.3305}`, top `doc-001` 0.3379, stop 0.948, abstained true, route review, model vega, request 742 chars, criteria 267 chars.
+- `documents=12`:
+  - Q0 "where is doc-001": root `benchmark` options 1, elapsed 1024.3 ms, router 1023.0 ms, top `d000` prob 1.000, stop 0.961, abstained auto. At `d000`: options 12, elapsed 3399.2 ms, router 3397.8 ms, top `doc-007` prob 0.1009 (word probabilities 0.0695-0.1009), stop 0.949, abstained true, route review, model vega, request 1546 chars, criteria 1071 chars.
+  - Q1 "where is doc-001 in this directory": `d000` options 12, elapsed 3649.8 ms, router 3647.8 ms, top `doc-007` prob 0.1027, stop 0.958, abstained true, route review, model vega.
+  - Q2 "where is doc-009": `d000` options 12, elapsed 3411.2 ms, router 3409.1 ms, top `doc-007` prob 0.1005, stop 0.950, abstained true, route review, model vega.
+- `documents=10_000`: System One made 3 calls (one per question), each with 64 options, elapsed 16,901-17,404 ms, router 16,897-17,399 ms, top probabilities 0.019-0.020, stop 0.920-0.961, abstained true, route review, model vega. Cooperative made 0 calls because the root offered 100 choices (>16), so it returned the algorithmic package in p95 28.66 ms without the 10-second warning.
+
+The absolute live timings vary with machine load; this run overlapped other local work and was slower than an earlier run (System One 7-9 s per 10k call then). Counts and recall are deterministic. The trace still shows why System One cannot help this benchmark: the router uses `vega`, the model abstains/reviews with a near-uniform distribution, and its stop score (0.92-0.96) is far above every edge probability, so `probability > stop_score` selects no hop. The 101-option HTTP 413 error (`too many choice options for 'next_hop' (101 > 100)`) is prevented on the adapter side by the 64-option cap. The default suite stays offline: `uv run --extra dev pytest -q`.
 
 ## Context-graph bundle layout measurement
 

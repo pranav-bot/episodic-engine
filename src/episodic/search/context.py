@@ -22,6 +22,8 @@ NODE_CAP = 2000
 BEAM_WIDTH = 3
 CALL_BUDGET = 8
 COOPERATIVE_CALL_BUDGET = 3
+MAX_SYSTEM_ONE_CHOICES = 64
+COOPERATIVE_MAX_CHOICES = 16
 RANKED_DOCUMENT_CAP = 20
 
 
@@ -57,6 +59,12 @@ class IncidentChoice:
 class HopDecision:
     probabilities: Mapping[str, float]
     stop_score: float
+    abstained: bool = False
+    route: str | None = None
+    model: str | None = None
+    latency_ms: float | None = None
+    request_chars: int | None = None
+    criteria_chars: int | None = None
 
 
 class SystemOneAdapter(Protocol):
@@ -138,12 +146,20 @@ def context_search(
         )
         calls = 0
         if hit_node_cap:
-            priority, calls = _system_one_guidance(
+            priority, calls, guidance_error = _system_one_guidance(
                 graph, root_id, search_question, adapter, members, allowed_edge_types
             )
-            nodes, interior, boundary, _ = _algorithmic_walk(
-                graph, root_id, members, allowed_edge_types, priority=priority
-            )
+            if guidance_error is not None:
+                warnings.warn(
+                    f"cooperative walk guidance skipped: {guidance_error}",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+                priority = None
+            if priority and any(priority.values()):
+                nodes, interior, boundary, _ = _algorithmic_walk(
+                    graph, root_id, members, allowed_edge_types, priority=priority
+                )
         strategy_name = COOPERATIVE_WALK
     else:
         nodes, interior, boundary, _ = _algorithmic_walk(
@@ -246,11 +262,16 @@ def _document_score(graph: MemoryGraph, document: HotNode, patterns: tuple[re.Pa
     return sum(1 for pattern in patterns if any(pattern.search(text) for text in texts))
 
 
+def _term_patterns(question: str) -> tuple[re.Pattern[str], ...]:
+    return tuple(
+        re.compile(rf"(?<!\w){re.escape(term)}(?!\w)") for term in _question_terms(question)
+    )
+
+
 def _rank_documents(graph: MemoryGraph, members: set[str], question: str) -> tuple[RankedDocument, ...]:
-    terms = _question_terms(question)
-    if not terms:
+    patterns = _term_patterns(question)
+    if not patterns:
         return ()
-    patterns = tuple(re.compile(rf"(?<!\w){re.escape(term)}(?!\w)") for term in terms)
     scored: list[tuple[int, str, HotNode]] = []
     for member_id in members:
         node = graph.nodes[member_id]
@@ -294,6 +315,32 @@ def _choose_hop(
         raise ContextSearchError("model call failed") from exc
 
 
+def _choice_text(graph: MemoryGraph, choice: IncidentChoice) -> str:
+    node = graph.nodes.get(choice.other_id)
+    if node is None:
+        return choice.other_id.casefold()
+    parts = [node.type, node.label, node.provenance_ref.source_path]
+    if node.provenance_ref.locator:
+        parts.append(node.provenance_ref.locator)
+    return " ".join(parts).casefold()
+
+
+def _bounded_choices(
+    graph: MemoryGraph,
+    choices: Iterable[IncidentChoice],
+    question: str,
+    limit: int,
+) -> tuple[IncidentChoice, ...]:
+    patterns = _term_patterns(question)
+    ranked = []
+    for index, choice in enumerate(choices):
+        text = _choice_text(graph, choice)
+        score = sum(1 for pattern in patterns if pattern.search(text))
+        ranked.append((-score, index, choice))
+    ranked.sort(key=lambda item: (item[0], item[1]))
+    return tuple(choice for _score, _index, choice in ranked[:limit])
+
+
 def _ordered_incident(
     graph: MemoryGraph,
     node_id: str,
@@ -318,7 +365,7 @@ def _system_one_guidance(
     adapter: SystemOneAdapter,
     members: set[str],
     edge_types: frozenset[str],
-) -> tuple[dict[str, tuple[str, ...]], int]:
+) -> tuple[dict[str, tuple[str, ...]], int, ContextSearchError | None]:
     """Ask System One only at ambiguous nodes to prioritize branches under the walk caps."""
     priority: dict[str, tuple[str, ...]] = {}
     queue = [root_id]
@@ -331,22 +378,30 @@ def _system_one_guidance(
         if not unvisited:
             priority[current] = ()
             continue
+        if len(unvisited) > COOPERATIVE_MAX_CHOICES:
+            priority[current] = ()
+            continue
         if len(unvisited) == 1:
             chosen = unvisited
         else:
-            decision = _choose_hop(adapter, current, question, choices)
+            offered = _bounded_choices(
+                graph, unvisited, question, COOPERATIVE_MAX_CHOICES
+            )
+            try:
+                decision = _choose_hop(adapter, current, question, offered)
+            except ContextSearchError as exc:
+                return priority, calls, exc
             calls += 1
-            chosen = [
-                choice
-                for choice in _taken(decision, choices)
-                if choice.other_id not in visited
-            ][:BEAM_WIDTH]
+            if decision.abstained or decision.route == "review":
+                priority[current] = ()
+                break
+            chosen = _taken(decision, unvisited)[:BEAM_WIDTH]
         priority[current] = tuple(choice.other_id for choice in chosen)
         for choice in chosen:
             if choice.other_id not in visited:
                 visited.add(choice.other_id)
                 queue.append(choice.other_id)
-    return priority, calls
+    return priority, calls, None
 
 
 def _algorithmic_walk(
@@ -444,12 +499,22 @@ def _system_one_walk(
                 continue
             expanded.add(node_id)
             choices = _choices(graph, node_id, members, edge_types)
-            decision = _choose_hop(adapter, node_id, question, choices)
-            calls += 1
             for choice in choices:
                 if not choice.inside:
                     boundary.append(BoundaryEdge(choice.edge_type, node_id, choice.other_id))
-            for choice in _taken(decision, choices):
+            unvisited = [
+                choice
+                for choice in choices
+                if choice.inside and choice.other_id not in depth_of
+            ]
+            offered = _bounded_choices(
+                graph, unvisited, question, MAX_SYSTEM_ONE_CHOICES
+            )
+            if not offered:
+                continue
+            decision = _choose_hop(adapter, node_id, question, offered)
+            calls += 1
+            for choice in _taken(decision, offered):
                 probability = decision.probabilities.get(choice.edge_id, 0.0)
                 candidates.append((score + probability, choice.edge_id, choice, node_id, depth))
         if not candidates:

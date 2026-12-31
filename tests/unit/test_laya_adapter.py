@@ -175,7 +175,7 @@ def test_zero_inside_choices_skips_http_call_and_records_boundary():
             package = context_search(graph, root.id, "where is root", adapter=adapter)
 
     assert len(server.requests) == 0
-    assert package.model_call_count == 1
+    assert package.model_call_count == 0
     assert [n.id for n in package.nodes] == [root.id]
     assert [(e.type, e.outside_id) for e in package.boundary_edges] == [("calls", outside.id)]
 
@@ -250,8 +250,8 @@ def test_hop_selection_request_contract_keepalive_and_close():
         ("calls", root.id, outside.id),
         ("contains", root.id, parent.id),
     ]
-    assert package.model_call_count == 3
-    assert len(server.requests) == 6
+    assert package.model_call_count == 2
+    assert len(server.requests) == 4
 
     first = server.requests[0]
     assert first["path"] == "/proxy/v1/systemone"
@@ -392,7 +392,7 @@ def test_stop_abstain_true_with_valid_noul_does_not_block_traversal():
             package = context_search(graph, root.id, "goal", adapter=adapter)
 
     assert {n.id for n in package.nodes} == {root.id, child.id}
-    assert package.model_call_count == 2
+    assert package.model_call_count == 1
 
 
 @pytest.mark.parametrize(
@@ -433,14 +433,29 @@ def test_strict_and_fallback_stop_shapes_and_unoffered_edge_filtering(stop_paylo
 
 
 def test_keepalive_remote_disconnected_reconnects_once():
-    graph, root, child, eid = make_two_node_graph()
+    graph = MemoryGraph()
+    root = graph.add_node(make_node("root"))
+    child = graph.add_node(make_node("child"))
+    grandchild = graph.add_node(make_node("grandchild"))
+    link(graph, root, child, "contains")
+    link(graph, child, grandchild, "contains")
 
     def respond(req, handler):
         if req["call_index"] == 0:
-            return stop_response(eid, edge_prob=0.9, stop_noul=0.1)(req, handler)
+            alias = next(iter(req["body"]["questions"]["next_hop"]["criteria"]))
+            return (
+                200,
+                {"answers": {"next_hop": {"probabilities": {alias: 0.9}}, "stop": {"noul": 0.1}}},
+                False,
+            )
         if req["call_index"] == 1:
             return (None, b"", True)
-        return stop_response(eid)(req, handler)
+        alias = next(iter(req["body"]["questions"]["next_hop"]["criteria"]))
+        return (
+            200,
+            {"answers": {"next_hop": {"probabilities": {alias: 0.05}}, "stop": {"noul": 0.95}}},
+            False,
+        )
 
     with RecordingLayaServer(respond) as server:
         with LayaSystemOneAdapter(server.base_url) as adapter:
@@ -501,27 +516,20 @@ def test_shared_adapter_handles_concurrent_searches_safely():
     assert all({n.id for n in pkg.nodes} == {root.id, child.id} for pkg in packages)
 
 
-def test_self_loop_choice_is_deduplicated_to_single_alias():
+def test_self_loop_is_not_offered_to_system_one():
     graph = MemoryGraph()
     root = graph.add_node(make_node("root"))
     link(graph, root, root, "calls")
 
-    def respond(req, handler):
-        criteria = req["body"]["questions"]["next_hop"]["criteria"]
-        return (
-            200,
-            {"answers": {"next_hop": {"probabilities": {"1": 0.9}}, "stop": {"noul": 0.1}}},
-            False,
-        )
-
-    with RecordingLayaServer(respond) as server:
+    with RecordingLayaServer(lambda req, handler: (200, {}, False)) as server:
         with LayaSystemOneAdapter(server.base_url) as adapter:
             package = context_search(graph, root.id, "recursive call", adapter=adapter)
 
-    assert len(server.requests) == 1
-    criteria = server.requests[0]["body"]["questions"]["next_hop"]["criteria"]
-    assert list(criteria) == ["1"]
-    assert [(e.type, e.source_id, e.target_id) for e in package.interior_edges] == [("calls", root.id, root.id)]
+    assert server.requests == []
+    assert package.strategy == "system_one_hop_choice"
+    assert [n.id for n in package.nodes] == [root.id]
+    assert package.interior_edges == ()
+    assert package.model_call_count == 0
 
 
 @pytest.mark.parametrize("status", [401, 408, 413, 422, 500, 503])
@@ -646,7 +654,7 @@ def test_graph_enrichment_uses_hot_fields_only_and_never_reads_payloads(monkeypa
             package = context_search(graph, root.id, "find token logic", adapter=adapter)
 
     assert {n.id for n in package.nodes} == {root.id, child.id}
-    assert len(server.requests) == 2
+    assert len(server.requests) == 1
 
     first_body = server.requests[0]["body"]
     assert "id" not in first_body["state"]["current_node"]
@@ -657,18 +665,7 @@ def test_graph_enrichment_uses_hot_fields_only_and_never_reads_payloads(monkeypa
         "locator": "L10-L20",
     }
     assert first_body["questions"]["next_hop"]["criteria"] == {
-        "1": "out contains -> file tokens.py (src/tokens.py)",
-    }
-
-    second_body = server.requests[1]["body"]
-    assert "id" not in second_body["state"]["current_node"]
-    assert second_body["state"]["current_node"] == {
-        "type": "file",
-        "label": "tokens.py",
-        "source_path": "src/tokens.py",
-    }
-    assert second_body["questions"]["next_hop"]["criteria"] == {
-        "1": "in contains -> symbol verify_token (src/auth.py)",
+        "1": "file tokens.py at src/tokens.py (out contains)",
     }
 
     serialized_requests = json.dumps([req["body"] for req in server.requests])
@@ -744,7 +741,9 @@ def test_huge_hot_fields_and_question_bound_serialized_state_below_50000_chars(f
     assert len(state["current_node"]["label"]) < len(huge)
     assert len(state["current_node"]["source_path"]) < len(huge)
     assert len(state["current_node"]["locator"]) < len(huge)
-    assert len(body["questions"]["next_hop"]["criteria"]["1"]) < 2_000
+    criterion = body["questions"]["next_hop"]["criteria"]["1"]
+    assert len(criterion) <= 1_024
+    assert criterion.endswith("(out contains)")
 
 
 def test_high_fanout_node_bounds_serialized_state_and_criteria_below_50000_chars():
@@ -781,8 +780,8 @@ def test_high_fanout_node_bounds_serialized_state_and_criteria_below_50000_chars
     req = server.requests[0]
     state = req["body"]["state"]
     criteria = req["body"]["questions"]["next_hop"]["criteria"]
-    assert set(criteria) == {str(index) for index in range(1, 71)}
-    assert edge_ids[0] not in criteria
+    assert set(criteria) == {str(index) for index in range(1, 65)}
+    assert len(criteria) == 64
     assert len(json.dumps(state, ensure_ascii=False)) < 50_000
     assert len(json.dumps(criteria, ensure_ascii=False)) < 50_000
     assert "😀" in req["raw_text"]
@@ -1005,3 +1004,80 @@ def test_live_laya_router_smoke():
 
 
 
+
+
+def test_choose_preserves_model_metadata_and_request_size():
+    from episodic.search.context import IncidentChoice
+
+    graph, root, child, eid = make_two_node_graph()
+    choices = (IncidentChoice(eid, "contains", "out", child.id, True),)
+
+    def respond(req, handler):
+        return (
+            200,
+            {
+                "answers": {
+                    "next_hop": {
+                        "probabilities": {"1": 0.7},
+                        "abstain": True,
+                        "route": "review",
+                    },
+                    "stop": {"noul": 0.2},
+                },
+                "routing": {"model": "vega"},
+                "latency_ms": 12.5,
+            },
+            False,
+        )
+
+    with RecordingLayaServer(respond) as server:
+        with LayaSystemOneAdapter(server.base_url, graph=graph) as adapter:
+            decision = adapter.choose(root.id, "goal", choices)
+
+    assert decision.probabilities == {eid: 0.7}
+    assert decision.stop_score == 0.2
+    assert decision.abstained is True
+    assert decision.route == "review"
+    assert decision.model == "vega"
+    assert decision.latency_ms == 12.5
+    assert decision.request_chars == len(json.dumps(server.requests[0]["body"]).encode("utf-8"))
+    expected_criteria = {"1": "symbol child at src/app.py (out contains)"}
+    assert decision.criteria_chars == len(json.dumps(expected_criteria, ensure_ascii=False))
+
+
+def test_halt_on_model_abstain_still_preserves_metadata():
+    from episodic.search.context import IncidentChoice
+
+    graph, root, child, eid = make_two_node_graph()
+    choices = (IncidentChoice(eid, "contains", "out", child.id, True),)
+
+    def respond(req, handler):
+        return (
+            200,
+            {
+                "answers": {
+                    "next_hop": {
+                        "probabilities": {"1": 0.7},
+                        "abstain": True,
+                        "route": "review",
+                    },
+                    "stop": {"noul": 0.2},
+                },
+                "routing": {"model": "vega"},
+                "latency_ms": 12.5,
+            },
+            False,
+        )
+
+    with RecordingLayaServer(respond) as server:
+        with LayaSystemOneAdapter(
+            server.base_url, graph=graph, halt_on_model_abstain=True
+        ) as adapter:
+            decision = adapter.choose(root.id, "goal", choices)
+
+    assert decision.probabilities == {}
+    assert decision.stop_score == 1.0
+    assert decision.abstained is True
+    assert decision.route == "review"
+    assert decision.model == "vega"
+    assert decision.latency_ms == 12.5
