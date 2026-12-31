@@ -73,6 +73,18 @@ class SystemOneAdapter(Protocol):
         """One non-generative call. Probabilities are keyed by edge id."""
 
 
+class GraphBindableAdapter(Protocol):
+    def bind_graph(self, graph: MemoryGraph) -> None:
+        """Attach the compiled corpus graph used for adapter-side formatting."""
+
+
+def bind_adapter_graph(adapter: SystemOneAdapter | None, graph: MemoryGraph) -> None:
+    """Bind the compiled corpus graph to adapters that support graph binding."""
+    bind = getattr(adapter, "bind_graph", None)
+    if callable(bind):
+        bind(graph)
+
+
 class QuestionInterpreter(Protocol):
     def interpret(self, question: str, root_id: str) -> str:
         """One non-generative call to interpret the question before traversal."""

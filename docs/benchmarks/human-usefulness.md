@@ -133,6 +133,16 @@ System One hop choice uses the same driver with an optional `SystemOneAdapter`
 - `run_open_rag_bench(..., adapter=adapter)`
 - `measure_open_rag_bench_recall(..., adapter=adapter)`
 
+Every benchmark driver calls the optional duck-typed `bind_graph(graph)` hook on
+the adapter after compiling each corpus and before searching. `LayaSystemOneAdapter`
+implements the hook, so live requests automatically carry readable criteria
+(such as `file auth.py at src/auth.py (out contains)`) and a `current_node` with
+`type`, `label`, and `source_path` instead of opaque node ids. Plain fake
+adapters without the hook keep working unchanged, and `from_env(graph=...)` /
+the constructor `graph=` remain valid for direct callers. The human-usefulness
+driver rebinds the graph for each dataset so an adapter never retains another
+dataset's graph.
+
 Live fixture run with the local text-encoder laya-router (set
 `EPISODIC_LAYA_URL` and `EPISODIC_LAYA_API_KEY`):
 
@@ -147,12 +157,23 @@ from episodic.search.laya import LayaSystemOneAdapter
 
 adapter = LayaSystemOneAdapter.from_env(timeout=30)
 try:
+    # The drivers bind each compiled dataset graph automatically.
     print(run_human_usefulness_benchmark(adapter=adapter))
     print(run_open_rag_bench(Path("tests/fixtures/open_rag_bench"), revision="fixture-v1", adapter=adapter))
 finally:
     adapter.close()
 PY
 ```
+
+Measured effect of binding the compiled graph on the same text-first
+laya-router (same machine, same fixtures):
+- `documents=12`, `iterations=5`, `system_one_hop_choice`: unbound recall
+  `0.667` → graph-bound recall `1.000`.
+- `documents=3`, `iterations=5`: p50 `1,392.8 ms` → `615.5 ms`, timed calls
+  `65` → `40`, recall `1.000` both.
+- `documents=10_000`, `iterations=1`: recall `0.000` both (still blocked by
+  the stop-score / choice-cap issues), p50 `699.4 ms` → `531.2 ms`, calls
+  `4` both.
 
 ## Measured fixture results
 

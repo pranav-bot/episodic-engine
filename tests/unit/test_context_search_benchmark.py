@@ -18,6 +18,66 @@ class _Down:
         raise ContextSearchError("model call failed")
 
 
+class _BindingAdapter:
+    def __init__(self) -> None:
+        self.events: list[tuple[str, object]] = []
+
+    def bind_graph(self, graph: MemoryGraph) -> None:
+        self.events.append(("bind", graph))
+
+    def choose(self, node_id, question, choices):
+        self.events.append(("choose", node_id))
+        return HopDecision(
+            probabilities={choice.edge_id: 0.9 for choice in choices if choice.inside},
+            stop_score=0.1,
+        )
+
+
+def test_runner_binds_compiled_graph_to_adapter_before_search(tmp_path: Path):
+    adapter = _BindingAdapter()
+    directory = tmp_path / "bench"
+
+    report = run_context_search_benchmark(
+        directory, documents=3, iterations=1, adapter=adapter
+    )
+    version = ensure_benchmark_graph(directory, documents=3)
+
+    binds = [graph for kind, graph in adapter.events if kind == "bind"]
+    assert report["system_one_adapter"] == "caller"
+    assert len(binds) == 1
+    assert adapter.events[0][0] == "bind"
+    assert set(binds[0].nodes) == set(version.graph.nodes)
+    assert set(binds[0].edges) == set(version.graph.edges)
+    assert any(kind == "choose" for kind, _ in adapter.events)
+
+
+def test_profiler_binds_compiled_graph_to_adapter_before_search(tmp_path: Path):
+    adapter = _BindingAdapter()
+    directory = tmp_path / "bench"
+
+    profile_context_search_benchmark(
+        directory, documents=3, iterations=1, adapter=adapter
+    )
+    version = ensure_benchmark_graph(directory, documents=3)
+
+    binds = [graph for kind, graph in adapter.events if kind == "bind"]
+    assert len(binds) == 1
+    assert adapter.events[0][0] == "bind"
+    assert set(binds[0].nodes) == set(version.graph.nodes)
+    assert set(binds[0].edges) == set(version.graph.edges)
+
+
+def test_recording_adapter_forwards_bind_graph_and_skips_plain_adapters():
+    from episodic.search.benchmark import _RecordingAdapter
+
+    adapter = _BindingAdapter()
+    graph = MemoryGraph()
+    _RecordingAdapter(adapter).bind_graph(graph)
+    _RecordingAdapter(_Down()).bind_graph(graph)
+
+    assert adapter.events == [("bind", graph)]
+
+
 def test_benchmark_records_the_whole_graph_version(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     directory = tmp_path / "bench"
     version = ensure_benchmark_graph(directory, documents=3)
