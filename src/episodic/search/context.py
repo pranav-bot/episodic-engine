@@ -261,9 +261,6 @@ class QuestionTerms:
     terms: tuple[str, ...]
     patterns: tuple[re.Pattern[str], ...]
 
-    def matches(self, text: str) -> bool:
-        return any(pattern.search(text) for pattern in self.patterns)
-
     def score_text(self, text: str) -> int:
         return sum(1 for pattern in self.patterns if pattern.search(text))
 

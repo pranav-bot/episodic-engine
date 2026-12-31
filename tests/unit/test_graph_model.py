@@ -1350,3 +1350,32 @@ def test_failed_body_restore_keeps_backup_instead_of_deleting_old_body(tmp_path)
     assert path.read_bytes() == original_graph
     assert len(backups) == 1
     assert backups[0].read_bytes() == original_body
+
+
+def test_payload_map_update_accepts_generator_entries():
+    graph = memory_graph()
+
+    graph.payloads.update((key, b"body") for key in ("a", "b"))
+
+    assert dict(graph.payloads) == {"a": b"body", "b": b"body"}
+
+
+def test_hot_loaded_payload_clear_removes_side_store_bodies(tmp_path):
+    graph = memory_graph()
+    first = graph.add_node(hot_node("first", "first"))
+    second = graph.add_node(hot_node("second", "second"))
+    graph.put_payload(first.id, b"first body")
+    graph.put_payload(second.id, b"second body")
+    path = tmp_path / "graph.json"
+    save_graph(path, "Code", graph)
+
+    _name, hot = load_graph(path, load_payloads=False)
+    hot.payloads.clear()
+    hot.put_payload(first.id, b"replacement body")
+    save_graph(path, "Code", hot)
+
+    assert read_payload(path, first.id) == b"replacement body"
+    assert read_payload(path, second.id) is None
+    assert sorted(item.name for item in (path.parent / "payloads").iterdir()) == [
+        f"{first.id}.json"
+    ]

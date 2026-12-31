@@ -411,7 +411,7 @@ def save_graph(path: Path, name: str, graph: Any) -> None:
         raise
 
     keep = set(graph.payloads)
-    if hot_load:
+    if hot_load and not getattr(graph.payloads, "cleared_all", False):
         removed_payloads = getattr(graph.payloads, "removed", ())
         keep.update(
             node_id for node_id in graph.nodes if node_id not in removed_payloads
