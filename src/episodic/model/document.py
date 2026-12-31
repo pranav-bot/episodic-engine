@@ -10,6 +10,7 @@ import os
 import re
 import tempfile
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +25,6 @@ _CONTROL_BYTES = bytes(1 if byte < 0x20 else 0 for byte in range(256))
 _CONTAINER_TOKEN = re.compile(rb'"[^"\\]*(?:\\.[^"\\]*)*"|[\[\]{}]')
 _VALIDATION_CHUNK = 256 * 1024
 _EMPTY_PAYLOADS_MARKER = b'"payloads": {}'
-_EMPTY_PAYLOADS_TAIL_BYTES = 256 * 1024
 _SMALL_FILE_BYTES = 1024 * 1024
 
 
@@ -256,10 +256,7 @@ def empty_graph_text(name: str) -> str:
 
 
 def _bytes_have_empty_payloads_marker(raw: bytes) -> bool:
-    if len(raw) < _SMALL_FILE_BYTES:
-        return _EMPTY_PAYLOADS_MARKER in raw
-    tail_start = max(0, len(raw) - _EMPTY_PAYLOADS_TAIL_BYTES)
-    return _EMPTY_PAYLOADS_MARKER in raw[tail_start:]
+    return _EMPTY_PAYLOADS_MARKER in raw
 
 
 def _file_has_empty_payloads_marker(path: Path) -> bool:
@@ -268,8 +265,7 @@ def _file_has_empty_payloads_marker(path: Path) -> bool:
         if size < _SMALL_FILE_BYTES:
             return _EMPTY_PAYLOADS_MARKER in handle.read()
         with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as raw:
-            tail_start = max(0, size - _EMPTY_PAYLOADS_TAIL_BYTES)
-            return raw.find(_EMPTY_PAYLOADS_MARKER, tail_start) != -1
+            return raw.find(_EMPTY_PAYLOADS_MARKER) != -1
 
 
 def load_graph(path: Path, load_payloads: bool = True, *, load_edges: bool = True) -> tuple[str, Any]:
@@ -290,8 +286,7 @@ def load_graph(path: Path, load_payloads: bool = True, *, load_edges: bool = Tru
                     data = _HotDocumentReader(file_bytes, path, frozenset(capture)).read()
             else:
                 with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as raw:
-                    tail_start = max(0, size - _EMPTY_PAYLOADS_TAIL_BYTES)
-                    if raw.find(_EMPTY_PAYLOADS_MARKER, tail_start) != -1:
+                    if raw.find(_EMPTY_PAYLOADS_MARKER) != -1:
                         handle.seek(0)
                         data = json.loads(handle.read().decode("utf-8"))
                     else:
@@ -417,7 +412,10 @@ def save_graph(path: Path, name: str, graph: Any) -> None:
 
     keep = set(graph.payloads)
     if hot_load:
-        keep.update(graph.nodes)
+        removed_payloads = getattr(graph.payloads, "removed", ())
+        keep.update(
+            node_id for node_id in graph.nodes if node_id not in removed_payloads
+        )
     _commit_payload_store(
         path=path,
         store=store,
@@ -610,10 +608,6 @@ def _resolve_graph_and_payload_store(graph_path: Path) -> tuple[Path, Path, Path
     return graph_dir, store, resolved_store
 
 
-def _validated_payload_store_dir(graph_path: Path) -> Path:
-    return _resolve_graph_and_payload_store(graph_path)[1]
-
-
 def _payload_path(
     store: Path,
     node_id: str,
@@ -631,6 +625,42 @@ def _payload_path(
     if not resolved.is_relative_to(resolved_graph_dir):
         raise ValueError(f"payload path escapes graph directory: {node_id}")
     return candidate
+
+
+def iter_stored_payloads(graph_path: Path, graph: MemoryGraph) -> Iterator[tuple[str, bytes]]:
+    """Yield stored payload bodies for a hot-loaded graph sorted by node id, one at a time.
+
+    Inline payloads in graph.json win over side-store files for the same node id.
+    """
+    _graph_dir, store, resolved_store = _resolve_graph_and_payload_store(graph_path)
+    inline_raw: dict[str, Any] = {}
+    if graph_path.is_file() and not _file_has_empty_payloads_marker(graph_path):
+        loaded = json.loads(graph_path.read_text(encoding="utf-8"))
+        payloads = loaded.get("payloads") or {}
+        if not isinstance(payloads, dict):
+            raise ValueError(f"invalid graph.json: {graph_path}")
+        for raw_node_id, raw_payload in payloads.items():
+            node_id_value = str(raw_node_id)
+            if node_id_value not in graph.nodes:
+                raise ValueError(f"invalid graph.json: {graph_path}")
+            inline_raw[node_id_value] = raw_payload
+    side_paths: dict[str, Path] = {}
+    if store.is_dir():
+        for item in store.iterdir():
+            if item.name.startswith(".") or item.suffix != ".json":
+                continue
+            if not item.resolve().is_relative_to(resolved_store):
+                raise ValueError(f"payload path escapes payload store: {item}")
+            node_id_value = item.stem
+            if node_id_value not in graph.nodes or node_id_value in inline_raw:
+                continue
+            side_paths[node_id_value] = item
+    for node_id_value in sorted(set(inline_raw) | set(side_paths)):
+        if node_id_value in inline_raw:
+            yield node_id_value, _decode_payload(inline_raw[node_id_value])
+        else:
+            raw = json.loads(side_paths[node_id_value].read_text(encoding="utf-8"))
+            yield node_id_value, _decode_payload(raw)
 
 
 def read_payload(graph_path: Path, node_id: str) -> bytes | None:
@@ -729,8 +759,6 @@ def _load_payload_store(
         resolved_item = item.resolve()
         if not resolved_item.is_relative_to(resolved_store):
             raise ValueError(f"payload path escapes payload store: {item}")
-        if not resolved_item.is_relative_to(graph_dir):
-            raise ValueError(f"payload path escapes graph directory: {item}")
         node_id = item.stem
         if node_id not in graph.nodes or node_id in graph.payloads:
             continue

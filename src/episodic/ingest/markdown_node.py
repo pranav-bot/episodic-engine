@@ -92,24 +92,43 @@ def _add_markdown_file_resolved(
         edge_type=edge_type,
         chunking=chunking,
         max_tokens=max_tokens,
-        resolved=True,
     )
+
+
+def _add_markdown_document(
+    graph: Any,
+    resolved: Path,
+    *,
+    edge_type: str = "contains",
+    text: str | None = None,
+    chunking: str = "heading",
+    max_tokens: int | None = None,
+) -> str:
+    """Add a Markdown document from a resolved path and attach it to its folder."""
+    document_id = _add_markdown_file_resolved(
+        graph,
+        resolved,
+        edge_type=edge_type,
+        text=text,
+        chunking=chunking,
+        max_tokens=max_tokens,
+    )
+    _attach_to_folder(graph, resolved, document_id)
+    return document_id
 
 
 def _add_markdown_text(
     graph: Any,
-    markdown_path: Path,
+    resolved_path: Path,
     text: str,
     *,
     edge_type: str = "contains",
     chunking: str = "heading",
     max_tokens: int | None = None,
-    resolved: bool = False,
 ) -> str:
-    """Add supplied Markdown text to an in-memory graph as if it were markdown_path."""
+    """Add supplied Markdown text to an in-memory graph as if it were resolved_path."""
     if edge_type not in EDGE_TYPES:
         raise ValueError(f"unknown edge type: {edge_type}")
-    resolved_path = markdown_path if resolved else markdown_path.resolve()
     source_path = str(resolved_path)
     sections: list[tuple[str, str]] = []
     if chunking == "token":
@@ -209,8 +228,7 @@ def ingest_markdown_node(
         text = resolved.read_text(encoding="utf-8")
         document_id = node_id("document", str(resolved), resolved.name)
         created = document_id not in graph.nodes
-        _add_markdown_file_resolved(graph, resolved, edge_type=edge_type, text=text)
-        _attach_to_folder(graph, resolved, document_id, resolved=True)
+        _add_markdown_document(graph, resolved, edge_type=edge_type, text=text)
         save_graph(graph_path, name, graph)
         recorded = _remember_tokens(graph_path, document_id, tokens)
         return {
@@ -257,7 +275,8 @@ def ingest_file_context(
         context_dir = graph_path.parent / "context"
         context_path = context_dir / f"{resolved_source.name}-{file_node.id[:8]}.md"
         _validate_context_path(graph_path, context_path)
-        document_id = node_id("document", str(context_path.resolve()), context_path.name)
+        resolved_context_path = context_path.resolve()
+        document_id = node_id("document", str(resolved_context_path), resolved_context_path.name)
         known = set(graph.nodes) | {file_node.id, document_id}
         for src, dst, _kind in parsed_links:
             endpoint = src if src is not None else document_id
@@ -273,7 +292,7 @@ def ingest_file_context(
             graph.add_edge(
                 Edge(edge_id(parent_id, file_node.id, "contains"), "contains", parent_id, file_node.id)
             )
-        _add_markdown_text(graph, context_path, body + "\n")
+        _add_markdown_text(graph, resolved_context_path, body + "\n")
         graph.add_edge(Edge(edge_id(document_id, file_node.id, "describes"), "describes", document_id, file_node.id))
         for src, dst, kind in parsed_links:
             endpoint = src if src is not None else document_id
@@ -380,18 +399,16 @@ def _has_edges(graph: Any, node_id_value: str) -> bool:
 
 def _attach_to_folder(
     graph: Any,
-    markdown_path: Path,
+    resolved_path: Path,
     document_id: str,
-    *,
-    resolved: bool = False,
 ) -> None:
-    parent = markdown_path.parent if resolved else markdown_path.parent.resolve()
+    parent = resolved_path.parent
     parent_id = node_id("directory", str(parent), parent.name)
     parent_node = graph.nodes.get(parent_id)
     if parent_node is None or parent_node.type != "directory":
         return
 
-    stub_id = node_id("file", str(markdown_path), markdown_path.name)
+    stub_id = node_id("file", str(resolved_path), resolved_path.name)
     stub = graph.nodes.get(stub_id)
     if stub is not None and stub.type == "file":
         related_nodes = [

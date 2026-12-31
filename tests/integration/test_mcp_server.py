@@ -2022,6 +2022,84 @@ def test_get_payload_handles_missing_and_binary_payloads(monkeypatch, tmp_path):
     assert base64.b64decode(binary_payload["payload"]["base64"]) == raw_binary
 
 
+def test_get_payload_prefers_inline_body_over_side_store(monkeypatch, tmp_path):
+    from episodic.model import HotNode, Provenance
+    from episodic.model.document import load_graph, save_graph
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    server = build_server()
+    created = _call_tool(server, "create_graph", {"name": "Payloads"})
+    graph_path = Path(created["path"])
+    graph_name, graph = load_graph(graph_path)
+    node = graph.add_node(
+        HotNode("inline-node", "document", "Inline", Provenance("inline.md", None))
+    )
+    graph.put_payload(node.id, b"side-store body")
+    save_graph(graph_path, graph_name, graph)
+
+    saved = json.loads(graph_path.read_text(encoding="utf-8"))
+    saved["payloads"] = {node.id: {"text": "inline canonical"}}
+    graph_path.write_text(json.dumps(saved, indent=2) + "\n", encoding="utf-8")
+    (graph_path.parent / "payloads" / f"{node.id}.json").write_text(
+        '{"text": "stale side store"}\n', encoding="utf-8"
+    )
+
+    payload = _call_tool(server, "get_payload", {"name": "Payloads", "node": node.id})
+
+    assert payload["payload"] == {"text": "inline canonical"}
+
+
+def test_mcp_hot_mutation_and_save_preserve_side_store_bodies(monkeypatch, tmp_path):
+    from episodic.model import HotNode, Provenance
+    from episodic.model.document import load_graph, save_graph
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    server = build_server()
+    created = _call_tool(server, "create_graph", {"name": "Payloads"})
+    graph_path = Path(created["path"])
+    graph_name, graph = load_graph(graph_path)
+    dropped = graph.add_node(
+        HotNode("dropped-node", "document", "Dropped", Provenance("dropped.md", None))
+    )
+    kept = graph.add_node(
+        HotNode("kept-node", "document", "Kept", Provenance("kept.md", None))
+    )
+    graph.put_payload(dropped.id, b"dropped body")
+    graph.put_payload(kept.id, b"kept body")
+    save_graph(graph_path, graph_name, graph)
+
+    _name, hot = load_graph(graph_path, load_payloads=False)
+    hot.nodes[kept.id] = HotNode(kept.id, "document", "Kept renamed", kept.provenance_ref)
+    hot.payloads.pop(dropped.id, None)
+    save_graph(graph_path, graph_name, hot)
+
+    assert _call_tool(server, "get_payload", {"name": "Payloads", "node": dropped.id})[
+        "payload"
+    ] is None
+    assert _call_tool(server, "get_payload", {"name": "Payloads", "node": kept.id})[
+        "payload"
+    ] == {"text": "kept body"}
+    labels = {
+        node["id"]: node["label"]
+        for node in _call_tool(server, "list_nodes", {"name": "Payloads"})["nodes"]
+    }
+    assert labels[kept.id] == "Kept renamed"
+
+    _call_tool(
+        server,
+        "link",
+        {
+            "name": "Payloads",
+            "source": dropped.id,
+            "target": kept.id,
+            "edge_type": "references",
+        },
+    )
+    assert _call_tool(server, "get_payload", {"name": "Payloads", "node": kept.id})[
+        "payload"
+    ] == {"text": "kept body"}
+
+
 def test_sse_app_mounts_sse_route():
     routes = {route.path for route in build_server().sse_app().routes}
     assert "/sse" in routes

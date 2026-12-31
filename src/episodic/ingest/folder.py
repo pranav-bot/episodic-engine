@@ -115,10 +115,7 @@ def ingest_folder(
     """Refresh the folder skeleton when needed, ingest every file for ``mode``, save once."""
     if mode != "markdown":
         raise ValueError(f"unknown ingest mode: {mode}")
-    from episodic.ingest.markdown_node import (
-        _add_markdown_file_resolved,
-        _attach_to_folder,
-    )
+    from episodic.ingest.markdown_node import _add_markdown_document
 
     if on_exists not in _ON_EXISTS_MODES:
         raise ValueError(f"unknown on_exists mode: {on_exists}")
@@ -152,9 +149,7 @@ def ingest_folder(
                     raise FileExistsError(f"graph already exists: {graph_path}")
                 target: Any = fresh
                 for md_path in markdown_paths:
-                    _add_markdown_file_resolved(target, md_path, edge_type=edge_type)
-                    document_id = node_id("document", str(md_path), md_path.name)
-                    _attach_to_folder(target, md_path, document_id, resolved=True)
+                    _add_markdown_document(target, md_path, edge_type=edge_type)
                 save_graph(graph_path, name, target)
             register_graph(graph_path, registry)
             graph_name = name
@@ -168,9 +163,7 @@ def ingest_folder(
                 elif on_exists == "refresh":
                     _refresh_folder_graph(target, fresh, folder)
                 for md_path in markdown_paths:
-                    _add_markdown_file_resolved(target, md_path, edge_type=edge_type)
-                    document_id = node_id("document", str(md_path), md_path.name)
-                    _attach_to_folder(target, md_path, document_id, resolved=True)
+                    _add_markdown_document(target, md_path, edge_type=edge_type)
                 save_graph(graph_path, graph_name, target)
                 if on_exists == "overwrite":
                     prune_ingest_tokens(graph_path, target.nodes)
@@ -181,19 +174,13 @@ def ingest_folder(
         node
         for node in target.nodes.values()
         if node.type == "document"
-        and (
-            node.provenance_ref.source_path in scanned_markdown_paths
-            or _in_folder(node.provenance_ref.source_path, folder)
-        )
+        and _in_markdown_scope(node.provenance_ref.source_path, scanned_markdown_paths, folder)
     ]
     chunks = [
         node
         for node in target.nodes.values()
         if node.type == "chunk"
-        and (
-            node.provenance_ref.source_path in scanned_markdown_paths
-            or _in_folder(node.provenance_ref.source_path, folder)
-        )
+        and _in_markdown_scope(node.provenance_ref.source_path, scanned_markdown_paths, folder)
     ]
     return {
         "name": name,
@@ -314,6 +301,14 @@ def _in_folder(source_path: str, folder: Path) -> bool:
     return resolved is not None and resolved.is_relative_to(folder)
 
 
+def _in_markdown_scope(
+    source_path: str,
+    scanned_markdown_paths: set[str],
+    folder: Path,
+) -> bool:
+    return source_path in scanned_markdown_paths or _in_folder(source_path, folder)
+
+
 def _is_folder_node(node: HotNode, folder: Path) -> bool:
     return node.type in {"directory", "file"} and _in_folder(node.provenance_ref.source_path, folder)
 
@@ -335,7 +330,7 @@ def _refresh_folder_graph(existing: Any, fresh: Any, folder: Path) -> None:
         nid for nid, node in existing.nodes.items() if _is_folder_node(node, folder)
     }
     fresh_folder_nodes = {
-        nid for nid, node in fresh.nodes.items() if node.type in {"directory", "file"}
+        nid for nid, node in fresh.nodes.items() if _is_folder_node(node, folder)
     }
     stale_nodes = folder_nodes - fresh_folder_nodes
     protected = {

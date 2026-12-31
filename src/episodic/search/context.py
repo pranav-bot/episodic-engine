@@ -244,7 +244,7 @@ def _subtree(graph: MemoryGraph, root_id: str) -> set[str]:
     stack = [root_id]
     while stack:
         current = stack.pop()
-        for child_id in graph._iter_neighbors(
+        for child_id in graph.iter_neighbors(
             current, edge_type="contains", direction="out"
         ):
             if child_id in members:
@@ -286,14 +286,10 @@ def prepare_question_terms(question: str) -> QuestionTerms:
     return QuestionTerms(terms, patterns)
 
 
-def _question_terms(question: str) -> tuple[str, ...]:
-    return prepare_question_terms(question).terms
-
-
 def _document_chunks(graph: MemoryGraph, document_id: str) -> list[HotNode]:
     return [
         graph.nodes[nid]
-        for nid in graph._iter_neighbors(
+        for nid in graph.iter_neighbors(
             document_id, edge_type="contains", direction="out"
         )
         if graph.nodes[nid].type == "chunk"
@@ -319,10 +315,6 @@ def _document_score(
 ) -> int:
     texts = tuple(text.casefold() for text in _document_texts(graph, document))
     return terms.score_texts(texts)
-
-
-def _term_patterns(question: str) -> tuple[re.Pattern[str], ...]:
-    return prepare_question_terms(question).patterns
 
 
 def _rank_documents(
@@ -358,7 +350,7 @@ def _incident_entries(
     found = []
     for kind in sorted(edge_types):
         for direction in ("out", "in"):
-            for other_id, stored_edge_id in graph._iter_neighbor_edges(
+            for other_id, stored_edge_id in graph.iter_neighbor_edges(
                 node_id, edge_type=kind, direction=direction
             ):
                 found.append(

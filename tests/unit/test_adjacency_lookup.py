@@ -114,22 +114,22 @@ def test_memory_graph_internal_adjacency_yields_deduped_neighbors_and_stored_edg
     self_loop = link(graph, root, root, "calls")
     guide_edge = edge_id(root.id, guide.id, "contains")
 
-    outgoing_pairs = list(graph._iter_neighbor_edges(root.id, direction="out"))
+    outgoing_pairs = list(graph.iter_neighbor_edges(root.id, direction="out"))
     assert (guide.id, guide_edge) in outgoing_pairs
     assert (root.id, self_loop) in outgoing_pairs
     assert len(outgoing_pairs) == len(set(outgoing_pairs))
     assert len([pair for pair in outgoing_pairs if pair[0] == root.id]) == 1
 
-    contains_pairs = list(graph._iter_neighbor_edges(root.id, edge_type="contains", direction="out"))
+    contains_pairs = list(graph.iter_neighbor_edges(root.id, edge_type="contains", direction="out"))
     assert contains_pairs == [(guide.id, guide_edge)]
-    assert list(graph._iter_neighbors(root.id, edge_type="contains", direction="out")) == [guide.id]
-    assert set(graph._iter_neighbors(root.id)) == {guide.id, outside.id, root.id}
+    assert list(graph.iter_neighbors(root.id, edge_type="contains", direction="out")) == [guide.id]
+    assert set(graph.iter_neighbors(root.id)) == {guide.id, outside.id, root.id}
 
     incoming_contains = list(
-        graph._iter_neighbor_edges(guide.id, edge_type="contains", direction="in")
+        graph.iter_neighbor_edges(guide.id, edge_type="contains", direction="in")
     )
     assert incoming_contains == [(root.id, guide_edge)]
-    assert len(list(graph._iter_neighbor_edges(root.id, edge_type="calls", direction="in"))) == 1
+    assert len(list(graph.iter_neighbor_edges(root.id, edge_type="calls", direction="in"))) == 1
 
     # Public neighbors keeps its sorted, deduplicated contract.
     assert graph.neighbors(root.id) == tuple(sorted({guide.id, outside.id, root.id}))
@@ -138,9 +138,9 @@ def test_memory_graph_internal_adjacency_yields_deduped_neighbors_and_stored_edg
     )
 
     with pytest.raises(KeyError):
-        list(graph._iter_neighbor_edges("missing"))
+        list(graph.iter_neighbor_edges("missing"))
     with pytest.raises(ValueError):
-        list(graph._iter_neighbor_edges(root.id, direction="sideways"))
+        list(graph.iter_neighbor_edges(root.id, direction="sideways"))
 
 
 def test_context_search_preserves_deterministic_choice_order_for_unsorted_insertions():
