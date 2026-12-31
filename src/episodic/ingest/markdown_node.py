@@ -45,6 +45,23 @@ def add_markdown_file(
     max_tokens: int | None = None,
 ) -> str:
     """Add one Markdown file to an in-memory graph, pruning obsolete chunks on re-ingest."""
+    _validate_markdown_request(edge_type, chunking, max_tokens)
+    resolved = _markdown_file(markdown_path)
+    return _add_markdown_file_resolved(
+        graph,
+        resolved,
+        edge_type=edge_type,
+        text=text,
+        chunking=chunking,
+        max_tokens=max_tokens,
+    )
+
+
+def _validate_markdown_request(
+    edge_type: str,
+    chunking: str,
+    max_tokens: int | None,
+) -> None:
     if edge_type not in EDGE_TYPES:
         raise ValueError(f"unknown edge type: {edge_type}")
     if chunking not in {"heading", "token"}:
@@ -53,10 +70,30 @@ def add_markdown_file(
         raise ValueError("token chunking requires a positive max_tokens")
     if chunking != "token" and max_tokens is not None:
         raise ValueError("max_tokens requires token chunking")
-    resolved = _markdown_file(markdown_path)
+
+
+def _add_markdown_file_resolved(
+    graph: Any,
+    resolved: Path,
+    *,
+    edge_type: str = "contains",
+    text: str | None = None,
+    chunking: str = "heading",
+    max_tokens: int | None = None,
+) -> str:
+    """Add Markdown from an already-resolved path without resolving it again."""
+    _validate_markdown_request(edge_type, chunking, max_tokens)
     if text is None:
         text = resolved.read_text(encoding="utf-8")
-    return _add_markdown_text(graph, resolved, text, edge_type=edge_type, chunking=chunking, max_tokens=max_tokens)
+    return _add_markdown_text(
+        graph,
+        resolved,
+        text,
+        edge_type=edge_type,
+        chunking=chunking,
+        max_tokens=max_tokens,
+        resolved=True,
+    )
 
 
 def _add_markdown_text(
@@ -67,20 +104,21 @@ def _add_markdown_text(
     edge_type: str = "contains",
     chunking: str = "heading",
     max_tokens: int | None = None,
+    resolved: bool = False,
 ) -> str:
     """Add supplied Markdown text to an in-memory graph as if it were markdown_path."""
     if edge_type not in EDGE_TYPES:
         raise ValueError(f"unknown edge type: {edge_type}")
-    resolved = markdown_path.resolve()
-    source_path = str(resolved)
+    resolved_path = markdown_path if resolved else markdown_path.resolve()
+    source_path = str(resolved_path)
     sections: list[tuple[str, str]] = []
     if chunking == "token":
-        label = resolved.stem
+        label = resolved_path.stem
     else:
         sections = _sections(text)
-        label = _link_type(sections[0][0], edge_type)[0] if sections else resolved.stem
+        label = _link_type(sections[0][0], edge_type)[0] if sections else resolved_path.stem
     document = HotNode(
-        node_id("document", source_path, resolved.name),
+        node_id("document", source_path, resolved_path.name),
         "document",
         label,
         Provenance(source_path, None),
@@ -171,8 +209,8 @@ def ingest_markdown_node(
         text = resolved.read_text(encoding="utf-8")
         document_id = node_id("document", str(resolved), resolved.name)
         created = document_id not in graph.nodes
-        add_markdown_file(graph, resolved, edge_type=edge_type, text=text)
-        _attach_to_folder(graph, resolved, document_id)
+        _add_markdown_file_resolved(graph, resolved, edge_type=edge_type, text=text)
+        _attach_to_folder(graph, resolved, document_id, resolved=True)
         save_graph(graph_path, name, graph)
         recorded = _remember_tokens(graph_path, document_id, tokens)
         return {
@@ -340,8 +378,14 @@ def _has_edges(graph: Any, node_id_value: str) -> bool:
     )
 
 
-def _attach_to_folder(graph: Any, markdown_path: Path, document_id: str) -> None:
-    parent = markdown_path.parent.resolve()
+def _attach_to_folder(
+    graph: Any,
+    markdown_path: Path,
+    document_id: str,
+    *,
+    resolved: bool = False,
+) -> None:
+    parent = markdown_path.parent if resolved else markdown_path.parent.resolve()
     parent_id = node_id("directory", str(parent), parent.name)
     parent_node = graph.nodes.get(parent_id)
     if parent_node is None or parent_node.type != "directory":
