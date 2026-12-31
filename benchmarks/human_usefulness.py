@@ -2,7 +2,9 @@
 
 This script lives outside the shipped ``episodic`` package and is not imported by
 the MCP server, CLI, or context search. It reads the committed fixture under
-``tests/fixtures/human_usefulness/`` and never downloads datasets or calls a model.
+``tests/fixtures/human_usefulness/`` and never downloads datasets. By default it
+uses ``algorithmic_walk`` and makes no model calls; passing a ``SystemOneAdapter``
+runs System One hop choice instead.
 """
 
 from __future__ import annotations

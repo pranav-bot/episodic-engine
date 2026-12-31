@@ -210,10 +210,6 @@ def measure_open_rag_bench_recall(
                 shutil.rmtree(run_root, ignore_errors=True)
 
 
-def _search_strategy(adapter: SystemOneAdapter | None) -> str:
-    return SYSTEM_ONE_HOP_CHOICE if adapter is not None else ALGORITHMIC_WALK
-
-
 def _require_positive_int(value: Any, message: str) -> None:
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise ValueError(message)
@@ -232,7 +228,7 @@ def _run_benchmark(
     slice_root = _resolve_slice_root(dataset_dir)
     run_root = _prepare_run_root(work_dir, slice_root)
     corpus, node_to_doc_id = _build_eval_corpus(run_root, slice_.documents)
-    strategy = _search_strategy(adapter)
+    strategy = SYSTEM_ONE_HOP_CHOICE if adapter is not None else ALGORITHMIC_WALK
 
     results: list[dict[str, Any]] = []
     for question in questions:
@@ -295,7 +291,7 @@ def _measure_recall(
 
     run_root = _prepare_run_root(work_dir, slice_root)
     corpus, node_to_doc_id = _build_eval_corpus(run_root, documents)
-    strategy = _search_strategy(adapter)
+    strategy = SYSTEM_ONE_HOP_CHOICE if adapter is not None else ALGORITHMIC_WALK
 
     for question in questions:
         context_search(

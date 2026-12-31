@@ -218,15 +218,17 @@ Every task has `answerability = 1.0`, `completeness = 1.0`,
   run it stayed in the tens of milliseconds. Latency varies slightly between
   runs.
 
-## System One reasoning runs
+## System One hop choice runs
 
 Run on 2026-12-31 (macOS arm64, CPython 3.13.15) against the local text-first
 laya-router on `http://127.0.0.1:8100` (`/health`: `loaded:
 ["typed-decisions","multilingual","english"]`, `device: "mps"`). The adapter is
-`LayaSystemOneAdapter.from_env(timeout=30)`; the run used no live external
-service or model downloads. Ranking is independent of the walk strategy, so the
-ranked recall and completeness match the algorithmic rows above; the difference
-is the walk path, `model_call_count`, and latency.
+`LayaSystemOneAdapter.from_env(timeout=30)`; the run used the local router and no
+live external service or model downloads. The ranking rule is shared with the
+algorithmic walk, so completeness and recall@5/@20 match the algorithmic rows
+above; equal-score tie breaks can shift rank-1 because this run used a separate
+work directory. The walked package differs by strategy, which affects
+answerability when an expected document is outside the ranked top 20.
 
 | Dataset | Tasks | Docs | Model calls | p50 ms | p95 ms | R@1 | R@5 | R@20 | Passed |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---|

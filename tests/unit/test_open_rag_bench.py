@@ -21,7 +21,11 @@ from benchmarks.open_rag_bench import (
     run_open_rag_bench,
 )
 from episodic.graph import registry_path
-from episodic.search.context import HopDecision
+from episodic.search.context import (
+    ALGORITHMIC_WALK,
+    SYSTEM_ONE_HOP_CHOICE,
+    HopDecision,
+)
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "open_rag_bench"
 
@@ -47,8 +51,8 @@ def test_default_run_and_measurement_record_algorithmic_walk(tmp_path: Path):
         extra_document_count=2,
     )
 
-    assert run_report["strategy"] == "algorithmic_walk"
-    assert measure_report["strategy"] == "algorithmic_walk"
+    assert run_report["strategy"] == ALGORITHMIC_WALK
+    assert measure_report["strategy"] == ALGORITHMIC_WALK
 
 
 def test_run_with_adapter_uses_system_one_hop_choice(tmp_path: Path):
@@ -61,7 +65,7 @@ def test_run_with_adapter_uses_system_one_hop_choice(tmp_path: Path):
         adapter=adapter,
     )
 
-    assert report["strategy"] == "system_one_hop_choice"
+    assert report["strategy"] == SYSTEM_ONE_HOP_CHOICE
     assert report["mean_recall"] == pytest.approx(0.5)
     assert adapter.calls == len(report["results"])
 
@@ -79,11 +83,11 @@ def test_recall_measurement_with_adapter_uses_system_one_hop_choice(tmp_path: Pa
         adapter=adapter,
     )
 
-    assert report["strategy"] == "system_one_hop_choice"
+    assert report["strategy"] == SYSTEM_ONE_HOP_CHOICE
     assert report["product"]["recall_at_1"] == pytest.approx(1 / 3)
     assert report["product"]["recall_at_5"] == pytest.approx(2 / 3)
     assert report["product"]["recall_at_20"] == pytest.approx(2 / 3)
-    assert adapter.calls == 6
+    assert adapter.calls == len(report["results"]) * 2  # warm-up + timed pass per result
 
 
 def _assert_latency_report(latency_ms: dict[str, float]) -> None:
