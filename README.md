@@ -75,7 +75,7 @@ uv run --extra dev pytest tests/unit/test_open_rag_bench.py -q -m open_rag_bench
 
 ### Human usefulness benchmark
 
-Fixed-task benchmark over committed legal/enterprise excerpts, comparing `context_search` with zero-cost BM25 full-text and hot-label keyword baselines. The default run is offline and includes the fixture comparison; the heavy distractor case is marked `benchmark`:
+Fixed-task benchmark over committed legal/enterprise excerpts, comparing `context_search` with zero-cost BM25 full-text and hot-label keyword baselines. The default run is offline and includes the fixture comparison; the heavy distractor case is marked `benchmark`. Both this driver and the Open RAG Bench driver accept an optional `SystemOneAdapter` (`strategy="algorithmic_walk"` by default, `system_one_hop_choice` when supplied):
 
 ```bash
 uv run --extra dev pytest tests/unit/test_human_usefulness_benchmark.py -q
