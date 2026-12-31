@@ -3,15 +3,14 @@
 from __future__ import annotations
 
 import json
-import math
 import time
-from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from episodic.graph import write_text_atomic
 from episodic.search.benchmark_graph import ensure_benchmark_graph
+from episodic.search.benchmark_utils import mean, percentile
 from episodic.search.context import (
     ALGORITHMIC_WALK,
     COOPERATIVE_WALK,
@@ -181,25 +180,17 @@ def _resolve_adapter(adapter: SystemOneAdapter | None) -> tuple[SystemOneAdapter
     return adapter, "caller"
 
 
-def run_context_search_benchmark(
-    directory: Path,
+def _build_runner_report(
+    version: Any,
     *,
     documents: int,
-    iterations: int = 5,
-    adapter: SystemOneAdapter | None = None,
+    iterations: int,
+    system_one_adapter: str,
+    strategies: dict[str, dict[str, float | int]],
 ) -> dict[str, Any]:
-    """Search the current whole-graph version and write a record named by its fingerprint."""
-    _validate_iterations(iterations)
-    version = ensure_benchmark_graph(directory, documents=documents)
-    model, system_one_adapter = _resolve_adapter(adapter)
-    strategies = {
-        ALGORITHMIC_WALK: _measure(version, ALGORITHMIC_WALK, None, iterations),
-        SYSTEM_ONE_HOP_CHOICE: _measure(version, SYSTEM_ONE_HOP_CHOICE, model, iterations),
-        COOPERATIVE_WALK: _measure(version, COOPERATIVE_WALK, model, iterations),
-    }
     nodes = len(version.graph.nodes)
     edges = len(version.graph.edges)
-    report = {
+    return {
         "fingerprint": version.fingerprint,
         "nodes": nodes,
         "documents": documents,
@@ -211,11 +202,41 @@ def run_context_search_benchmark(
         "strategies": strategies,
         "comparison": _comparison(strategies),
     }
-    report_dir = Path(directory) / "reports"
+
+
+def _write_runner_report(directory: Path, report: dict[str, Any]) -> None:
+    report_dir = directory / "reports"
     report_dir.mkdir(parents=True, exist_ok=True)
-    stem = report_dir / version.fingerprint
+    stem = report_dir / report["fingerprint"]
     write_text_atomic(stem.with_suffix(".json"), json.dumps(report, indent=2) + "\n")
     write_text_atomic(stem.with_suffix(".md"), _markdown(report))
+
+
+def run_context_search_benchmark(
+    directory: Path,
+    *,
+    documents: int,
+    iterations: int = 5,
+    adapter: SystemOneAdapter | None = None,
+) -> dict[str, Any]:
+    """Search the current whole-graph version and write a record named by its fingerprint."""
+    _validate_iterations(iterations)
+    directory = Path(directory)
+    version = ensure_benchmark_graph(directory, documents=documents)
+    model, system_one_adapter = _resolve_adapter(adapter)
+    strategies = {
+        ALGORITHMIC_WALK: _measure(version, ALGORITHMIC_WALK, None, iterations),
+        SYSTEM_ONE_HOP_CHOICE: _measure(version, SYSTEM_ONE_HOP_CHOICE, model, iterations),
+        COOPERATIVE_WALK: _measure(version, COOPERATIVE_WALK, model, iterations),
+    }
+    report = _build_runner_report(
+        version,
+        documents=documents,
+        iterations=iterations,
+        system_one_adapter=system_one_adapter,
+        strategies=strategies,
+    )
+    _write_runner_report(directory, report)
     return report
 
 
@@ -277,18 +298,19 @@ def _aggregate_timings(timings: tuple[_QuestionTiming, ...]) -> dict[str, float 
     return {
         "samples": len(samples),
         "failed": sum(timing.failed for timing in timings),
-        "p50_ms": _percentile(samples, 50),
-        "p95_ms": _percentile(samples, 95),
+        "p50_ms": percentile(samples, 50),
+        "p95_ms": percentile(samples, 95),
         "max_ms": max(samples, default=0.0),
-        "mean_recall": _mean(recalls),
-        "mean_irrelevant_nodes": _mean(irrelevant),
-        "mean_model_calls": _mean(model_calls),
+        "mean_recall": mean(recalls),
+        "mean_irrelevant_nodes": mean(irrelevant),
+        "mean_model_calls": mean(model_calls),
         "total_model_calls": sum(model_calls),
     }
 
 
-def _measure(version: Any, strategy: str, adapter: SystemOneAdapter | None, iterations: int) -> dict[str, float | int]:
-    timings = _sample_strategy(version, strategy, adapter, iterations)
+def _runner_strategy_stats(
+    timings: tuple[_QuestionTiming, ...],
+) -> dict[str, float | int]:
     aggregate = _aggregate_timings(timings)
     on_target = missed_target = over_10s = 0
     for timing in timings:
@@ -313,6 +335,16 @@ def _measure(version: Any, strategy: str, adapter: SystemOneAdapter | None, iter
         "mean_model_calls": aggregate["mean_model_calls"],
         "total_model_calls": aggregate["total_model_calls"],
     }
+
+
+def _measure(
+    version: Any,
+    strategy: str,
+    adapter: SystemOneAdapter | None,
+    iterations: int,
+) -> dict[str, float | int]:
+    timings = _sample_strategy(version, strategy, adapter, iterations)
+    return _runner_strategy_stats(timings)
 
 
 def _comparison(strategies: dict[str, dict[str, float | int]]) -> dict[str, object]:
@@ -362,24 +394,36 @@ def profile_context_search_benchmark(
     """Profile the benchmark runner with per-question and per-strategy timings."""
     _validate_iterations(iterations)
     directory = Path(directory)
-    runner_report = run_context_search_benchmark(
-        directory, documents=documents, iterations=iterations, adapter=adapter
-    )
-    version = ensure_benchmark_graph(directory, fingerprint=runner_report["fingerprint"])
+    version = ensure_benchmark_graph(directory, documents=documents)
     model, system_one_adapter = _resolve_adapter(adapter)
     algorithmic_model = _RecordingAdapter(_FollowInside())
     system_one_model = _RecordingAdapter(model)
     cooperative_model = _RecordingAdapter(model)
-    strategies = {
-        ALGORITHMIC_WALK: _profile_strategy(
+    timings_by_strategy = {
+        ALGORITHMIC_WALK: _sample_strategy(
             version, ALGORITHMIC_WALK, algorithmic_model, iterations
         ),
-        SYSTEM_ONE_HOP_CHOICE: _profile_strategy(
+        SYSTEM_ONE_HOP_CHOICE: _sample_strategy(
             version, SYSTEM_ONE_HOP_CHOICE, system_one_model, iterations
         ),
-        COOPERATIVE_WALK: _profile_strategy(
+        COOPERATIVE_WALK: _sample_strategy(
             version, COOPERATIVE_WALK, cooperative_model, iterations
         ),
+    }
+    runner_report = _build_runner_report(
+        version,
+        documents=documents,
+        iterations=iterations,
+        system_one_adapter=system_one_adapter,
+        strategies={
+            strategy: _runner_strategy_stats(timings)
+            for strategy, timings in timings_by_strategy.items()
+        },
+    )
+    _write_runner_report(directory, runner_report)
+    strategies = {
+        strategy: _profile_strategy_stats(timings)
+        for strategy, timings in timings_by_strategy.items()
     }
     report = {
         "driver": "in-memory-adjacency",
@@ -400,13 +444,9 @@ def profile_context_search_benchmark(
     return report
 
 
-def _profile_strategy(
-    version: Any,
-    strategy: str,
-    adapter: SystemOneAdapter | None,
-    iterations: int,
+def _profile_strategy_stats(
+    timings: tuple[_QuestionTiming, ...],
 ) -> dict[str, Any]:
-    timings = _sample_strategy(version, strategy, adapter, iterations)
     per_question = [
         {
             "question_index": timing.question_index,
@@ -415,12 +455,12 @@ def _profile_strategy(
             "samples": len(timing.samples_ms),
             "samples_ms": list(timing.samples_ms),
             "failed": timing.failed,
-            "p50_ms": _percentile(timing.samples_ms, 50),
-            "p95_ms": _percentile(timing.samples_ms, 95),
+            "p50_ms": percentile(timing.samples_ms, 50),
+            "p95_ms": percentile(timing.samples_ms, 95),
             "max_ms": max(timing.samples_ms, default=0.0),
-            "mean_recall": _mean(timing.recalls),
-            "mean_irrelevant_nodes": _mean(timing.irrelevant),
-            "mean_model_calls": _mean(timing.model_calls),
+            "mean_recall": mean(timing.recalls),
+            "mean_irrelevant_nodes": mean(timing.irrelevant),
+            "mean_model_calls": mean(timing.model_calls),
             "total_model_calls": sum(timing.model_calls),
             "calls": timing.calls,
         }
@@ -470,24 +510,12 @@ def _deltas(strategies: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return deltas
 
 
-def _mean(values: Sequence[float]) -> float:
-    return sum(values) / len(values) if values else 0.0
-
-
 def _latency_bucket(elapsed_ms: float) -> str:
     if elapsed_ms < 1000:
         return "on_target"
     if elapsed_ms <= 10_000:
         return "missed_target"
     return "over_10s"
-
-
-def _percentile(samples: list[float], percent: int) -> float:
-    if not samples:
-        return 0.0
-    ordered = sorted(samples)
-    index = min(len(ordered) - 1, max(0, math.ceil(percent / 100 * len(ordered)) - 1))
-    return ordered[index]
 
 
 def _markdown(report: dict[str, Any]) -> str:

@@ -510,6 +510,18 @@ def test_hot_label_keyword_matches_only_hot_label_text():
     assert hot_label_keyword(labels, "body") == []
 
 
+def test_hot_label_keyword_matches_canonical_question_terms_and_word_boundaries():
+    labels = {
+        "alpha": ("Widget",),
+        "beta": ("Widgets",),
+        "gamma": ("a widget",),
+    }
+
+    assert hot_label_keyword(labels, "A WIDGET?") == ["alpha", "gamma"]
+    assert hot_label_keyword(labels, "widgets") == ["beta"]
+    assert hot_label_keyword(labels, "a") == []
+
+
 def test_hot_label_keyword_ignores_cold_body_text(tmp_path: Path):
     fixture = _write_fixture(
         tmp_path / "fixture",

@@ -13,7 +13,6 @@ import json
 import math
 import re
 import shutil
-import string
 import tempfile
 import time
 from collections import Counter
@@ -25,11 +24,13 @@ from typing import Any
 from episodic.eval import ensure_eval_corpus
 from episodic.graph import benchmark_runner_run_root, path_lock
 from episodic.model.types import Provenance
+from episodic.search.benchmark_utils import latency_summary, mean
 from episodic.search.context import (
     ALGORITHMIC_WALK,
     SYSTEM_ONE_HOP_CHOICE,
     SystemOneAdapter,
     context_search,
+    prepare_question_terms,
 )
 
 DEFAULT_FIXTURE_DIR = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "human_usefulness"
@@ -226,26 +227,18 @@ def hot_label_keyword(
     match, using the same term rule as ``episodic.search.context``; ties sort
     by ascending document id and the result is capped at ``limit``.
     """
-    terms = _question_terms(question)
-    if not terms or limit <= 0:
+    terms = prepare_question_terms(question)
+    if not terms.patterns or limit <= 0:
         return []
-    patterns = tuple(re.compile(rf"(?<!\w){re.escape(term)}(?!\w)") for term in terms)
     scored: list[tuple[int, str]] = []
     for doc_id, raw_labels in labels.items():
         texts = (raw_labels,) if isinstance(raw_labels, str) else tuple(raw_labels)
         folded = tuple(str(text).casefold() for text in texts)
-        score = sum(1 for pattern in patterns if any(pattern.search(text) for text in folded))
+        score = terms.score_texts(folded)
         if score > 0:
             scored.append((score, doc_id))
     scored.sort(key=lambda item: (-item[0], item[1]))
     return [doc_id for _score, doc_id in scored[:limit]]
-
-
-def _question_terms(question: str) -> tuple[str, ...]:
-    # Mirrors episodic.search.context._question_terms so the hot-label baseline
-    # uses the product's term rule.
-    stripped = (term.strip(string.punctuation) for term in question.casefold().split())
-    return tuple(term for term in dict.fromkeys(stripped) if len(term) >= 2)
 
 
 def _bm25_question_terms(question: str) -> tuple[str, ...]:
@@ -701,25 +694,14 @@ def _score_baseline(task: FixedTask, ranked_doc_ids: list[str]) -> BaselineScore
     )
 
 
-def _mean(values: list[float]) -> float:
-    return sum(values) / len(values) if values else 0.0
-
-
 def _ranking_aggregates(scores: list[TaskScore] | list[BaselineScore]) -> dict[str, Any]:
     return {
-        "relevance": _mean([score.relevance for score in scores]),
-        "completeness": _mean([score.completeness for score in scores]),
-        "recall_at_1": _mean([1.0 if score.recall_at_1 else 0.0 for score in scores]),
-        "recall_at_5": _mean([1.0 if score.recall_at_5 else 0.0 for score in scores]),
-        "recall_at_20": _mean([1.0 if score.recall_at_20 else 0.0 for score in scores]),
-        "unnecessary_context": _mean([float(score.unnecessary_context) for score in scores]),
-    }
-
-
-def _latency_summary(latencies: list[float]) -> dict[str, float]:
-    return {
-        "p50": _percentile(latencies, 50),
-        "p95": _percentile(latencies, 95),
+        "relevance": mean([score.relevance for score in scores]),
+        "completeness": mean([score.completeness for score in scores]),
+        "recall_at_1": mean([1.0 if score.recall_at_1 else 0.0 for score in scores]),
+        "recall_at_5": mean([1.0 if score.recall_at_5 else 0.0 for score in scores]),
+        "recall_at_20": mean([1.0 if score.recall_at_20 else 0.0 for score in scores]),
+        "unnecessary_context": mean([float(score.unnecessary_context) for score in scores]),
     }
 
 
@@ -731,7 +713,7 @@ def _aggregate_baseline(
     return {
         "tasks": len(scores),
         **_ranking_aggregates(scores),
-        "latency_ms": _latency_summary(latencies),
+        "latency_ms": latency_summary(latencies),
     }
 
 
@@ -745,17 +727,9 @@ def _aggregate(
         "documents": documents,
         "tasks": len(scores),
         **_ranking_aggregates(scores),
-        "evidence_quality": _mean([score.evidence_quality for score in scores]),
-        "answerability": _mean([score.answerability for score in scores]),
+        "evidence_quality": mean([score.evidence_quality for score in scores]),
+        "answerability": mean([score.answerability for score in scores]),
         "passed": bool(scores) and all(score.passed for score in scores),
         "model_call_count": sum(score.model_call_count for score in scores),
-        "latency_ms": _latency_summary(latencies),
+        "latency_ms": latency_summary(latencies),
     }
-
-
-def _percentile(samples: list[float], percent: int) -> float:
-    if not samples:
-        return 0.0
-    ordered = sorted(samples)
-    index = min(len(ordered) - 1, max(0, math.ceil(percent / 100 * len(ordered)) - 1))
-    return ordered[index]
