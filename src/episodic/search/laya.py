@@ -7,7 +7,8 @@ import json
 import math
 import os
 import threading
-from collections.abc import Mapping
+from collections.abc import Iterable
+from typing import Protocol
 from urllib.parse import urlsplit
 
 from episodic.model import MemoryGraph
@@ -27,16 +28,42 @@ _MAX_LABEL_CHARS = 512
 _MAX_PATH_CHARS = 512
 _MAX_LOCATOR_CHARS = 512
 _MAX_CRITERION_CHARS = 1_024
+_INFERENCE_TIME_HEADER = "x-inference-time-ms"
+_SERVER_TIMING_HEADER = "server-timing"
+_INFERENCE_METRIC = "inference"
+_DURATION_PARAM = "dur"
+
+
+class _HeaderMessage(Protocol):
+    """Minimal read-only view of an HTTP response header container."""
+
+    def items(self) -> Iterable[tuple[str, str]]:
+        """Return the (name, value) pairs of every header."""
+
+
+class _NormalizedHeaders(dict[str, str]):
+    """Response headers whose names are already lower-cased.
+
+    Produced by :func:`_collect_response_headers`. The distinct type keeps
+    the normalization contract honest: :func:`_header_latency_ms` looks up
+    lower-cased names directly, so a caller that passes raw header names
+    would silently miss the router's latency.
+    """
 
 
 class LayaSystemOneAdapter:
     """SystemOneAdapter backed by a stateless laya-router /v1/systemone endpoint.
 
     The router reports its inference latency in HTTP response headers rather
-    than in the JSON body for text-encoder responses. ``laya.serve`` sets
-    ``X-Inference-Time-Ms: <ms>`` and ``Server-Timing: inference;dur=<ms>`` on
-    every ``/v1/systemone`` reply. This adapter prefers a finite body
-    ``latency_ms`` (Vega-first deployments) and otherwise falls back to
+    than in the JSON body for text-encoder responses. This was observed on the
+    text-first ``laya.serve`` router, which sets ``X-Inference-Time-Ms: <ms>``
+    and ``Server-Timing: inference;dur=<ms>`` on its ``/v1/systemone``
+    replies; that is a property of the external, unpinned ``laya`` package
+    rather than a guarantee of this adapter, and a router that does not send
+    the headers simply leaves ``HopDecision.latency_ms`` as ``None``.
+
+    This adapter prefers a finite non-negative body ``latency_ms``
+    (Vega-first deployments) and otherwise falls back to
     ``X-Inference-Time-Ms`` and then to the ``inference`` metric of
     ``Server-Timing``; malformed header values leave ``HopDecision.latency_ms``
     as ``None``.
@@ -282,37 +309,49 @@ class LayaSystemOneAdapter:
         self.close()
 
 
-def _collect_response_headers(message: Mapping[str, str]) -> dict[str, str]:
-    """Flatten response headers into a dict, joining repeated headers.
+def _collect_response_headers(message: _HeaderMessage) -> _NormalizedHeaders:
+    """Flatten response headers into a dict of lower-cased names, joining repeats.
 
     HTTP allows a header to appear more than once; comma-list headers such as
-    ``Server-Timing`` are then equivalent to one comma-joined value.
+    ``Server-Timing`` are then equivalent to one comma-joined value. Names are
+    lower-cased exactly once, here, so later lookups can use the normalized
+    name directly.
     """
 
     collected: dict[str, list[str]] = {}
     for name, value in message.items():
         collected.setdefault(str(name).lower(), []).append(str(value))
-    return {name: ", ".join(values) for name, values in collected.items()}
+    return _NormalizedHeaders(
+        {name: ", ".join(values) for name, values in collected.items()}
+    )
 
 
-def _header_latency_ms(headers: Mapping[str, str] | None) -> float | None:
+def _header_latency_ms(headers: _NormalizedHeaders | None) -> float | None:
     """Read the router-reported inference latency from response headers.
 
     ``X-Inference-Time-Ms`` wins over the ``inference`` metric of
-    ``Server-Timing``. Header lookup is case-insensitive. Malformed, negative,
-    or non-finite values yield ``None`` instead of raising.
+    ``Server-Timing``. Header names are expected to be normalized already
+    (lower-cased by :func:`_collect_response_headers`); lookup of the
+    normalized names is therefore case-insensitive end to end. Malformed,
+    negative, or non-finite values yield ``None`` instead of raising.
     """
 
     if not headers:
         return None
-    lowered = {str(name).lower(): value for name, value in headers.items()}
-    direct = _parse_duration_ms(lowered.get("x-inference-time-ms"))
+    direct = _parse_duration_ms(headers.get(_INFERENCE_TIME_HEADER))
     if direct is not None:
         return direct
-    return _parse_server_timing_ms(lowered.get("server-timing"))
+    return _parse_server_timing_ms(headers.get(_SERVER_TIMING_HEADER))
 
 
 def _parse_duration_ms(raw: object) -> float | None:
+    """Parse a millisecond duration, rejecting anything not a plain number.
+
+    The value must be a string holding a finite, non-negative number: empty
+    text, negative durations, ``nan``/``inf``, and trailing units such as
+    ``"12.5ms"`` all yield ``None``.
+    """
+
     if not isinstance(raw, str):
         return None
     text = raw.strip()
@@ -327,22 +366,47 @@ def _parse_duration_ms(raw: object) -> float | None:
     return number
 
 
+def _split_server_timing_metrics(raw: str) -> list[str]:
+    """Split a ``Server-Timing`` value on commas outside of quoted strings.
+
+    A quoted duration may itself contain a comma (``inference;dur="1,2"``), so
+    commas inside double quotes do not separate metrics.
+    """
+
+    metrics: list[str] = []
+    current: list[str] = []
+    in_quotes = False
+    for char in raw:
+        if char == '"':
+            in_quotes = not in_quotes
+            current.append(char)
+            continue
+        if char == "," and not in_quotes:
+            metrics.append("".join(current))
+            current = []
+            continue
+        current.append(char)
+    metrics.append("".join(current))
+    return metrics
+
+
 def _parse_server_timing_ms(raw: object) -> float | None:
     """Parse the ``inference`` metric out of a ``Server-Timing`` header value.
 
     Handles multiple metrics (``db;dur=1.5, inference;dur=209.27``) and quoted
-    durations (``inference;dur="209.27"``).
+    durations (``inference;dur="209.27"``). A quoted duration containing a comma
+    is not a valid number, so it yields ``None`` rather than a partial value.
     """
 
     if not isinstance(raw, str):
         return None
-    for metric in raw.split(","):
+    for metric in _split_server_timing_metrics(raw):
         parts = [part.strip() for part in metric.split(";")]
-        if not parts or parts[0].lower() != "inference":
+        if not parts or parts[0].lower() != _INFERENCE_METRIC:
             continue
         for param in parts[1:]:
             name, separator, value = param.partition("=")
-            if not separator or name.strip().lower() != "dur":
+            if not separator or name.strip().lower() != _DURATION_PARAM:
                 continue
             parsed = _parse_duration_ms(value.strip().strip('"'))
             if parsed is not None:
@@ -480,7 +544,7 @@ def _parse_response(
     data: object,
     alias_to_edge: dict[str, str],
     *,
-    headers: Mapping[str, str] | None = None,
+    headers: _NormalizedHeaders | None = None,
     halt_on_model_abstain: bool,
     request_chars: int | None = None,
     criteria_chars: int | None = None,
@@ -506,6 +570,7 @@ def _parse_response(
         if isinstance(raw_latency, (int, float))
         and not isinstance(raw_latency, bool)
         and math.isfinite(float(raw_latency))
+        and float(raw_latency) >= 0.0
         else None
     )
     if latency_ms is None:

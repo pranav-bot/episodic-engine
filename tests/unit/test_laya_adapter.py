@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gc
+import http.client
 import json
 import os
 import re
@@ -1157,7 +1158,11 @@ def _encoder_response(eid: str, *, latency_ms: float | None = None):
     return body
 
 
-def _header_latency_case(headers: dict[str, str], *, body_latency_ms: float | None = None):
+def _header_latency_case(
+    headers: dict[str, str] | list[tuple[str, str]],
+    *,
+    body_latency_ms: float | None = None,
+):
     from episodic.search.context import IncidentChoice
 
     graph, root, child, eid = make_two_node_graph()
@@ -1205,25 +1210,12 @@ def test_server_timing_accepts_quoted_duration():
 
 
 def test_repeated_server_timing_headers_are_joined():
-    from episodic.search.context import IncidentChoice
-
-    graph, root, child, eid = make_two_node_graph()
-    choices = (IncidentChoice(eid, "contains", "out", child.id, True),)
-
-    def respond(req, handler):
-        return (
-            200,
-            _encoder_response(eid),
-            False,
-            [
-                ("Server-Timing", "db;dur=1.5"),
-                ("Server-Timing", "inference;dur=209.27"),
-            ],
-        )
-
-    with RecordingLayaServer(respond) as server:
-        with LayaSystemOneAdapter(server.base_url, graph=graph) as adapter:
-            decision = adapter.choose(root.id, "goal", choices)
+    decision = _header_latency_case(
+        [
+            ("Server-Timing", "db;dur=1.5"),
+            ("Server-Timing", "inference;dur=209.27"),
+        ]
+    )
 
     assert decision.latency_ms == 209.27
 
@@ -1235,6 +1227,40 @@ def test_body_latency_ms_wins_over_response_headers():
     )
 
     assert decision.latency_ms == 12.5
+
+
+def test_negative_body_latency_ms_falls_back_to_x_inference_time_ms_header():
+    decision = _header_latency_case(
+        {"X-Inference-Time-Ms": "10"},
+        body_latency_ms=-3,
+    )
+
+    assert decision.latency_ms == 10.0
+
+
+def test_negative_body_latency_ms_without_headers_leaves_latency_ms_none():
+    decision = _header_latency_case({}, body_latency_ms=-3)
+
+    assert decision.latency_ms is None
+
+
+def test_server_timing_rejects_quoted_duration_containing_a_comma():
+    decision = _header_latency_case({"Server-Timing": 'inference;dur="1,2"'})
+
+    assert decision.latency_ms is None
+
+
+def test_normalized_headers_keep_case_insensitive_lookup_end_to_end():
+    import episodic.search.laya as laya
+
+    message = http.client.HTTPMessage()
+    message["X-Inference-Time-Ms"] = "209.27"
+    message["Server-Timing"] = "inference;dur=11.5"
+
+    collected = laya._collect_response_headers(message)
+
+    assert set(collected) == {"x-inference-time-ms", "server-timing"}
+    assert laya._header_latency_ms(collected) == 209.27
 
 
 def test_x_inference_time_ms_header_wins_over_server_timing():
@@ -1266,12 +1292,13 @@ def test_latency_header_lookup_is_case_insensitive():
     assert decision.latency_ms == 209.27
 
 
-def test_encoder_response_without_abstain_or_route_uses_defaults():
-    decision = _header_latency_case({})
+def test_encoder_response_without_abstain_route_or_model_uses_defaults():
+    decision = _header_latency_case({"X-Inference-Time-Ms": "209.27"})
 
     assert decision.abstained is False
     assert decision.route is None
     assert decision.model is None
+    assert decision.latency_ms == 209.27
 
 
 def test_choose_bounds_criteria_once_and_reuses_it_for_chars_and_payload(monkeypatch):

@@ -143,12 +143,12 @@ the constructor `graph=` remain valid for direct callers. The human-usefulness
 driver rebinds the graph for each dataset so an adapter never retains another
 dataset's graph.
 
-The text-encoder router reports its inference latency in the
+The text-encoder router was observed to report its inference latency in the
 `/v1/systemone` response headers (`X-Inference-Time-Ms`, and
-`Server-Timing: inference;dur=<ms>`), not in the JSON body. The Laya adapter
-reads those headers when the body has no `latency_ms`, so the profiler trace
-shows the router's model time as `router_ms=` per call. See `PERF.md` for
-details.
+`Server-Timing: inference;dur=<ms>`) rather than in the JSON body. The Laya
+adapter reads those headers when the body has no `latency_ms`, so the profiler
+trace shows the router's model time as `router_ms=` per call. A router that
+sends neither leaves `latency_ms` as `None`. See `PERF.md` for details.
 
 Live fixture run with the local text-encoder laya-router (set
 `EPISODIC_LAYA_URL` and `EPISODIC_LAYA_API_KEY`):

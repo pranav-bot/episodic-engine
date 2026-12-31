@@ -222,29 +222,6 @@ guidance is skipped.
 
 `System One hop choice` and `cooperative_walk` now omit already-visited nodes and cap adapter choices at 64 (`COOPERATIVE_MAX_CHOICES` is 16, so cooperative guidance is skipped when an ambiguous node has more than 16 unvisited choices). `HopDecision` preserves Laya's `abstain`, `route`, `model`, `latency_ms`, request size, and criteria size; the profiler records the adapter name plus one trace per call. `cooperative_walk` falls back to the algorithmic package with a RuntimeWarning if optional model guidance fails and does not follow abstained/review answers.
 
-### Where the router reports latency
-
-`laya.serve` does not put inference time in the `/v1/systemone` JSON body for
-text-encoder responses; it reports it in HTTP response headers instead:
-
-- `X-Inference-Time-Ms: <milliseconds>` — the router's own inference time.
-- `Server-Timing: inference;dur=<milliseconds>` — the same value in
-  Server-Timing form (the header may carry other metrics such as
-  `db;dur=...`; only the `inference` metric is the router's inference time).
-
-`LayaSystemOneAdapter` prefers a finite body `latency_ms` (Vega-first routers
-still send it), then `X-Inference-Time-Ms`, then the `inference` metric of
-`Server-Timing`; malformed, negative, or missing values leave
-`HopDecision.latency_ms` as `None`. The profiler trace records that value and
-the Markdown report prints it as `router_ms=` per call, so model time is
-separable from Python overhead at each hop.
-
-Text-encoder responses also omit `answers.next_hop.abstain` and
-`answers.next_hop.route`. A missing `abstain` means "the router did not
-abstain" (`HopDecision.abstained is False`), and a missing `route` means "no
-route was reported" (`HopDecision.route is None`); neither is inferred from the
-model's confidence.
-
 Live profiler against the local laya-router on `127.0.0.1:8100` (the router still forces Vega; see the laya-router spec), deterministic benchmark graph, one iteration, timeout 30 s:
 
 ```bash
@@ -300,6 +277,33 @@ Per-call trace summary from the after run (node ids abbreviated; edge ids mapped
 - `documents=10_000`: System One made 3 calls (one per question), each with 64 options, elapsed 16,901-17,404 ms, router 16,897-17,399 ms, top probabilities 0.019-0.020, stop 0.920-0.961, abstained true, route review, model vega. Cooperative made 0 calls because the root offered 100 choices (>16), so it returned the algorithmic package in p95 28.66 ms without the 10-second warning.
 
 The absolute live timings vary with machine load; this run overlapped other local work and was slower than an earlier run (System One 7-9 s per 10k call then). Counts and recall are deterministic. The trace still shows why System One cannot help this benchmark: the router uses `vega`, the model abstains/reviews with a near-uniform distribution, and its stop score (0.92-0.96) is far above every edge probability, so `probability > stop_score` selects no hop. The 101-option HTTP 413 error (`too many choice options for 'next_hop' (101 > 100)`) is prevented on the adapter side by the 64-option cap. The default suite stays offline: `uv run --extra dev pytest -q`.
+
+### Where the router reports latency
+
+The text-encoder router does not put inference time in the `/v1/systemone`
+JSON body; it reports it in HTTP response headers instead. This was observed
+on the text-first `laya.serve` router, which sets the headers below on its
+`/v1/systemone` replies — a property of the external, unpinned `laya`
+package rather than a guarantee of the adapter. A router that does not send
+them simply leaves `HopDecision.latency_ms` as `None`:
+
+- `X-Inference-Time-Ms: <milliseconds>` — the router's own inference time.
+- `Server-Timing: inference;dur=<milliseconds>` — the same value in
+  Server-Timing form (the header may carry other metrics such as
+  `db;dur=...`; only the `inference` metric is the router's inference time).
+
+`LayaSystemOneAdapter` prefers a finite non-negative body `latency_ms`
+(Vega-first routers still send it), then `X-Inference-Time-Ms`, then the
+`inference` metric of `Server-Timing`; malformed, negative, or missing values
+leave `HopDecision.latency_ms` as `None`. The profiler trace records that
+value and the Markdown report prints it as `router_ms=` per call, so model
+time is separable from Python overhead at each hop.
+
+Text-encoder responses also omit `answers.next_hop.abstain` and
+`answers.next_hop.route`. A missing `abstain` means "the router did not
+abstain" (`HopDecision.abstained is False`), and a missing `route` means "no
+route was reported" (`HopDecision.route is None`); neither is inferred from the
+model's confidence.
 
 ## Context-graph bundle layout measurement
 
