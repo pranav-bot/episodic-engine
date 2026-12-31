@@ -1103,6 +1103,151 @@ def test_save_graph_from_full_load_removes_removed_payload(tmp_path):
     assert load_graph(path)[1].payloads == {}
 
 
+def test_save_hot_loaded_graph_preserves_untouched_bodies_without_decoding(tmp_path, monkeypatch):
+    graph = memory_graph()
+    untouched = graph.add_node(hot_node("untouched", "untouched"))
+    changed = graph.add_node(hot_node("changed", "changed"))
+    removed = graph.add_node(hot_node("removed", "removed"))
+    graph.put_payload(untouched.id, b"untouched body")
+    graph.put_payload(changed.id, b"old changed body")
+    graph.put_payload(removed.id, b"removed body")
+    path = tmp_path / "graph.json"
+    save_graph(path, "Code", graph)
+    store = path.parent / "payloads"
+    untouched_path = store / f"{untouched.id}.json"
+    untouched_bytes = untouched_path.read_bytes()
+    untouched_stat = untouched_path.stat()
+
+    _name, hot = load_graph(path, load_payloads=False)
+    hot.put_payload(changed.id, b"new changed body")
+    hot.remove_node(removed.id)
+
+    import episodic.model.document as document
+
+    original_decode = document._decode_payload
+
+    def refuse_untouched_decode(payload):
+        if payload == {"text": "untouched body"}:
+            raise AssertionError("decoded untouched cold body")
+        return original_decode(payload)
+
+    monkeypatch.setattr(document, "_decode_payload", refuse_untouched_decode)
+    save_graph(path, "Code", hot)
+    monkeypatch.setattr(document, "_decode_payload", original_decode)
+
+    after_stat = untouched_path.stat()
+    assert untouched_path.read_bytes() == untouched_bytes
+    assert after_stat.st_mtime_ns == untouched_stat.st_mtime_ns
+    assert after_stat.st_ino == untouched_stat.st_ino
+    assert read_payload(path, untouched.id) == b"untouched body"
+    assert read_payload(path, changed.id) == b"new changed body"
+    assert read_payload(path, removed.id) is None
+    assert not (store / f"{removed.id}.json").exists()
+
+
+def test_save_graph_skips_graph_document_json_decode_for_empty_inline_payloads(
+    tmp_path, monkeypatch
+):
+    graph = memory_graph()
+    node = graph.add_node(hot_node("note", "note"))
+    graph.put_payload(node.id, b"body")
+    path = tmp_path / "graph.json"
+    save_graph(path, "Code", graph)
+    _name, hot = load_graph(path, load_payloads=False)
+    hot.nodes[node.id] = HotNode(node.id, node.type, "renamed", node.provenance_ref)
+
+    import episodic.model.document as document
+
+    original_loads = document.json.loads
+    parsed_documents = []
+
+    def record_loads(value, *args, **kwargs):
+        parsed_documents.append(value)
+        return original_loads(value, *args, **kwargs)
+
+    monkeypatch.setattr(document.json, "loads", record_loads)
+    save_graph(path, "Code", hot)
+
+    assert parsed_documents == []
+    assert read_payload(path, node.id) == b"body"
+
+
+def test_read_payload_skips_graph_document_json_decode_for_empty_inline_payloads(
+    tmp_path, monkeypatch
+):
+    graph = memory_graph()
+    node = graph.add_node(hot_node("note", "note"))
+    graph.put_payload(node.id, b"body")
+    path = tmp_path / "graph.json"
+    save_graph(path, "Code", graph)
+    graph_text = path.read_text(encoding="utf-8")
+
+    import episodic.model.document as document
+
+    original_loads = document.json.loads
+    parsed_documents = []
+
+    def record_loads(value, *args, **kwargs):
+        parsed_documents.append(value)
+        return original_loads(value, *args, **kwargs)
+
+    monkeypatch.setattr(document.json, "loads", record_loads)
+
+    assert read_payload(path, node.id) == b"body"
+    assert graph_text not in parsed_documents
+
+
+def test_read_payload_parity_for_inline_side_mixed_and_missing_nodes(tmp_path):
+    graph = memory_graph()
+    inline_only = graph.add_node(hot_node("inline only", "inline-only"))
+    side_only = graph.add_node(hot_node("side only", "side-only"))
+    both = graph.add_node(hot_node("both", "both"))
+    missing = hot_node("missing", "missing")
+    graph.put_payload(inline_only.id, b"stale inline side")
+    graph.put_payload(side_only.id, b"side body")
+    graph.put_payload(both.id, b"stale side for both")
+    path = tmp_path / "graph.json"
+    save_graph(path, "Code", graph)
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    saved["payloads"] = {
+        inline_only.id: {"text": "canonical inline"},
+        both.id: {"text": "canonical both"},
+    }
+    path.write_text(json.dumps(saved, indent=2) + "\n", encoding="utf-8")
+
+    assert read_payload(path, inline_only.id) == b"canonical inline"
+    assert read_payload(path, side_only.id) == b"side body"
+    assert read_payload(path, both.id) == b"canonical both"
+    assert read_payload(path, missing.id) is None
+
+
+def test_save_hot_loaded_graph_rejects_escaping_payload_symlink(tmp_path):
+    graph = memory_graph()
+    keep = graph.add_node(hot_node("keep", "keep"))
+    escaped = graph.add_node(hot_node("escaped", "escaped"))
+    graph.put_payload(keep.id, b"keep body")
+    graph.put_payload(escaped.id, b"escaped body")
+    path = tmp_path / "graph.json"
+    save_graph(path, "Code", graph)
+    store = path.parent / "payloads"
+    outside = tmp_path / "outside.json"
+    outside.write_text('{"text": "outside"}\n', encoding="utf-8")
+    link = store / f"{escaped.id}.json"
+    link.unlink()
+    link.symlink_to(outside)
+    original_graph = path.read_bytes()
+
+    _name, hot = load_graph(path, load_payloads=False)
+    hot.nodes[keep.id] = HotNode(keep.id, keep.type, "renamed", keep.provenance_ref)
+
+    with pytest.raises(ValueError, match="escapes"):
+        save_graph(path, "Code", hot)
+
+    assert path.read_bytes() == original_graph
+    assert outside.read_text(encoding="utf-8") == '{"text": "outside"}\n'
+    assert link.is_symlink()
+
+
 def test_failed_body_restore_keeps_backup_instead_of_deleting_old_body(tmp_path):
     import os
 
