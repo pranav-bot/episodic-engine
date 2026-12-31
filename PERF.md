@@ -137,6 +137,84 @@ print(report["comparison"])
 PY
 ```
 
+### Live text-encoder router (`laya-router`)
+
+`laya_router.configure_env()` now resolves an unset or blank
+`LAYA_VEGA_DEFAULT` to `"0"`, so Laya's `Router` sends ordinary text decisions to
+its text encoder checkpoints (`english` / `multilingual`) instead of Vega;
+explicit nonblank values are preserved, `LAYA_HOST` still defaults to
+`127.0.0.1`, and `vegaml` is required only when Vega is explicitly enabled.
+The first encoder start may download checkpoints from Hugging Face
+(`convaiinnovations/laya`, `convaiinnovations/laya-multilingual`).
+
+Live check on the rebuilt router (`GET /health`):
+`loaded: ["english","multilingual","typed-decisions"]`, `device: "mps"`.
+`POST /v1/route` for text returned
+`{"model":"english","repo":"convaiinnovations/laya","reason":"English Latin text"}`.
+The previous Vega-first process reported `loaded: ["vega"]`, routed text to
+`vega` (`vega_default is on, so vega reads all text; ...`), and answered direct
+`/v1/systemone` calls in ~240–2,450 ms; the rebuilt text router answers warm
+calls in ~133–193 ms.
+
+Exact profiler command (router on `http://127.0.0.1:8100` with bearer auth;
+set `EPISODIC_LAYA_API_KEY` to the router's key):
+
+```bash
+cd /Users/pranav/dev/episodic-engine
+EPISODIC_LAYA_URL=http://127.0.0.1:8100 \
+EPISODIC_LAYA_API_KEY="$LAYA_API_KEY" \
+uv run python - <<'PY'
+import json, tempfile
+from pathlib import Path
+from episodic.search.benchmark import profile_context_search_benchmark
+from episodic.search.laya import LayaSystemOneAdapter
+
+adapter = LayaSystemOneAdapter.from_env()
+with tempfile.TemporaryDirectory() as tmp:
+    for documents, iterations in ((3, 5), (12, 5), (10_000, 1)):
+        report = profile_context_search_benchmark(
+            Path(tmp) / f"p{documents}",
+            documents=documents,
+            iterations=iterations,
+            adapter=adapter,
+        )
+        print(documents, json.dumps(report["strategies"], indent=2))
+PY
+```
+
+Measured on 2026-12-31 (macOS arm64, CPython 3.13.15). Timings vary with machine
+load; counts and recall are deterministic. "Before" ran the same profiler command
+with the same default iterations against a Vega-default router
+(`LAYA_VEGA_DEFAULT=1`, `/health` `loaded: ["vega"]`, device `mps`); "After"
+ran against the rebuilt text-first router (`loaded: ["english","multilingual","typed-decisions"]`,
+device `mps`).
+
+| documents | iterations | Strategy | Before p50 / p95 ms | Before recall / calls | After p50 / p95 ms | After recall / calls |
+|---:|---:|---|---|---:|---|---:|---|
+| 3 | 5 | `algorithmic_walk` | 0.066 / 0.074 | 1.000 / 0 | 0.166 / 0.224 | 1.000 / 0 |
+| 3 | 5 | `system_one_hop_choice` | 697.101 / 1,280.656 | 0.000 / 20 | 1,978.462 / 2,832.621 | 0.667 / 95 |
+| 3 | 5 | `cooperative_walk` | 0.038 / 0.148 | 1.000 / 0 | 0.069 / 0.174 | 1.000 / 0 |
+| 12 | 5 | `algorithmic_walk` | 0.367 / 0.450 | 1.000 / 0 | 0.697 / 4.328 | 1.000 / 0 |
+| 12 | 5 | `system_one_hop_choice` | 1,731.427 / 2,623.695 | 0.000 / 20 | 652.176 / 1,208.566 | 0.333 / 50 |
+| 12 | 5 | `cooperative_walk` | 0.107 / 0.118 | 1.000 / 0 | 0.367 / 1.009 | 1.000 / 0 |
+| 10,000 | 1 | `algorithmic_walk` | — | — | 3.103 / 46.671 | 0.333 / 0 |
+| 10,000 | 1 | `system_one_hop_choice` | 7,559.247 / 7,875.246 (earlier Vega run) | 0.000 / 3 | 833.252 / 902.956 | 0.000 / 3 |
+| 10,000 | 1 | `cooperative_walk` | 4.736 / 7,665.913 (earlier Vega run) | 0.333 / 1 | 2.409 / 1,025.355 | 0.333 / 1 |
+
+Per-question `system_one_hop_choice` trace summary after the router change:
+- `documents=3`: q0 1,728.021/2,079.135 ms recall 1.000 (30 calls); q1 1,854.527/2,579.340 ms recall 0.000 (30 calls); q2 2,225.132/2,832.621 ms recall 1.000 (35 calls)
+- `documents=12`: q0 652.176/671.984 ms recall 0.000 (15 calls); q1 1,196.182/1,208.566 ms recall 1.000 (25 calls); q2 465.775/466.366 ms recall 0.000 (10 calls)
+- `documents=10_000`: q0 831.794 ms recall 0.000 (1 call); q1 833.252 ms recall 0.000 (1 call); q2 902.956 ms recall 0.000 (1 call)
+
+The text encoder speeds each individual hop (133–193 ms warm vs 240–2,450 ms for
+Vega) and at 10,000 documents cuts the System One search p50 from 7,559 ms to
+833 ms while keeping 3 calls. On the 3-document graph the encoder does not stop
+early, so it makes 95 calls (5–6 per search) and the aggregate p50 is higher
+than Vega's 20-call run, while recall rises from 0.000 to 0.667; at 12 documents
+it cuts p50 from 1,731 ms to 652 ms and raises recall from 0.000 to 0.333. The
+cooperative walk stays at algorithmic-walk speed (0 calls) on every graph that
+fits the caps.
+
 ## Context-graph bundle layout measurement
 
 This compares the three layouts on one fixture without changing the live
