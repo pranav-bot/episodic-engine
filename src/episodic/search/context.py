@@ -146,18 +146,16 @@ def context_search(
         )
         calls = 0
         if hit_node_cap:
-            try:
-                priority, calls = _system_one_guidance(
-                    graph, root_id, search_question, adapter, members, allowed_edge_types
-                )
-            except ContextSearchError as exc:
+            priority, calls, guidance_error = _system_one_guidance(
+                graph, root_id, search_question, adapter, members, allowed_edge_types
+            )
+            if guidance_error is not None:
                 warnings.warn(
-                    f"cooperative walk guidance skipped: {exc}",
+                    f"cooperative walk guidance skipped: {guidance_error}",
                     RuntimeWarning,
                     stacklevel=2,
                 )
                 priority = None
-                calls = 0
             if priority and any(priority.values()):
                 nodes, interior, boundary, _ = _algorithmic_walk(
                     graph, root_id, members, allowed_edge_types, priority=priority
@@ -367,7 +365,7 @@ def _system_one_guidance(
     adapter: SystemOneAdapter,
     members: set[str],
     edge_types: frozenset[str],
-) -> tuple[dict[str, tuple[str, ...]], int]:
+) -> tuple[dict[str, tuple[str, ...]], int, ContextSearchError | None]:
     """Ask System One only at ambiguous nodes to prioritize branches under the walk caps."""
     priority: dict[str, tuple[str, ...]] = {}
     queue = [root_id]
@@ -389,7 +387,10 @@ def _system_one_guidance(
             offered = _bounded_choices(
                 graph, unvisited, question, COOPERATIVE_MAX_CHOICES
             )
-            decision = _choose_hop(adapter, current, question, offered)
+            try:
+                decision = _choose_hop(adapter, current, question, offered)
+            except ContextSearchError as exc:
+                return priority, calls, exc
             calls += 1
             if decision.abstained or decision.route == "review":
                 priority[current] = ()
@@ -400,7 +401,7 @@ def _system_one_guidance(
             if choice.other_id not in visited:
                 visited.add(choice.other_id)
                 queue.append(choice.other_id)
-    return priority, calls
+    return priority, calls, None
 
 
 def _algorithmic_walk(

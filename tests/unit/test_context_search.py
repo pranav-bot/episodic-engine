@@ -1448,3 +1448,51 @@ def test_system_one_excludes_visited_nodes_on_later_hops_and_keeps_boundaries():
     ]
     assert all(c.other_id != root.id for c in adapter.calls[1][1])
     assert [(e.type, e.outside_id) for e in package.boundary_edges] == [("calls", outside.id)]
+
+
+def test_cooperative_walk_failure_after_one_call_keeps_the_call_count(monkeypatch):
+    monkeypatch.setattr("episodic.search.context.NODE_CAP", 10)
+    graph = MemoryGraph()
+    root = graph.add_node(HotNode("root", "directory", "root", Provenance("root", None)))
+    for branch in range(2):
+        child = graph.add_node(
+            HotNode(f"branch-{branch}", "directory", f"Branch {branch}", Provenance("b", None))
+        )
+        link(graph, root, child, "contains")
+        for index in range(4):
+            grandchild = graph.add_node(
+                HotNode(
+                    f"branch-{branch}-child-{index}",
+                    "file",
+                    f"File {index}",
+                    Provenance("b", None),
+                )
+            )
+            link(graph, child, grandchild, "contains")
+
+    class FailOnSecondCall:
+        def __init__(self):
+            self.calls = 0
+
+        def choose(self, node_id, question, choices):
+            self.calls += 1
+            if self.calls == 1:
+                return HopDecision(
+                    probabilities={choice.edge_id: 0.9 for choice in choices},
+                    stop_score=0.1,
+                )
+            raise RuntimeError("adapter down")
+
+    adapter = FailOnSecondCall()
+    with pytest.warns(RuntimeWarning, match="cooperative walk guidance skipped"):
+        package = context_search(
+            graph,
+            root.id,
+            "goal",
+            strategy="cooperative_walk",
+            adapter=adapter,
+        )
+
+    assert adapter.calls == 2
+    assert package.strategy == "cooperative_walk"
+    assert package.model_call_count == 1
