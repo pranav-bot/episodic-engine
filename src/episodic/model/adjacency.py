@@ -3,8 +3,57 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from typing import Any
 
 from episodic.model.types import Edge, HotNode, MergeConflict, Provenance
+
+_MISSING = object()
+
+
+class _TrackedPayloads(dict[str, bytes]):
+    """Payload map that records removed ids so hot saves can prune side-store files."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.removed: set[str] = set()
+
+    def __setitem__(self, key: str, value: bytes) -> None:
+        self.removed.discard(key)
+        super().__setitem__(key, value)
+
+    def __delitem__(self, key: str) -> None:
+        super().__delitem__(key)
+        self.removed.add(key)
+
+    def pop(self, key: str, default: Any = _MISSING) -> Any:
+        if key in self:
+            value = super().pop(key)
+            self.removed.add(key)
+            return value
+        if default is not _MISSING:
+            self.removed.add(key)
+            return default
+        raise KeyError(key)
+
+    def popitem(self) -> tuple[str, bytes]:
+        key, value = super().popitem()
+        self.removed.add(key)
+        return key, value
+
+    def update(self, *args: Any, **kwargs: Any) -> None:
+        added_keys = set(dict(*args, **kwargs))
+        super().update(*args, **kwargs)
+        self.removed.difference_update(added_keys)
+
+    def setdefault(self, key: str, default: bytes = b"") -> bytes:
+        if key in self:
+            return self[key]
+        self[key] = default
+        return default
+
+    def clear(self) -> None:
+        self.removed.update(self)
+        super().clear()
 
 
 class MemoryGraph:
@@ -13,7 +62,7 @@ class MemoryGraph:
         self.edges: dict[str, Edge] = {}
         self.outgoing: dict[str, dict[str, dict[str, str]]] = {}
         self.incoming: dict[str, dict[str, dict[str, str]]] = {}
-        self.payloads: dict[str, bytes] = {}
+        self.payloads: dict[str, bytes] = _TrackedPayloads()
         self._payloads_skipped = False
         self.extra_provenance: dict[str, list[Provenance]] = {}
         self.conflicts: list[MergeConflict] = []
@@ -80,7 +129,7 @@ class MemoryGraph:
         self.extra_provenance.pop(node_id, None)
         self.conflicts = [item for item in self.conflicts if item.node_id != node_id]
 
-    def _iter_neighbor_edges(
+    def iter_neighbor_edges(
         self,
         node_id: str,
         *,
@@ -105,7 +154,7 @@ class MemoryGraph:
             for item in neighbor_map.items()
         )
 
-    def _iter_neighbors(
+    def iter_neighbors(
         self,
         node_id: str,
         *,
@@ -113,7 +162,7 @@ class MemoryGraph:
         direction: str = "out",
     ) -> Iterator[str]:
         """Yield deduplicated adjacent node ids directly from adjacency maps."""
-        pairs = self._iter_neighbor_edges(
+        pairs = self.iter_neighbor_edges(
             node_id, edge_type=edge_type, direction=direction
         )
         if edge_type is not None:

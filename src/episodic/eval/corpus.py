@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import json
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from episodic.graph import path_lock, write_text_atomic
 from episodic.ingest.folder import (
@@ -18,9 +17,9 @@ from episodic.ingest.folder import (
     _resolved_directory_id,
     _scan_folder,
 )
-from episodic.ingest.markdown_node import _add_markdown_file_resolved, _attach_to_folder
-from episodic.model import Edge, HotNode, MemoryGraph, Provenance, edge_id, node_id
-from episodic.model.document import load_graph, payload_store_dir, save_graph
+from episodic.ingest.markdown_node import _add_markdown_document
+from episodic.model import Edge, HotNode, MemoryGraph, Provenance, edge_id
+from episodic.model.document import iter_stored_payloads, load_graph, save_graph
 from episodic.eval.manifest import EvalManifest, ResolvedEvalTask, ResolvedSource, load_manifest, resolve_manifest
 from episodic.eval.registry import (
     DynamicSource,
@@ -288,9 +287,7 @@ def _compile_corpus(
     for md_path in markdown_paths:
         text = md_path.read_text(encoding="utf-8")
         bytes_read += len(text.encode("utf-8"))
-        _add_markdown_file_resolved(graph, md_path, text=text, chunking=chunking, max_tokens=max_tokens)
-        document_id = node_id("document", str(md_path), md_path.name)
-        _attach_to_folder(graph, md_path, document_id, resolved=True)
+        _add_markdown_document(graph, md_path, text=text, chunking=chunking, max_tokens=max_tokens)
     return graph, bytes_read, len(markdown_paths)
 
 
@@ -371,8 +368,10 @@ def _corpus_bytes_hash(
     return digest.hexdigest()
 
 
-_EMPTY_INLINE_PAYLOADS = b'"payloads": {}'
-_PAYLOAD_SCAN_CHUNK = 64 * 1024
+class _HashDigest(Protocol):
+    def update(self, data: bytes, /) -> None: ...
+
+    def hexdigest(self) -> str: ...
 
 
 def _fingerprint_digest(
@@ -382,7 +381,7 @@ def _fingerprint_digest(
     max_tokens: int | None,
     registry: dict[str, object] | None,
     link_registry: bool,
-) -> Any:
+) -> _HashDigest:
     nodes = [
         {
             "id": node.id,
@@ -412,7 +411,7 @@ def _fingerprint_digest(
     return hashlib.sha256(body.encode("utf-8"))
 
 
-def _update_payload_digest(digest: Any, node_id: str, cold_body: bytes) -> None:
+def _update_payload_digest(digest: _HashDigest, node_id: str, cold_body: bytes) -> None:
     digest.update(b"\0payload\0")
     digest.update(node_id.encode("utf-8"))
     digest.update(b"\0")
@@ -434,26 +433,6 @@ def _fingerprint(
     return digest.hexdigest()
 
 
-def _has_empty_inline_payloads_marker(graph_path: Path) -> bool:
-    overlap = len(_EMPTY_INLINE_PAYLOADS) - 1
-    tail = b""
-    with graph_path.open("rb") as handle:
-        while True:
-            chunk = handle.read(_PAYLOAD_SCAN_CHUNK)
-            if not chunk:
-                return False
-            window = tail + chunk
-            if _EMPTY_INLINE_PAYLOADS in window:
-                return True
-            tail = window[-overlap:] if overlap else b""
-
-
-def _decode_stored_payload(payload: Any) -> bytes:
-    if "text" in payload:
-        return payload["text"].encode("utf-8")
-    return base64.b64decode(payload["base64"])
-
-
 def _stored_version_fingerprint(
     graph: MemoryGraph,
     graph_path: Path,
@@ -464,36 +443,7 @@ def _stored_version_fingerprint(
     link_registry: bool,
 ) -> str:
     digest = _fingerprint_digest(graph, manifest, chunking, max_tokens, registry, link_registry)
-    inline_raw: dict[str, Any] = {}
-    if not _has_empty_inline_payloads_marker(graph_path):
-        loaded = json.loads(graph_path.read_text(encoding="utf-8"))
-        payloads = loaded.get("payloads") or {}
-        if not isinstance(payloads, dict):
-            raise ValueError(f"invalid graph.json: {graph_path}")
-        for raw_node_id, raw_payload in payloads.items():
-            raw_node_id = str(raw_node_id)
-            if raw_node_id not in graph.nodes:
-                raise ValueError(f"invalid graph.json: {graph_path}")
-            inline_raw[raw_node_id] = raw_payload
-    side_paths: dict[str, Path] = {}
-    store = payload_store_dir(graph_path)
-    if store.is_dir():
-        resolved_store = store.resolve()
-        for item in store.iterdir():
-            if item.name.startswith(".") or item.suffix != ".json":
-                continue
-            if not item.resolve().is_relative_to(resolved_store):
-                raise ValueError(f"payload path escapes payload store: {item}")
-            node_id_value = item.stem
-            if node_id_value not in graph.nodes or node_id_value in inline_raw:
-                continue
-            side_paths[node_id_value] = item
-    for node_id_value in sorted(set(inline_raw) | set(side_paths)):
-        if node_id_value in inline_raw:
-            cold_body = _decode_stored_payload(inline_raw[node_id_value])
-        else:
-            raw = json.loads(side_paths[node_id_value].read_text(encoding="utf-8"))
-            cold_body = _decode_stored_payload(raw)
+    for node_id_value, cold_body in iter_stored_payloads(graph_path, graph):
         _update_payload_digest(digest, node_id_value, cold_body)
     return digest.hexdigest()
 

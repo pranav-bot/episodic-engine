@@ -1103,6 +1103,73 @@ def test_save_graph_from_full_load_removes_removed_payload(tmp_path):
     assert load_graph(path)[1].payloads == {}
 
 
+def test_save_hot_loaded_graph_removes_popped_payload_and_keeps_untouched(tmp_path):
+    graph = memory_graph()
+    dropped = graph.add_node(hot_node("dropped", "dropped"))
+    kept = graph.add_node(hot_node("kept", "kept"))
+    graph.put_payload(dropped.id, b"dropped body")
+    graph.put_payload(kept.id, b"kept body")
+    path = tmp_path / "graph.json"
+    save_graph(path, "Code", graph)
+
+    _name, hot = load_graph(path, load_payloads=False)
+    hot.payloads.pop(dropped.id, None)
+    save_graph(path, "Code", hot)
+
+    assert read_payload(path, dropped.id) is None
+    assert not (path.parent / "payloads" / f"{dropped.id}.json").exists()
+    assert read_payload(path, kept.id) == b"kept body"
+
+
+def test_save_hot_loaded_graph_clears_removal_when_payload_is_put_again(tmp_path):
+    graph = memory_graph()
+    node = graph.add_node(hot_node("login", "login"))
+    graph.put_payload(node.id, b"old body")
+    path = tmp_path / "graph.json"
+    save_graph(path, "Code", graph)
+
+    _name, hot = load_graph(path, load_payloads=False)
+    hot.payloads.pop(node.id, None)
+    hot.put_payload(node.id, b"new body")
+    save_graph(path, "Code", hot)
+
+    assert read_payload(path, node.id) == b"new body"
+
+
+def test_large_side_store_graph_empty_payload_marker_before_large_tail_bypasses_json_decode(
+    tmp_path, monkeypatch
+):
+    graph = memory_graph()
+    node = graph.add_node(hot_node("note", "note"))
+    graph.put_payload(node.id, b"body")
+    graph.extra_provenance[node.id] = [
+        Provenance("x" * 1000, None) for _ in range(1200)
+    ]
+    path = tmp_path / "graph.json"
+    save_graph(path, "Code", graph)
+
+    raw = path.read_bytes()
+    marker_index = raw.index(b'"payloads": {}')
+    assert len(raw) - marker_index > 1024 * 1024
+    assert marker_index < len(raw) - 256 * 1024
+    _name, hot = load_graph(path, load_payloads=False)
+    graph_text = path.read_text(encoding="utf-8")
+
+    import episodic.model.document as document
+
+    original_loads = json.loads
+
+    def refuse_graph_document_load(value, *args, **kwargs):
+        if value == graph_text:
+            raise AssertionError("decoded graph.json unnecessarily")
+        return original_loads(value, *args, **kwargs)
+
+    monkeypatch.setattr(document.json, "loads", refuse_graph_document_load)
+    assert read_payload(path, node.id) == b"body"
+    save_graph(path, "Code", hot)
+    assert read_payload(path, node.id) == b"body"
+
+
 def test_save_hot_loaded_graph_preserves_untouched_bodies_without_decoding(tmp_path, monkeypatch):
     graph = memory_graph()
     untouched = graph.add_node(hot_node("untouched", "untouched"))
