@@ -1411,3 +1411,40 @@ def test_cooperative_walk_ignores_abstained_or_review_guidance(
     assert package.strategy == "cooperative_walk"
     assert package.model_call_count == 1
     assert package.nodes == baseline.nodes
+
+
+def test_system_one_excludes_visited_nodes_on_later_hops_and_keeps_boundaries():
+    graph = MemoryGraph()
+    root = graph.add_node(HotNode("root", "directory", "root", Provenance("root", None)))
+    child = graph.add_node(HotNode("child", "document", "Child", Provenance("child.md", None)))
+    grandchild = graph.add_node(
+        HotNode("grandchild", "chunk", "Grandchild", Provenance("child.md", "Grandchild"))
+    )
+    outside = graph.add_node(HotNode("outside", "file", "Outside", Provenance("outside.py", None)))
+    link(graph, root, child, "contains")
+    link(graph, child, grandchild, "contains")
+    link(graph, root, outside, "calls")
+
+    class Recorder:
+        def __init__(self):
+            self.calls = []
+
+        def choose(self, node_id, question, choices):
+            self.calls.append((node_id, choices))
+            return HopDecision(
+                probabilities={choice.edge_id: 0.9 for choice in choices},
+                stop_score=0.1,
+            )
+
+    adapter = Recorder()
+    package = context_search(graph, root.id, "goal", adapter=adapter)
+
+    assert len(adapter.calls) == 2
+    assert [(c.edge_type, c.other_id, c.inside) for c in adapter.calls[0][1]] == [
+        ("contains", child.id, True)
+    ]
+    assert [(c.edge_type, c.other_id, c.inside) for c in adapter.calls[1][1]] == [
+        ("contains", grandchild.id, True)
+    ]
+    assert all(c.other_id != root.id for c in adapter.calls[1][1])
+    assert [(e.type, e.outside_id) for e in package.boundary_edges] == [("calls", outside.id)]

@@ -50,12 +50,70 @@ class _FollowInside:
         )
 
 
+_FOLLOW_INSIDE_NAME = "follow_inside"
+
+
+def _choice_record(choice: IncidentChoice) -> dict[str, Any]:
+    return {
+        "edge_id": choice.edge_id,
+        "edge_type": choice.edge_type,
+        "direction": choice.direction,
+        "other_id": choice.other_id,
+        "inside": choice.inside,
+    }
+
+
+def _trace_record(
+    node_id: str,
+    question: str,
+    choices: tuple[IncidentChoice, ...],
+    elapsed_ms: float,
+    *,
+    decision: HopDecision | None = None,
+    error: Exception | None = None,
+) -> dict[str, Any]:
+    probabilities = (
+        {str(key): float(value) for key, value in decision.probabilities.items()}
+        if decision is not None
+        else {}
+    )
+    top_choice = (
+        max(probabilities, key=lambda key: (probabilities[key], key))
+        if probabilities
+        else None
+    )
+    choice_size = len(
+        json.dumps([_choice_record(choice) for choice in choices], ensure_ascii=False)
+    )
+    return {
+        "node_id": node_id,
+        "question": question,
+        "option_count": len(choices),
+        "choices": [_choice_record(choice) for choice in choices],
+        "elapsed_ms": elapsed_ms,
+        "probabilities": probabilities,
+        "top_choice": top_choice,
+        "stop_score": decision.stop_score if decision is not None else None,
+        "abstained": decision.abstained if decision is not None else None,
+        "route": decision.route if decision is not None else None,
+        "model": decision.model if decision is not None else None,
+        "latency_ms": decision.latency_ms if decision is not None else None,
+        "request_chars": decision.request_chars if decision is not None else None,
+        "criteria_chars": (
+            decision.criteria_chars
+            if decision is not None and decision.criteria_chars is not None
+            else choice_size
+        ),
+        "error": f"{type(error).__name__}: {error}" if error is not None else None,
+    }
+
+
 class _RecordingAdapter:
     def __init__(self, adapter: SystemOneAdapter) -> None:
         self._adapter = adapter
         self.calls: list[dict[str, Any]] = []
 
-    def begin(self) -> None:
+    def reset(self) -> None:
         self.calls = []
 
     def choose(
@@ -69,78 +127,34 @@ class _RecordingAdapter:
             decision = self._adapter.choose(node_id, question, choices)
         except Exception as exc:
             self.calls.append(
-                {
-                    "node_id": node_id,
-                    "question": question,
-                    "option_count": len(choices),
-                    "choices": [
-                        {
-                            "edge_id": choice.edge_id,
-                            "edge_type": choice.edge_type,
-                            "direction": choice.direction,
-                            "other_id": choice.other_id,
-                            "inside": choice.inside,
-                        }
-                        for choice in choices
-                    ],
-                    "elapsed_ms": (time.perf_counter() - started) * 1000,
-                    "probabilities": {},
-                    "top_choice": None,
-                    "stop_score": None,
-                    "abstained": None,
-                    "route": None,
-                    "model": None,
-                    "latency_ms": None,
-                    "request_chars": None,
-                    "error": f"{type(exc).__name__}: {exc}",
-                }
+                _trace_record(
+                    node_id,
+                    question,
+                    choices,
+                    (time.perf_counter() - started) * 1000,
+                    error=exc,
+                )
             )
             raise
-        probabilities = {
-            str(key): float(value) for key, value in decision.probabilities.items()
-        }
-        top_choice = (
-            max(probabilities, key=lambda key: (probabilities[key], key))
-            if probabilities
-            else None
-        )
         self.calls.append(
-            {
-                "node_id": node_id,
-                "question": question,
-                "option_count": len(choices),
-                "choices": [
-                    {
-                        "edge_id": choice.edge_id,
-                        "edge_type": choice.edge_type,
-                        "direction": choice.direction,
-                        "other_id": choice.other_id,
-                        "inside": choice.inside,
-                    }
-                    for choice in choices
-                ],
-                "elapsed_ms": (time.perf_counter() - started) * 1000,
-                "probabilities": probabilities,
-                "top_choice": top_choice,
-                "stop_score": decision.stop_score,
-                "abstained": decision.abstained,
-                "route": decision.route,
-                "model": decision.model,
-                "latency_ms": decision.latency_ms,
-                "request_chars": decision.request_chars,
-                "error": None,
-            }
+            _trace_record(
+                node_id,
+                question,
+                choices,
+                (time.perf_counter() - started) * 1000,
+                decision=decision,
+            )
         )
         return decision
 
 
 def _adapter_name(adapter: SystemOneAdapter | None) -> str:
     if adapter is None:
-        return "follow_inside"
+        return _FOLLOW_INSIDE_NAME
     return type(adapter).__name__
 
 
-def _timed_search(
+def _recorded_search(
     version: Any,
     question: Any,
     strategy: str,
@@ -148,7 +162,7 @@ def _timed_search(
 ) -> tuple[Any, ContextSearchError | None, list[dict[str, Any]]]:
     recorder = adapter if isinstance(adapter, _RecordingAdapter) else None
     if recorder is not None:
-        recorder.begin()
+        recorder.reset()
     try:
         package = _search(version, question, strategy, adapter)
     except ContextSearchError as exc:
@@ -163,7 +177,7 @@ def _validate_iterations(iterations: int) -> None:
 
 def _resolve_adapter(adapter: SystemOneAdapter | None) -> tuple[SystemOneAdapter, str]:
     if adapter is None:
-        return _FollowInside(), "follow_inside"
+        return _FollowInside(), _FOLLOW_INSIDE_NAME
     return adapter, "caller"
 
 
@@ -212,7 +226,7 @@ def _sample_strategy(
     iterations: int,
 ) -> tuple[_QuestionTiming, ...]:
     for question in version.questions:
-        _timed_search(version, question, strategy, adapter)
+        _recorded_search(version, question, strategy, adapter)
     timings: list[_QuestionTiming] = []
     for index, question in enumerate(version.questions):
         samples_ms: list[float] = []
@@ -223,7 +237,7 @@ def _sample_strategy(
         traces: list[dict[str, Any]] = []
         for sample_index in range(iterations):
             started = time.perf_counter()
-            package, error, calls = _timed_search(version, question, strategy, adapter)
+            package, error, calls = _recorded_search(version, question, strategy, adapter)
             for call in calls:
                 call["sample_index"] = sample_index
                 traces.append(call)
@@ -353,10 +367,13 @@ def profile_context_search_benchmark(
     )
     version = ensure_benchmark_graph(directory, fingerprint=runner_report["fingerprint"])
     model, system_one_adapter = _resolve_adapter(adapter)
+    algorithmic_model = _RecordingAdapter(_FollowInside())
     system_one_model = _RecordingAdapter(model)
     cooperative_model = _RecordingAdapter(model)
     strategies = {
-        ALGORITHMIC_WALK: _profile_strategy(version, ALGORITHMIC_WALK, None, iterations),
+        ALGORITHMIC_WALK: _profile_strategy(
+            version, ALGORITHMIC_WALK, algorithmic_model, iterations
+        ),
         SYSTEM_ONE_HOP_CHOICE: _profile_strategy(
             version, SYSTEM_ONE_HOP_CHOICE, system_one_model, iterations
         ),

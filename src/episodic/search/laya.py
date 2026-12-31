@@ -163,6 +163,9 @@ class LayaSystemOneAdapter:
             alias = str(index)
             alias_to_edge[alias] = choice.edge_id
             raw_criteria[alias] = _format_choice(choice, self._graph)
+        criteria_chars = len(
+            json.dumps(_bound_criteria(raw_criteria), ensure_ascii=False)
+        )
         body = _build_payload(
             node_id,
             question,
@@ -176,6 +179,7 @@ class LayaSystemOneAdapter:
             alias_to_edge,
             halt_on_model_abstain=self._halt_on_model_abstain,
             request_chars=len(body),
+            criteria_chars=criteria_chars,
         )
 
     def _open_connection(self) -> http.client.HTTPConnection:
@@ -308,17 +312,21 @@ def _clip(text: str, limit: int) -> str:
 
 def _format_choice(choice: IncidentChoice, graph: MemoryGraph | None) -> str:
     other = graph.nodes.get(choice.other_id) if graph is not None else None
+    edge = f"({choice.direction} {choice.edge_type})"
     if other is None:
         return _clip(f"{choice.direction} {choice.edge_type} -> {choice.other_id}", _MAX_CRITERION_CHARS)
     other_type = _clip(other.type, _MAX_TYPE_CHARS)
     other_label = _clip(other.label, _MAX_LABEL_CHARS)
     other_path = _clip(other.provenance_ref.source_path, _MAX_PATH_CHARS)
-    edge = f"({choice.direction} {choice.edge_type})"
-    if other_path:
-        text = f"{other_type} {other_label} at {other_path} {edge}"
-    else:
-        text = f"{other_type} {other_label} {edge}"
-    return _clip(text, _MAX_CRITERION_CHARS)
+    prefix = (
+        f"{other_type} {other_label} at {other_path}"
+        if other_path
+        else f"{other_type} {other_label}"
+    )
+    budget = max(0, _MAX_CRITERION_CHARS - len(edge) - 1)
+    if len(prefix) > budget:
+        prefix = _clip(prefix, budget)
+    return f"{prefix} {edge}"
 
 
 def _build_state(node_id: str, question: str, graph: MemoryGraph | None) -> dict[str, object]:
@@ -386,6 +394,7 @@ def _parse_response(
     *,
     halt_on_model_abstain: bool,
     request_chars: int | None = None,
+    criteria_chars: int | None = None,
 ) -> HopDecision:
     if not isinstance(data, dict):
         raise ContextSearchError("laya-router response must be a JSON object")
@@ -416,6 +425,7 @@ def _parse_response(
         "model": model,
         "latency_ms": latency_ms,
         "request_chars": request_chars,
+        "criteria_chars": criteria_chars,
     }
     if next_hop.get("abstention") == "abstained" or (
         halt_on_model_abstain and abstained

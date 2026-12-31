@@ -98,6 +98,7 @@ def test_profiler_reports_per_question_and_strategy_deltas(tmp_path: Path):
     report = profile_context_search_benchmark(directory, documents=3, iterations=3)
 
     assert report["driver"] == "in-memory-adjacency"
+    assert report["adapter_name"] == "follow_inside"
     assert report["fingerprint"] == version.fingerprint
     assert report["documents"] == 3
     assert report["iterations"] == 3
@@ -391,6 +392,7 @@ def test_profiler_records_adapter_name_and_per_call_trace(tmp_path: Path):
                 model="fake-model",
                 latency_ms=0.5,
                 request_chars=123,
+                criteria_chars=77,
             )
 
     report = profile_context_search_benchmark(
@@ -415,6 +417,7 @@ def test_profiler_records_adapter_name_and_per_call_trace(tmp_path: Path):
         and call["model"] == "fake-model"
         and call["latency_ms"] == 0.5
         and call["request_chars"] == 123
+        and call["criteria_chars"] == 77
         and call["elapsed_ms"] >= 0
         and call["top_choice"] in call["probabilities"]
         for call in calls
@@ -448,3 +451,9 @@ def test_profiler_trace_records_adapter_errors(tmp_path: Path):
     ]
     assert len(errors) == 3
     assert all("RuntimeError: boom" in error for error in errors)
+    criteria_sizes = [
+        call["criteria_chars"]
+        for question in system_one["per_question"]
+        for call in question["calls"]
+    ]
+    assert all(isinstance(size, int) and size > 0 for size in criteria_sizes)

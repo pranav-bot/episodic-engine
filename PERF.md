@@ -139,7 +139,7 @@ PY
 
 ## Laya hop-choice bounds and profiler trace
 
-`System One hop choice` and `cooperative_walk` now omit already-visited nodes and cap adapter choices at 64 (`COOPERATIVE_MAX_CHOICES` is 16, so cooperative guidance is skipped when an ambiguous node has more than 16 unvisited choices). `HopDecision` preserves Laya's `abstain`, `route`, `model`, `latency_ms`, and request size, and the profiler records the adapter name plus one trace per call. `cooperative_walk` falls back to the algorithmic package with a RuntimeWarning if optional model guidance fails and does not follow abstained/review answers.
+`System One hop choice` and `cooperative_walk` now omit already-visited nodes and cap adapter choices at 64 (`COOPERATIVE_MAX_CHOICES` is 16, so cooperative guidance is skipped when an ambiguous node has more than 16 unvisited choices). `HopDecision` preserves Laya's `abstain`, `route`, `model`, `latency_ms`, request size, and criteria size; the profiler records the adapter name plus one trace per call. `cooperative_walk` falls back to the algorithmic package with a RuntimeWarning if optional model guidance fails and does not follow abstained/review answers.
 
 Live profiler against the local laya-router on `127.0.0.1:8100` (the router still forces Vega; see the laya-router spec), deterministic benchmark graph, one iteration, timeout 30 s:
 
@@ -175,15 +175,27 @@ Before (same live router, `documents=3` / `12` / `10_000`):
 | 12 | recall 1.000, p50 0.3 ms, 0 calls | recall 0.000, p50 470.3 ms, p95 649.9 ms, 4 calls | recall 1.000, p50 0.1 ms, 0 calls |
 | 10,000 | recall 0.333, p50 1.0 ms, p95 25.5 ms | recall 0.000, p50 7,536.4 ms, p95 8,727.3 ms, 1 call per question | recall 0.333, p50 1.4 ms, p95 10,643.4 ms, 1 call, 10-second warning |
 
-After (same live router, same commands, new adapter/profiler):
+After (same live router, same command, new adapter/profiler):
 
 | Documents | algorithmic_walk | system_one_hop_choice | cooperative_walk |
 |---:|---|---|---|
-| 3 | recall 1.000, p50 0.03 ms, 0 calls | recall 0.000, p50 346.0 ms, p95 608.5 ms, 4 calls | recall 1.000, p50 0.09 ms, 0 calls |
-| 12 | recall 1.000, p50 0.23 ms, 0 calls | recall 0.000, p50 762.3 ms, p95 1,165.8 ms, 4 calls | recall 1.000, p50 0.08 ms, 0 calls |
-| 10,000 | recall 0.333, p50 0.83 ms, p95 21.5 ms | recall 0.000, p50 8,618.9 ms, p95 9,161.4 ms, 1 call per question, 64 options | recall 0.333, p50 2.34 ms, p95 53.7 ms, 0 calls |
+| 3 | recall 1.000, p50 0.04 ms, p95 0.04 ms, 0 calls | recall 0.000, p50 1,976.5 ms, p95 2,758.8 ms, 4 calls | recall 1.000, p50 0.04 ms, p95 0.04 ms, 0 calls |
+| 12 | recall 1.000, p50 0.10 ms, p95 0.11 ms, 0 calls | recall 0.000, p50 3,650.1 ms, p95 4,423.7 ms, 4 calls | recall 1.000, p50 0.23 ms, p95 0.27 ms, 0 calls |
+| 10,000 | recall 0.333, p50 1.28 ms, p95 32.27 ms, 0 calls | recall 0.000, p50 17,347.6 ms, p95 17,406.0 ms, 3 calls, 64 options | recall 0.333, p50 1.05 ms, p95 28.66 ms, 0 calls |
 
-The cooperative 10k p95 fell from 10,643.4 ms to 53.7 ms and no longer raises the 10-second warning because guidance is skipped when the root offers 100 choices. System One's recall and latency are still dominated by the Vega default in the router; the new trace shows `model="vega"`, `abstained=true`, `route="review"`, 64 options, and ~6.8-9.2 s router latency per call. The default suite stays offline: `uv run --extra dev pytest -q`.
+Per-call trace summary from the after run (node ids abbreviated; edge ids mapped back to benchmark labels):
+
+- `documents=3`:
+  - Q0 "where is doc-001": root `benchmark` options 1, elapsed 1151.4 ms, router 1149.8 ms, top `d000` prob 1.000, stop 0.961, abstained false, route auto, model vega, request 564 chars, criteria 89 chars. At `d000`: options 3, elapsed 1607.0 ms, router 1604.9 ms, probabilities `{doc-001: 0.3535, doc-002: 0.3195, doc-003: 0.3270}`, top `doc-001` 0.3535, stop 0.949, abstained true, route review, model vega, request 742 chars, criteria 267 chars.
+  - Q1 "where is doc-001 in this directory": `d000` options 3, elapsed 1976.2 ms, router 1974.1 ms, probabilities `{doc-001: 0.3537, doc-002: 0.3156, doc-003: 0.3307}`, top `doc-001` 0.3537, stop 0.958, abstained true, route review, model vega, request 760 chars, criteria 267 chars.
+  - Q2 "where is doc-002": `d000` options 3, elapsed 1713.2 ms, router 1711.2 ms, probabilities `{doc-001: 0.3379, doc-002: 0.3316, doc-003: 0.3305}`, top `doc-001` 0.3379, stop 0.948, abstained true, route review, model vega, request 742 chars, criteria 267 chars.
+- `documents=12`:
+  - Q0 "where is doc-001": root `benchmark` options 1, elapsed 1024.3 ms, router 1023.0 ms, top `d000` prob 1.000, stop 0.961, abstained auto. At `d000`: options 12, elapsed 3399.2 ms, router 3397.8 ms, top `doc-007` prob 0.1009 (word probabilities 0.0695-0.1009), stop 0.949, abstained true, route review, model vega, request 1546 chars, criteria 1071 chars.
+  - Q1 "where is doc-001 in this directory": `d000` options 12, elapsed 3649.8 ms, router 3647.8 ms, top `doc-007` prob 0.1027, stop 0.958, abstained true, route review, model vega.
+  - Q2 "where is doc-009": `d000` options 12, elapsed 3411.2 ms, router 3409.1 ms, top `doc-007` prob 0.1005, stop 0.950, abstained true, route review, model vega.
+- `documents=10_000`: System One made 3 calls (one per question), each with 64 options, elapsed 16,901-17,404 ms, router 16,897-17,399 ms, top probabilities 0.019-0.020, stop 0.920-0.961, abstained true, route review, model vega. Cooperative made 0 calls because the root offered 100 choices (>16), so it returned the algorithmic package in p95 28.66 ms without the 10-second warning.
+
+The absolute live timings vary with machine load; this run overlapped other local work and was slower than an earlier run (System One 7-9 s per 10k call then). Counts and recall are deterministic. The trace still shows why System One cannot help this benchmark: the router uses `vega`, the model abstains/reviews with a near-uniform distribution, and its stop score (0.92-0.96) is far above every edge probability, so `probability > stop_score` selects no hop. The 101-option HTTP 413 error (`too many choice options for 'next_hop' (101 > 100)`) is prevented on the adapter side by the 64-option cap. The default suite stays offline: `uv run --extra dev pytest -q`.
 
 ## Context-graph bundle layout measurement
 

@@ -64,6 +64,7 @@ class HopDecision:
     model: str | None = None
     latency_ms: float | None = None
     request_chars: int | None = None
+    criteria_chars: int | None = None
 
 
 class SystemOneAdapter(Protocol):
@@ -263,11 +264,16 @@ def _document_score(graph: MemoryGraph, document: HotNode, patterns: tuple[re.Pa
     return sum(1 for pattern in patterns if any(pattern.search(text) for text in texts))
 
 
+def _term_patterns(question: str) -> tuple[re.Pattern[str], ...]:
+    return tuple(
+        re.compile(rf"(?<!\w){re.escape(term)}(?!\w)") for term in _question_terms(question)
+    )
+
+
 def _rank_documents(graph: MemoryGraph, members: set[str], question: str) -> tuple[RankedDocument, ...]:
-    terms = _question_terms(question)
-    if not terms:
+    patterns = _term_patterns(question)
+    if not patterns:
         return ()
-    patterns = tuple(re.compile(rf"(?<!\w){re.escape(term)}(?!\w)") for term in terms)
     scored: list[tuple[int, str, HotNode]] = []
     for member_id in members:
         node = graph.nodes[member_id]
@@ -327,9 +333,7 @@ def _bounded_choices(
     question: str,
     limit: int,
 ) -> tuple[IncidentChoice, ...]:
-    patterns = tuple(
-        re.compile(rf"(?<!\w){re.escape(term)}(?!\w)") for term in _question_terms(question)
-    )
+    patterns = _term_patterns(question)
     ranked = []
     for index, choice in enumerate(choices):
         text = _choice_text(graph, choice)

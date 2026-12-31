@@ -741,7 +741,9 @@ def test_huge_hot_fields_and_question_bound_serialized_state_below_50000_chars(f
     assert len(state["current_node"]["label"]) < len(huge)
     assert len(state["current_node"]["source_path"]) < len(huge)
     assert len(state["current_node"]["locator"]) < len(huge)
-    assert len(body["questions"]["next_hop"]["criteria"]["1"]) < 2_000
+    criterion = body["questions"]["next_hop"]["criteria"]["1"]
+    assert len(criterion) <= 1_024
+    assert criterion.endswith("(out contains)")
 
 
 def test_high_fanout_node_bounds_serialized_state_and_criteria_below_50000_chars():
@@ -1039,6 +1041,8 @@ def test_choose_preserves_model_metadata_and_request_size():
     assert decision.model == "vega"
     assert decision.latency_ms == 12.5
     assert decision.request_chars == len(json.dumps(server.requests[0]["body"]).encode("utf-8"))
+    expected_criteria = {"1": "symbol child at src/app.py (out contains)"}
+    assert decision.criteria_chars == len(json.dumps(expected_criteria, ensure_ascii=False))
 
 
 def test_halt_on_model_abstain_still_preserves_metadata():
