@@ -5,6 +5,8 @@ import pytest
 import episodic.search.context
 from episodic.model import Edge, HotNode, MemoryGraph, Provenance, edge_id, node_id
 from episodic.search.context import (
+    COOPERATIVE_MAX_CHOICES,
+    MAX_SYSTEM_ONE_CHOICES,
     ContextSearchError,
     HopDecision,
     QuestionInterpreter,
@@ -301,7 +303,7 @@ def test_system_one_records_a_boundary_once_when_a_hop_returns():
     exits = [edge for edge in package.boundary_edges if edge.outside_id == outside.id]
 
     assert len(exits) == 1
-    assert package.model_call_count == 2
+    assert package.model_call_count == 1
 
 
 def clock_at(*samples: float):
@@ -454,11 +456,8 @@ def test_system_one_filters_choices_interior_and_boundary_by_edge_types():
     ]
     assert {(choice.edge_type, choice.other_id, choice.inside) for choice in adapter.calls[0][2]} == {
         ("calls", child.id, True),
-        ("calls", outside_call.id, False),
     }
-    assert [(choice.edge_type, choice.direction, choice.other_id) for choice in adapter.calls[1][2]] == [
-        ("calls", "in", root.id),
-    ]
+    assert len(adapter.calls) == 1
 
     first = GreedyAdapter()
     second = GreedyAdapter()
@@ -529,10 +528,10 @@ def test_interpreter_runs_once_passes_question_to_hops_and_preserves_original():
     )
 
     assert interpreter.calls == [("where do we validate tokens?", root.id)]
-    assert len(adapter.calls) == 3
-    assert [call[1] for call in adapter.calls] == ["locate token validator"] * 3
+    assert len(adapter.calls) == 2
+    assert [call[1] for call in adapter.calls] == ["locate token validator"] * 2
     assert package.question == "where do we validate tokens?"
-    assert package.model_call_count == 4
+    assert package.model_call_count == 3
     assert [item.id for item in package.nodes] == [root.id, child.id, grandchild.id]
 
 
@@ -1189,21 +1188,28 @@ def test_cooperative_walk_stop_keeps_the_algorithmic_package_and_stops_spending(
     assert package.boundary_edges == baseline.boundary_edges
 
 
-def test_cooperative_walk_adapter_failure_does_not_fall_back():
+def test_cooperative_walk_adapter_failure_falls_back_to_algorithmic_package():
     graph, root, _target = _capped_branch_graph()
+    baseline = context_search(graph, root.id, "goal")
 
     class Broken:
         def choose(self, node_id, question, choices):
             raise RuntimeError("adapter down")
 
-    with pytest.raises(ContextSearchError, match="model call failed"):
-        context_search(
+    with pytest.warns(RuntimeWarning, match="cooperative walk guidance skipped"):
+        package = context_search(
             graph,
             root.id,
             "goal",
             strategy="cooperative_walk",
             adapter=Broken(),
         )
+
+    assert package.strategy == "cooperative_walk"
+    assert package.model_call_count == 0
+    assert package.nodes == baseline.nodes
+    assert package.interior_edges == baseline.interior_edges
+    assert package.boundary_edges == baseline.boundary_edges
 
 
 def test_cooperative_walk_does_not_spend_calls_for_a_depth_cap_only(monkeypatch):
@@ -1282,3 +1288,126 @@ def test_cooperative_walk_stops_after_the_call_budget(monkeypatch):
     assert adapter.calls == 3
     assert package.model_call_count == 3
     assert package.strategy == "cooperative_walk"
+
+
+def test_system_one_caps_choices_and_keeps_question_matching_target():
+    graph = MemoryGraph()
+    root = graph.add_node(HotNode("root", "directory", "root", Provenance("root", None)))
+    target = graph.add_node(
+        HotNode("z-target", "document", "Target handbook", Provenance("docs/target.md", None))
+    )
+    link(graph, root, target, "contains")
+    for index in range(120):
+        child = graph.add_node(
+            HotNode(
+                f"a-{index:04d}",
+                "document",
+                f"Noise {index}",
+                Provenance(f"docs/noise-{index}.md", None),
+            )
+        )
+        link(graph, root, child, "contains")
+
+    class Recorder:
+        def __init__(self):
+            self.calls = []
+
+        def choose(self, node_id, question, choices):
+            self.calls.append((node_id, choices))
+            return HopDecision(
+                probabilities={choice.edge_id: 0.9 for choice in choices},
+                stop_score=0.1,
+            )
+
+    adapter = Recorder()
+    package = context_search(graph, root.id, "find target handbook", adapter=adapter)
+
+    assert package.strategy == "system_one_hop_choice"
+    assert len(adapter.calls) == 1
+    offered = adapter.calls[0][1]
+    assert len(offered) == MAX_SYSTEM_ONE_CHOICES
+    assert all(choice.inside for choice in offered)
+    assert offered[0].other_id == target.id
+
+
+def test_cooperative_walk_skips_model_guidance_for_large_choice_lists(monkeypatch):
+    monkeypatch.setattr("episodic.search.context.NODE_CAP", 5)
+    graph = MemoryGraph()
+    root = graph.add_node(HotNode("root", "directory", "root", Provenance("root", None)))
+    for index in range(COOPERATIVE_MAX_CHOICES + 4):
+        child = graph.add_node(
+            HotNode(f"child-{index:02d}", "document", f"Child {index}", Provenance("c.md", None))
+        )
+        link(graph, root, child, "contains")
+
+    class FailIfCalled:
+        def choose(self, node_id, question, choices):
+            raise AssertionError("oversized cooperative guidance should be skipped")
+
+    baseline = context_search(graph, root.id, "goal")
+    package = context_search(
+        graph,
+        root.id,
+        "goal",
+        strategy="cooperative_walk",
+        adapter=FailIfCalled(),
+    )
+
+    assert package.strategy == "cooperative_walk"
+    assert package.model_call_count == 0
+    assert package.nodes == baseline.nodes
+
+
+@pytest.mark.parametrize(
+    ("abstained", "route"),
+    [(True, None), (False, "review")],
+)
+def test_cooperative_walk_ignores_abstained_or_review_guidance(
+    monkeypatch, abstained, route
+):
+    monkeypatch.setattr("episodic.search.context.NODE_CAP", 10)
+    graph = MemoryGraph()
+    root = graph.add_node(HotNode("root", "directory", "root", Provenance("root", None)))
+    for branch in range(2):
+        child = graph.add_node(
+            HotNode(f"branch-{branch}", "directory", f"Branch {branch}", Provenance("b", None))
+        )
+        link(graph, root, child, "contains")
+        for index in range(4):
+            grandchild = graph.add_node(
+                HotNode(
+                    f"branch-{branch}-child-{index}",
+                    "file",
+                    f"File {index}",
+                    Provenance("b", None),
+                )
+            )
+            link(graph, child, grandchild, "contains")
+
+    class Abstaining:
+        def __init__(self):
+            self.calls = 0
+
+        def choose(self, node_id, question, choices):
+            self.calls += 1
+            return HopDecision(
+                probabilities={choice.edge_id: 0.9 for choice in choices},
+                stop_score=0.1,
+                abstained=abstained,
+                route=route,
+            )
+
+    adapter = Abstaining()
+    baseline = context_search(graph, root.id, "goal")
+    package = context_search(
+        graph,
+        root.id,
+        "goal",
+        strategy="cooperative_walk",
+        adapter=adapter,
+    )
+
+    assert adapter.calls == 1
+    assert package.strategy == "cooperative_walk"
+    assert package.model_call_count == 1
+    assert package.nodes == baseline.nodes

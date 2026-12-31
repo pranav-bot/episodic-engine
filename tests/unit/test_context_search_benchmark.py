@@ -378,3 +378,73 @@ def test_cooperative_strategy_keeps_working_when_system_one_stops(tmp_path: Path
     assert cooperative["mean_recall"] == 1
     assert cooperative["mean_model_calls"] <= system_one["mean_model_calls"]
     assert report["comparison"]["model_calls_saved"] >= 0
+
+
+def test_profiler_records_adapter_name_and_per_call_trace(tmp_path: Path):
+    class TracingAdapter:
+        def choose(self, node_id, question, choices):
+            return HopDecision(
+                probabilities={choice.edge_id: 0.9 for choice in choices},
+                stop_score=0.1,
+                abstained=False,
+                route="auto",
+                model="fake-model",
+                latency_ms=0.5,
+                request_chars=123,
+            )
+
+    report = profile_context_search_benchmark(
+        tmp_path / "bench",
+        documents=3,
+        iterations=1,
+        adapter=TracingAdapter(),
+    )
+
+    assert report["system_one_adapter"] == "caller"
+    assert report["adapter_name"] == "TracingAdapter"
+    algorithmic = report["strategies"]["algorithmic_walk"]
+    assert all(question["calls"] == [] for question in algorithmic["per_question"])
+    system_one = report["strategies"]["system_one_hop_choice"]
+    calls = [call for question in system_one["per_question"] for call in question["calls"]]
+    assert calls
+    assert all(call["error"] is None for call in calls)
+    assert all(call["option_count"] <= 64 for call in calls)
+    assert any(
+        call["abstained"] is False
+        and call["route"] == "auto"
+        and call["model"] == "fake-model"
+        and call["latency_ms"] == 0.5
+        and call["request_chars"] == 123
+        and call["elapsed_ms"] >= 0
+        and call["top_choice"] in call["probabilities"]
+        for call in calls
+    )
+    markdown = (
+        tmp_path / "bench" / "profiles" / f"{report['fingerprint']}.md"
+    ).read_text(encoding="utf-8")
+    assert "adapter: TracingAdapter" in markdown
+    assert "call node=" in markdown
+
+
+def test_profiler_trace_records_adapter_errors(tmp_path: Path):
+    class ExplodingAdapter:
+        def choose(self, node_id, question, choices):
+            raise RuntimeError("boom")
+
+    report = profile_context_search_benchmark(
+        tmp_path / "bench",
+        documents=3,
+        iterations=1,
+        adapter=ExplodingAdapter(),
+    )
+
+    system_one = report["strategies"]["system_one_hop_choice"]
+    assert system_one["failed"] == 3
+    errors = [
+        call["error"]
+        for question in system_one["per_question"]
+        for call in question["calls"]
+        if call["error"] is not None
+    ]
+    assert len(errors) == 3
+    assert all("RuntimeError: boom" in error for error in errors)

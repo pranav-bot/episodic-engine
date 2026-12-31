@@ -14,7 +14,10 @@ from episodic.search.context import ContextSearchError, HopDecision, IncidentCho
 
 _DEFAULT_BASE_URL = "http://127.0.0.1:8000"
 _DEFAULT_TIMEOUT = 4.0
-_NEXT_HOP_INSTRUCTIONS = "Select the most relevant incident edge to traverse next for the question."
+_NEXT_HOP_INSTRUCTIONS = (
+    "Select the most relevant incident edge to traverse next for the question. "
+    "Prefer exact matches on the target type, label, or source path."
+)
 _STOP_INSTRUCTIONS = "Should traversal stop now because current_node already answers the question?"
 _MAX_CRITERIA_CHARS = 45_000
 _MAX_QUESTION_CHARS = 2_000
@@ -172,6 +175,7 @@ class LayaSystemOneAdapter:
             data,
             alias_to_edge,
             halt_on_model_abstain=self._halt_on_model_abstain,
+            request_chars=len(body),
         )
 
     def _open_connection(self) -> http.client.HTTPConnection:
@@ -309,8 +313,12 @@ def _format_choice(choice: IncidentChoice, graph: MemoryGraph | None) -> str:
     other_type = _clip(other.type, _MAX_TYPE_CHARS)
     other_label = _clip(other.label, _MAX_LABEL_CHARS)
     other_path = _clip(other.provenance_ref.source_path, _MAX_PATH_CHARS)
-    suffix = f" ({other_path})" if other_path else ""
-    return _clip(f"{choice.direction} {choice.edge_type} -> {other_type} {other_label}{suffix}", _MAX_CRITERION_CHARS)
+    edge = f"({choice.direction} {choice.edge_type})"
+    if other_path:
+        text = f"{other_type} {other_label} at {other_path} {edge}"
+    else:
+        text = f"{other_type} {other_label} {edge}"
+    return _clip(text, _MAX_CRITERION_CHARS)
 
 
 def _build_state(node_id: str, question: str, graph: MemoryGraph | None) -> dict[str, object]:
@@ -377,6 +385,7 @@ def _parse_response(
     alias_to_edge: dict[str, str],
     *,
     halt_on_model_abstain: bool,
+    request_chars: int | None = None,
 ) -> HopDecision:
     if not isinstance(data, dict):
         raise ContextSearchError("laya-router response must be a JSON object")
@@ -386,10 +395,32 @@ def _parse_response(
     next_hop = answers.get("next_hop")
     if not isinstance(next_hop, dict):
         raise ContextSearchError("laya-router response missing answers.next_hop object")
+    raw_abstain = next_hop.get("abstain")
+    abstained = raw_abstain is True or next_hop.get("abstention") == "abstained"
+    raw_route = next_hop.get("route")
+    route = raw_route if isinstance(raw_route, str) else None
+    routing = data.get("routing")
+    raw_model = routing.get("model") if isinstance(routing, dict) else None
+    model = raw_model if isinstance(raw_model, str) else None
+    raw_latency = data.get("latency_ms")
+    latency_ms = (
+        float(raw_latency)
+        if isinstance(raw_latency, (int, float))
+        and not isinstance(raw_latency, bool)
+        and math.isfinite(float(raw_latency))
+        else None
+    )
+    metadata = {
+        "abstained": abstained,
+        "route": route,
+        "model": model,
+        "latency_ms": latency_ms,
+        "request_chars": request_chars,
+    }
     if next_hop.get("abstention") == "abstained" or (
-        halt_on_model_abstain and next_hop.get("abstain") is True
+        halt_on_model_abstain and abstained
     ):
-        return HopDecision(probabilities={}, stop_score=1.0)
+        return HopDecision(probabilities={}, stop_score=1.0, **metadata)
     stop_answer = answers.get("stop")
     if not isinstance(stop_answer, dict):
         raise ContextSearchError("laya-router response missing answers.stop object")
@@ -420,4 +451,4 @@ def _parse_response(
             error_type=ContextSearchError,
         )
 
-    return HopDecision(probabilities=probabilities, stop_score=stop_score)
+    return HopDecision(probabilities=probabilities, stop_score=stop_score, **metadata)

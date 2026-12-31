@@ -6,7 +6,7 @@ import json
 import math
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +34,7 @@ class _QuestionTiming:
     irrelevant: list[int]
     model_calls: list[int]
     failed: int
+    calls: list[dict[str, Any]] = field(default_factory=list)
 
 
 class _FollowInside:
@@ -47,6 +48,112 @@ class _FollowInside:
             probabilities={choice.edge_id: 0.9 for choice in choices if choice.inside},
             stop_score=0.1,
         )
+
+
+class _RecordingAdapter:
+    def __init__(self, adapter: SystemOneAdapter) -> None:
+        self._adapter = adapter
+        self.calls: list[dict[str, Any]] = []
+
+    def begin(self) -> None:
+        self.calls = []
+
+    def choose(
+        self,
+        node_id: str,
+        question: str,
+        choices: tuple[IncidentChoice, ...],
+    ) -> HopDecision:
+        started = time.perf_counter()
+        try:
+            decision = self._adapter.choose(node_id, question, choices)
+        except Exception as exc:
+            self.calls.append(
+                {
+                    "node_id": node_id,
+                    "question": question,
+                    "option_count": len(choices),
+                    "choices": [
+                        {
+                            "edge_id": choice.edge_id,
+                            "edge_type": choice.edge_type,
+                            "direction": choice.direction,
+                            "other_id": choice.other_id,
+                            "inside": choice.inside,
+                        }
+                        for choice in choices
+                    ],
+                    "elapsed_ms": (time.perf_counter() - started) * 1000,
+                    "probabilities": {},
+                    "top_choice": None,
+                    "stop_score": None,
+                    "abstained": None,
+                    "route": None,
+                    "model": None,
+                    "latency_ms": None,
+                    "request_chars": None,
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
+            )
+            raise
+        probabilities = {
+            str(key): float(value) for key, value in decision.probabilities.items()
+        }
+        top_choice = (
+            max(probabilities, key=lambda key: (probabilities[key], key))
+            if probabilities
+            else None
+        )
+        self.calls.append(
+            {
+                "node_id": node_id,
+                "question": question,
+                "option_count": len(choices),
+                "choices": [
+                    {
+                        "edge_id": choice.edge_id,
+                        "edge_type": choice.edge_type,
+                        "direction": choice.direction,
+                        "other_id": choice.other_id,
+                        "inside": choice.inside,
+                    }
+                    for choice in choices
+                ],
+                "elapsed_ms": (time.perf_counter() - started) * 1000,
+                "probabilities": probabilities,
+                "top_choice": top_choice,
+                "stop_score": decision.stop_score,
+                "abstained": decision.abstained,
+                "route": decision.route,
+                "model": decision.model,
+                "latency_ms": decision.latency_ms,
+                "request_chars": decision.request_chars,
+                "error": None,
+            }
+        )
+        return decision
+
+
+def _adapter_name(adapter: SystemOneAdapter | None) -> str:
+    if adapter is None:
+        return "follow_inside"
+    return type(adapter).__name__
+
+
+def _timed_search(
+    version: Any,
+    question: Any,
+    strategy: str,
+    adapter: SystemOneAdapter | None,
+) -> tuple[Any, ContextSearchError | None, list[dict[str, Any]]]:
+    recorder = adapter if isinstance(adapter, _RecordingAdapter) else None
+    if recorder is not None:
+        recorder.begin()
+    try:
+        package = _search(version, question, strategy, adapter)
+    except ContextSearchError as exc:
+        return None, exc, list(recorder.calls) if recorder is not None else []
+    return package, None, list(recorder.calls) if recorder is not None else []
 
 
 def _validate_iterations(iterations: int) -> None:
@@ -105,10 +212,7 @@ def _sample_strategy(
     iterations: int,
 ) -> tuple[_QuestionTiming, ...]:
     for question in version.questions:
-        try:
-            _search(version, question, strategy, adapter)
-        except ContextSearchError:
-            pass
+        _timed_search(version, question, strategy, adapter)
     timings: list[_QuestionTiming] = []
     for index, question in enumerate(version.questions):
         samples_ms: list[float] = []
@@ -116,11 +220,14 @@ def _sample_strategy(
         irrelevant: list[int] = []
         model_calls: list[int] = []
         failed = 0
-        for _ in range(iterations):
+        traces: list[dict[str, Any]] = []
+        for sample_index in range(iterations):
             started = time.perf_counter()
-            try:
-                package = _search(version, question, strategy, adapter)
-            except ContextSearchError:
+            package, error, calls = _timed_search(version, question, strategy, adapter)
+            for call in calls:
+                call["sample_index"] = sample_index
+                traces.append(call)
+            if error is not None:
                 failed += 1
                 continue
             elapsed_ms = (time.perf_counter() - started) * 1000
@@ -142,6 +249,7 @@ def _sample_strategy(
                 irrelevant=irrelevant,
                 model_calls=model_calls,
                 failed=failed,
+                calls=traces,
             )
         )
     return tuple(timings)
@@ -245,12 +353,16 @@ def profile_context_search_benchmark(
     )
     version = ensure_benchmark_graph(directory, fingerprint=runner_report["fingerprint"])
     model, system_one_adapter = _resolve_adapter(adapter)
+    system_one_model = _RecordingAdapter(model)
+    cooperative_model = _RecordingAdapter(model)
     strategies = {
         ALGORITHMIC_WALK: _profile_strategy(version, ALGORITHMIC_WALK, None, iterations),
         SYSTEM_ONE_HOP_CHOICE: _profile_strategy(
-            version, SYSTEM_ONE_HOP_CHOICE, model, iterations
+            version, SYSTEM_ONE_HOP_CHOICE, system_one_model, iterations
         ),
-        COOPERATIVE_WALK: _profile_strategy(version, COOPERATIVE_WALK, model, iterations),
+        COOPERATIVE_WALK: _profile_strategy(
+            version, COOPERATIVE_WALK, cooperative_model, iterations
+        ),
     }
     report = {
         "driver": "in-memory-adjacency",
@@ -259,6 +371,7 @@ def profile_context_search_benchmark(
         "iterations": iterations,
         "task_count": len(version.questions),
         "system_one_adapter": system_one_adapter,
+        "adapter_name": _adapter_name(adapter),
         "strategies": strategies,
         "deltas": _deltas(strategies),
     }
@@ -292,6 +405,7 @@ def _profile_strategy(
             "mean_irrelevant_nodes": _mean(timing.irrelevant),
             "mean_model_calls": _mean(timing.model_calls),
             "total_model_calls": sum(timing.model_calls),
+            "calls": timing.calls,
         }
         for timing in timings
     ]
@@ -402,6 +516,7 @@ def _profile_markdown(report: dict[str, Any]) -> str:
         f"- iterations: {report['iterations']}",
         f"- tasks: {report['task_count']}",
         f"- system one adapter: {report['system_one_adapter']}",
+        f"- adapter: {report['adapter_name']}",
         "",
     ]
     for name, stats in report["strategies"].items():
@@ -419,6 +534,22 @@ def _profile_markdown(report: dict[str, Any]) -> str:
                 f"recall {question['mean_recall']:.3f}, model calls "
                 f"{question['total_model_calls']}, failed {question['failed']}"
             )
+            for call in question.get("calls", []):
+                if call.get("error") is not None:
+                    lines.append(
+                        f"    - call node={call['node_id']} options={call['option_count']} "
+                        f"elapsed={call['elapsed_ms']:.3f} ms error={call['error']}"
+                    )
+                else:
+                    stop_score = call.get("stop_score")
+                    stop_text = "n/a" if stop_score is None else f"{stop_score:.3f}"
+                    lines.append(
+                        f"    - call node={call['node_id']} options={call['option_count']} "
+                        f"elapsed={call['elapsed_ms']:.3f} ms top={call.get('top_choice')} "
+                        f"stop={stop_text} abstained={call.get('abstained')} "
+                        f"route={call.get('route')} model={call.get('model')} "
+                        f"router_ms={call.get('latency_ms')}"
+                    )
     lines.extend(["", "Deltas (first minus second):"])
     for name, delta in report["deltas"].items():
         lines.append(

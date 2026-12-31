@@ -137,6 +137,54 @@ print(report["comparison"])
 PY
 ```
 
+## Laya hop-choice bounds and profiler trace
+
+`System One hop choice` and `cooperative_walk` now omit already-visited nodes and cap adapter choices at 64 (`COOPERATIVE_MAX_CHOICES` is 16, so cooperative guidance is skipped when an ambiguous node has more than 16 unvisited choices). `HopDecision` preserves Laya's `abstain`, `route`, `model`, `latency_ms`, and request size, and the profiler records the adapter name plus one trace per call. `cooperative_walk` falls back to the algorithmic package with a RuntimeWarning if optional model guidance fails and does not follow abstained/review answers.
+
+Live profiler against the local laya-router on `127.0.0.1:8100` (the router still forces Vega; see the laya-router spec), deterministic benchmark graph, one iteration, timeout 30 s:
+
+```bash
+EPISODIC_LAYA_URL=http://127.0.0.1:8100 \
+EPISODIC_LAYA_API_KEY=<local-router-key> \
+uv run python - <<'PY'
+import tempfile
+from pathlib import Path
+from episodic.search.benchmark import profile_context_search_benchmark
+from episodic.search.laya import LayaSystemOneAdapter
+
+adapter = LayaSystemOneAdapter.from_env(timeout=30)
+try:
+    for docs in (3, 12, 10_000):
+        work = Path(tempfile.mkdtemp(prefix=f"episodic-laya-{docs}-"))
+        report = profile_context_search_benchmark(work, documents=docs, iterations=1, adapter=adapter)
+        print("docs", docs, "adapter_name", report["adapter_name"])
+        for name, stats in report["strategies"].items():
+            print(name, stats["p50_ms"], stats["p95_ms"], stats["mean_recall"], stats["total_model_calls"], stats["failed"])
+            for question in stats["per_question"]:
+                print(" ", question["question_index"], question["question"], question["calls"])
+finally:
+    adapter.close()
+PY
+```
+
+Before (same live router, `documents=3` / `12` / `10_000`):
+
+| Documents | algorithmic_walk | system_one_hop_choice | cooperative_walk |
+|---:|---|---|---|
+| 3 | recall 1.000, p50 0.03 ms, 0 calls | recall 0.000, p50 202.9 ms, p95 369.8 ms, 4 calls | recall 1.000, p50 0.03 ms, 0 calls |
+| 12 | recall 1.000, p50 0.3 ms, 0 calls | recall 0.000, p50 470.3 ms, p95 649.9 ms, 4 calls | recall 1.000, p50 0.1 ms, 0 calls |
+| 10,000 | recall 0.333, p50 1.0 ms, p95 25.5 ms | recall 0.000, p50 7,536.4 ms, p95 8,727.3 ms, 1 call per question | recall 0.333, p50 1.4 ms, p95 10,643.4 ms, 1 call, 10-second warning |
+
+After (same live router, same commands, new adapter/profiler):
+
+| Documents | algorithmic_walk | system_one_hop_choice | cooperative_walk |
+|---:|---|---|---|
+| 3 | recall 1.000, p50 0.03 ms, 0 calls | recall 0.000, p50 346.0 ms, p95 608.5 ms, 4 calls | recall 1.000, p50 0.09 ms, 0 calls |
+| 12 | recall 1.000, p50 0.23 ms, 0 calls | recall 0.000, p50 762.3 ms, p95 1,165.8 ms, 4 calls | recall 1.000, p50 0.08 ms, 0 calls |
+| 10,000 | recall 0.333, p50 0.83 ms, p95 21.5 ms | recall 0.000, p50 8,618.9 ms, p95 9,161.4 ms, 1 call per question, 64 options | recall 0.333, p50 2.34 ms, p95 53.7 ms, 0 calls |
+
+The cooperative 10k p95 fell from 10,643.4 ms to 53.7 ms and no longer raises the 10-second warning because guidance is skipped when the root offers 100 choices. System One's recall and latency are still dominated by the Vega default in the router; the new trace shows `model="vega"`, `abstained=true`, `route="review"`, 64 options, and ~6.8-9.2 s router latency per call. The default suite stays offline: `uv run --extra dev pytest -q`.
+
 ## Context-graph bundle layout measurement
 
 This compares the three layouts on one fixture without changing the live
