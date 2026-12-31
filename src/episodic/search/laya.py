@@ -163,13 +163,12 @@ class LayaSystemOneAdapter:
             alias = str(index)
             alias_to_edge[alias] = choice.edge_id
             raw_criteria[alias] = _format_choice(choice, self._graph)
-        criteria_chars = len(
-            json.dumps(_bound_criteria(raw_criteria), ensure_ascii=False)
-        )
+        criteria = _bound_criteria(raw_criteria)
+        criteria_chars = len(json.dumps(criteria, ensure_ascii=False))
         body = _build_payload(
             node_id,
             question,
-            raw_criteria,
+            criteria,
             graph=self._graph,
             controls=self._controls,
         )
@@ -363,12 +362,11 @@ def _bound_criteria(criteria: dict[str, str], limit: int = _MAX_CRITERIA_CHARS) 
 def _build_payload(
     node_id: str,
     question: str,
-    raw_criteria: dict[str, str],
+    criteria: dict[str, str],
     *,
     graph: MemoryGraph | None = None,
     controls: dict[str, object] | None = None,
 ) -> bytes:
-    criteria = _bound_criteria(raw_criteria)
     payload: dict[str, object] = {
         "state": _build_state(node_id, question, graph),
         "questions": {

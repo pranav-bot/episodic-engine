@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 from episodic.model.types import Edge, HotNode, MergeConflict, Provenance
 
 
@@ -77,6 +79,54 @@ class MemoryGraph:
         self.payloads.pop(node_id, None)
         self.extra_provenance.pop(node_id, None)
         self.conflicts = [item for item in self.conflicts if item.node_id != node_id]
+
+    def _iter_neighbor_edges(
+        self,
+        node_id: str,
+        *,
+        edge_type: str | None = None,
+        direction: str = "out",
+    ) -> Iterator[tuple[str, str]]:
+        """Yield ``(neighbor_id, stored_edge_id)`` directly from adjacency maps."""
+        if node_id not in self.nodes:
+            raise KeyError(node_id)
+        if direction not in ("out", "in"):
+            raise ValueError(f"unknown direction: {direction}")
+        table = self.outgoing if direction == "out" else self.incoming
+        bucket = table[node_id]
+        if edge_type is not None:
+            neighbor_map = bucket.get(edge_type)
+            if neighbor_map is None:
+                return iter(())
+            return iter(neighbor_map.items())
+        return (
+            item
+            for neighbor_map in bucket.values()
+            for item in neighbor_map.items()
+        )
+
+    def _iter_neighbors(
+        self,
+        node_id: str,
+        *,
+        edge_type: str | None = None,
+        direction: str = "out",
+    ) -> Iterator[str]:
+        """Yield deduplicated adjacent node ids directly from adjacency maps."""
+        pairs = self._iter_neighbor_edges(
+            node_id, edge_type=edge_type, direction=direction
+        )
+        if edge_type is not None:
+            return (neighbor_id for neighbor_id, _edge_id in pairs)
+
+        def unique_neighbors() -> Iterator[str]:
+            seen: set[str] = set()
+            for neighbor_id, _edge_id in pairs:
+                if neighbor_id not in seen:
+                    seen.add(neighbor_id)
+                    yield neighbor_id
+
+        return unique_neighbors()
 
     def neighbors(
         self,
