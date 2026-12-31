@@ -222,6 +222,29 @@ guidance is skipped.
 
 `System One hop choice` and `cooperative_walk` now omit already-visited nodes and cap adapter choices at 64 (`COOPERATIVE_MAX_CHOICES` is 16, so cooperative guidance is skipped when an ambiguous node has more than 16 unvisited choices). `HopDecision` preserves Laya's `abstain`, `route`, `model`, `latency_ms`, request size, and criteria size; the profiler records the adapter name plus one trace per call. `cooperative_walk` falls back to the algorithmic package with a RuntimeWarning if optional model guidance fails and does not follow abstained/review answers.
 
+### Where the router reports latency
+
+`laya.serve` does not put inference time in the `/v1/systemone` JSON body for
+text-encoder responses; it reports it in HTTP response headers instead:
+
+- `X-Inference-Time-Ms: <milliseconds>` — the router's own inference time.
+- `Server-Timing: inference;dur=<milliseconds>` — the same value in
+  Server-Timing form (the header may carry other metrics such as
+  `db;dur=...`; only the `inference` metric is the router's inference time).
+
+`LayaSystemOneAdapter` prefers a finite body `latency_ms` (Vega-first routers
+still send it), then `X-Inference-Time-Ms`, then the `inference` metric of
+`Server-Timing`; malformed, negative, or missing values leave
+`HopDecision.latency_ms` as `None`. The profiler trace records that value and
+the Markdown report prints it as `router_ms=` per call, so model time is
+separable from Python overhead at each hop.
+
+Text-encoder responses also omit `answers.next_hop.abstain` and
+`answers.next_hop.route`. A missing `abstain` means "the router did not
+abstain" (`HopDecision.abstained is False`), and a missing `route` means "no
+route was reported" (`HopDecision.route is None`); neither is inferred from the
+model's confidence.
+
 Live profiler against the local laya-router on `127.0.0.1:8100` (the router still forces Vega; see the laya-router spec), deterministic benchmark graph, one iteration, timeout 30 s:
 
 ```bash
