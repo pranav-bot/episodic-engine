@@ -127,7 +127,7 @@ dataset's episodic latency p95 is under 1,000 ms):
 uv run --extra dev pytest tests/unit/test_human_usefulness_benchmark.py -q -m benchmark -o addopts=''
 ```
 
-System One reasoning uses the same driver with an optional `SystemOneAdapter`
+System One hop choice uses the same driver with an optional `SystemOneAdapter`
 (default remains `algorithmic_walk`):
 - `run_human_usefulness_benchmark(..., adapter=adapter)`
 - `run_open_rag_bench(..., adapter=adapter)`
