@@ -563,6 +563,7 @@ def test_profiler_records_adapter_name_and_per_call_trace(tmp_path: Path):
     ).read_text(encoding="utf-8")
     assert "adapter: TracingAdapter" in markdown
     assert "call node=" in markdown
+    assert "router_ms=0.5" in markdown
 
 
 def test_profiler_trace_records_adapter_errors(tmp_path: Path):

@@ -294,8 +294,9 @@ them simply leaves `HopDecision.latency_ms` as `None`:
 
 `LayaSystemOneAdapter` prefers a finite non-negative body `latency_ms`
 (Vega-first routers still send it), then `X-Inference-Time-Ms`, then the
-`inference` metric of `Server-Timing`; malformed, negative, or missing values
-leave `HopDecision.latency_ms` as `None`. The profiler trace records that
+`inference` metric of `Server-Timing`; malformed or negative values are
+skipped, and `HopDecision.latency_ms` stays `None` when no source yields a
+finite non-negative number. The profiler trace records that
 value and the Markdown report prints it as `router_ms=` per call, so model
 time is separable from Python overhead at each hop.
 

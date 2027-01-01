@@ -7,8 +7,6 @@ import json
 import math
 import os
 import threading
-from collections.abc import Iterable
-from typing import Protocol
 from urllib.parse import urlsplit
 
 from episodic.model import MemoryGraph
@@ -34,23 +32,6 @@ _INFERENCE_METRIC = "inference"
 _DURATION_PARAM = "dur"
 
 
-class _HeaderMessage(Protocol):
-    """Minimal read-only view of an HTTP response header container."""
-
-    def items(self) -> Iterable[tuple[str, str]]:
-        """Return the (name, value) pairs of every header."""
-
-
-class _NormalizedHeaders(dict[str, str]):
-    """Response headers whose names are already lower-cased.
-
-    Produced by :func:`_collect_response_headers`. The distinct type keeps
-    the normalization contract honest: :func:`_header_latency_ms` looks up
-    lower-cased names directly, so a caller that passes raw header names
-    would silently miss the router's latency.
-    """
-
-
 class LayaSystemOneAdapter:
     """SystemOneAdapter backed by a stateless laya-router /v1/systemone endpoint.
 
@@ -65,8 +46,9 @@ class LayaSystemOneAdapter:
     This adapter prefers a finite non-negative body ``latency_ms``
     (Vega-first deployments) and otherwise falls back to
     ``X-Inference-Time-Ms`` and then to the ``inference`` metric of
-    ``Server-Timing``; malformed header values leave ``HopDecision.latency_ms``
-    as ``None``.
+    ``Server-Timing``; malformed or negative values are skipped, and
+    ``HopDecision.latency_ms`` stays ``None`` when no source yields a finite
+    non-negative number.
 
     Encoder responses omit the optional decision fields: a missing ``abstain``
     key means the router did not abstain, so ``HopDecision.abstained`` is
@@ -309,7 +291,7 @@ class LayaSystemOneAdapter:
         self.close()
 
 
-def _collect_response_headers(message: _HeaderMessage) -> _NormalizedHeaders:
+def _collect_response_headers(message: http.client.HTTPMessage) -> dict[str, str]:
     """Flatten response headers into a dict of lower-cased names, joining repeats.
 
     HTTP allows a header to appear more than once; comma-list headers such as
@@ -321,12 +303,10 @@ def _collect_response_headers(message: _HeaderMessage) -> _NormalizedHeaders:
     collected: dict[str, list[str]] = {}
     for name, value in message.items():
         collected.setdefault(str(name).lower(), []).append(str(value))
-    return _NormalizedHeaders(
-        {name: ", ".join(values) for name, values in collected.items()}
-    )
+    return {name: ", ".join(values) for name, values in collected.items()}
 
 
-def _header_latency_ms(headers: _NormalizedHeaders | None) -> float | None:
+def _header_latency_ms(headers: dict[str, str] | None) -> float | None:
     """Read the router-reported inference latency from response headers.
 
     ``X-Inference-Time-Ms`` wins over the ``inference`` metric of
@@ -412,6 +392,24 @@ def _parse_server_timing_ms(raw: object) -> float | None:
             if parsed is not None:
                 return parsed
     return None
+
+
+def _body_latency_ms(value: object) -> float | None:
+    """Parse a body ``latency_ms`` value, rejecting invalid numbers.
+
+    Integers too large to represent as a float are rejected rather than
+    raising ``OverflowError``.
+    """
+
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    if not math.isfinite(number) or number < 0.0:
+        return None
+    return number
 
 
 def _optional_str(value: str | None, field: str) -> str | None:
@@ -544,7 +542,7 @@ def _parse_response(
     data: object,
     alias_to_edge: dict[str, str],
     *,
-    headers: _NormalizedHeaders | None = None,
+    headers: dict[str, str] | None = None,
     halt_on_model_abstain: bool,
     request_chars: int | None = None,
     criteria_chars: int | None = None,
@@ -564,15 +562,7 @@ def _parse_response(
     routing = data.get("routing")
     raw_model = routing.get("model") if isinstance(routing, dict) else None
     model = raw_model if isinstance(raw_model, str) else None
-    raw_latency = data.get("latency_ms")
-    latency_ms = (
-        float(raw_latency)
-        if isinstance(raw_latency, (int, float))
-        and not isinstance(raw_latency, bool)
-        and math.isfinite(float(raw_latency))
-        and float(raw_latency) >= 0.0
-        else None
-    )
+    latency_ms = _body_latency_ms(data.get("latency_ms"))
     if latency_ms is None:
         latency_ms = _header_latency_ms(headers)
     metadata = {

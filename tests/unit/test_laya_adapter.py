@@ -1144,7 +1144,7 @@ def test_halt_on_model_abstain_still_preserves_metadata():
     assert decision.latency_ms == 12.5
 
 
-def _encoder_response(eid: str, *, latency_ms: float | None = None):
+def _encoder_response(*, latency_ms: float | None = None):
     """Build a text-encoder style response body: no abstain, no route, no body latency."""
 
     body = {
@@ -1171,7 +1171,7 @@ def _header_latency_case(
     def respond(req, handler):
         return (
             200,
-            _encoder_response(eid, latency_ms=body_latency_ms),
+            _encoder_response(latency_ms=body_latency_ms),
             False,
             headers,
         )
@@ -1242,6 +1242,32 @@ def test_negative_body_latency_ms_without_headers_leaves_latency_ms_none():
     decision = _header_latency_case({}, body_latency_ms=-3)
 
     assert decision.latency_ms is None
+
+
+def test_huge_body_latency_ms_falls_back_to_x_inference_time_ms_header():
+    decision = _header_latency_case(
+        {"X-Inference-Time-Ms": "10"},
+        body_latency_ms=10**400,
+    )
+
+    assert decision.latency_ms == 10.0
+
+
+def test_huge_body_latency_ms_without_headers_leaves_latency_ms_none():
+    decision = _header_latency_case({}, body_latency_ms=10**400)
+
+    assert decision.latency_ms is None
+
+
+def test_invalid_x_inference_header_falls_back_to_server_timing():
+    decision = _header_latency_case(
+        {
+            "X-Inference-Time-Ms": "not-a-number",
+            "Server-Timing": "inference;dur=209.27",
+        }
+    )
+
+    assert decision.latency_ms == 209.27
 
 
 def test_server_timing_rejects_quoted_duration_containing_a_comma():

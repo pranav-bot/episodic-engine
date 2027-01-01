@@ -148,7 +148,8 @@ The text-encoder router was observed to report its inference latency in the
 `Server-Timing: inference;dur=<ms>`) rather than in the JSON body. The Laya
 adapter reads those headers when the body has no `latency_ms`, so the profiler
 trace shows the router's model time as `router_ms=` per call. A router that
-sends neither leaves `latency_ms` as `None`. See `PERF.md` for details.
+sends neither valid header leaves `latency_ms` as `None`. See `PERF.md` for
+details.
 
 Live fixture run with the local text-encoder laya-router (set
 `EPISODIC_LAYA_URL` and `EPISODIC_LAYA_API_KEY`):
