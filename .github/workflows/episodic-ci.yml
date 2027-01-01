@@ -44,6 +44,14 @@ jobs:
           uv run episodic --help
           uv run episodic-mcp --help
 
+      - name: Check fresh pip install
+        run: |
+          python -m venv "$RUNNER_TEMP/episodic-pip-venv"
+          "$RUNNER_TEMP/episodic-pip-venv/bin/python" -m pip install .
+          "$RUNNER_TEMP/episodic-pip-venv/bin/episodic" --help
+          "$RUNNER_TEMP/episodic-pip-venv/bin/episodic-mcp" --help
+          "$RUNNER_TEMP/episodic-pip-venv/bin/python" -c "import episodic.mcp_server"
+
   mcp-sonar-stdio-contract:
     needs: episodic-tests
     runs-on: ubuntu-latest
