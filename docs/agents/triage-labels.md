@@ -19,7 +19,7 @@ When a skill mentions a role (e.g. "apply the AFK-ready triage label"), use the 
 Apply **`ready-for-agent` only when all of the following are true**:
 
 1. **Unblocked** — no open GitHub **blocked by** dependency (and no open issue named in a `Blocked by:` body line).
-2. **Parallel-safe** — picking this issue does not race another `ready-for-agent` issue on the same linear implementation chain (parent/sub-issue sequence, or explicit ordered slices on one plan). At most one ready issue per chain; other tickets in that chain stay specified but unlabeled until the frontier advances.
+2. **Parallel-safe** — picking this issue does not race another `ready-for-agent` issue on the same linear implementation chain (parent/sub-issue sequence, or explicit ordered slices on one plan). At most one ready issue per chain; other tickets in that chain stay specified but unlabeled on the triage axis until the frontier advances.
 3. **Fully specified** — acceptance criteria and scope are clear enough for an AFK agent without maintainer questions.
 
 When a blocker closes, add `ready-for-agent` to the **next** issue in that chain only. Remove `ready-for-agent` from issues that are blocked or mid-chain. Use native `blocked_by` edges so the GitHub UI and `gh issue view --json blockedBy` match the gate.
@@ -38,13 +38,13 @@ Every issue carries at least one Area label identifying the subsystem(s) it affe
 | `cli` | `episodic` CLI commands, flags, and terminal UX |
 | `docs` | Documentation, README, `AGENTS.md`, `GLOSSARY.md`, and planning docs |
 | `graph-model` | `MemoryGraph`, hot/cold layout, registry, locking, persistence, merge, and `.epgraph` |
-| `eval` | Eval corpora, manifests, retrieval benchmarks, and profiler |
+| `eval` | Eval datasets, manifests, retrieval benchmarks, and profiler |
 | `ui` | Local web visualizer UI, graph canvas, and step traversal inspector |
 | `ci` | GitHub Actions workflows, packaging, cross-repo CI, and repo hygiene |
 
 ## Kind labels
 
-Every issue carries at least one Kind label classifying the nature of the work (Wayfinder issues carry `wayfinder:map` or `wayfinder:task`, plus `enhancement` where applicable).
+Every non-Wayfinder issue carries at least one Kind label classifying the nature of the work (see [Assignment rules](#assignment-rules) for the Wayfinder exception).
 
 | Label | Meaning |
 | --- | --- |
@@ -60,7 +60,8 @@ Every issue carries at least one Kind label classifying the nature of the work (
 
 ## Assignment rules
 
-- **Required axes:** Every issue must carry **at least one Area label** and **at least one Kind label** (Wayfinder maps and tasks carry at least one Area label alongside `wayfinder:map` / `wayfinder:task` and `enhancement` where applicable).
+- **Required axes:** Every issue requires **at least one Area label** and **at least one Kind label**, with Wayfinder issues as the explicit exception (`wayfinder:map` + Area for maps; `wayfinder:task` + Area, plus `enhancement` where applicable, for child tasks).
+- **Triage optionality:** Triage labels are optional at creation; non-frontier chain tickets remain unlabeled on the triage axis until the frontier advances.
 - **Cross-cutting work:** Apply multiple Area or Kind labels only when an issue modifies or verifies multiple boundaries.
 - **Gate preservation:** Assigning Area and Kind labels must never add `ready-for-agent` to blocked, mid-chain, parent, or `deferred` issues; existing `ready-for-agent`, `ready-for-human`, and Wayfinder labels remain governed strictly by the `ready-for-agent` gate above.
 - **Secondary community labels:** GitHub's remaining default community labels (`duplicate`, `good first issue`, `help wanted`, `invalid`, `question`) remain intact as optional secondary labels while the three-axis set above is canonical.

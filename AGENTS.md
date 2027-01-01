@@ -74,7 +74,7 @@ Auto-updated by [`.github/workflows/changelog.yml`](./.github/workflows/changelo
 
 ### Issue tracker
 
-Issues are tracked in this repository's GitHub Issues; use the `gh` CLI. Every new or edited issue must carry at least one Area label and at least one Kind label (Wayfinder issues require at least one Area label alongside `wayfinder:map` or `wayfinder:task`, plus `enhancement` where applicable). See `docs/agents/issue-tracker.md`.
+Issues are tracked in this repository's GitHub Issues; use the `gh` CLI. Every new or edited issue requires at least one Area label and one Kind label—or `wayfinder:map` / `wayfinder:task` plus Area for Wayfinder issues; see `docs/agents/triage-labels.md` and `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
