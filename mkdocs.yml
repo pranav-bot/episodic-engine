@@ -1,0 +1,59 @@
+# Release-1 documentation site (MkDocs Material).
+# Curated public pages live under docs/; internal maintainer/agent guides are excluded.
+site_name: Episodic Engine
+site_description: Local context compiler and knowledge-graph layer for AI coding harnesses
+site_url: https://pranav-bot.github.io/episodic-engine/
+repo_url: https://github.com/pranav-bot/episodic-engine
+repo_name: pranav-bot/episodic-engine
+
+docs_dir: docs
+site_dir: site
+
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - navigation.top
+    - content.code.copy
+
+# Exclude internal agent/maintainer guides from both the built site and navigation.
+exclude_docs: |
+  /agents/
+  /ideas/
+
+markdown_extensions:
+  - admonition
+  - pymdownx.details
+  - pymdownx.highlight
+  - pymdownx.superfences
+  # Allows #269 to single-source root canonical docs (GLOSSARY.md, PERF.md, README.md,
+  # .agent-resources/CHANGELOG.md) as thin site entries instead of duplicating prose.
+  - pymdownx.snippets:
+      base_path:
+        - .
+        - docs
+      check_paths: true
+  - toc:
+      permalink: true
+
+validation:
+  nav:
+    omitted_files: info
+    not_found: warn
+    absolute_links: warn
+  links:
+    # Canonical ADR/benchmark docs link to source files outside docs_dir; MkDocs cannot
+    # validate those relative paths, so downgrade not_found while keeping nav strict.
+    not_found: info
+    anchors: warn
+    unrecognized_links: info
+    absolute_links: info
+
+# Scaffold nav; #269 extends this with curated Release-1 Home, Concepts, Guides,
+# Reference, and Benchmarks/Architecture/Releases sections.
+nav:
+  - Architecture:
+      - ADR-001: decisions/ADR-001-stdio-mcp-context-graph.md
+      - ADR-002: decisions/ADR-002-initialize-only-context-graph.md
+  - Benchmarks:
+      - Human Usefulness: benchmarks/human-usefulness.md
