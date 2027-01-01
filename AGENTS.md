@@ -74,11 +74,14 @@ Auto-updated by [`.github/workflows/changelog.yml`](./.github/workflows/changelo
 
 ### Issue tracker
 
-Issues are tracked in this repository's GitHub Issues; use the `gh` CLI. See `docs/agents/issue-tracker.md`.
+Issues are tracked in this repository's GitHub Issues; use the `gh` CLI. Every new or edited issue must carry at least one Area label and at least one Kind label (Wayfinder issues require at least one Area label alongside `wayfinder:map` or `wayfinder:task`, plus `enhancement` where applicable). See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
-Default five-label vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+Orthogonal three-axis label taxonomy (see `docs/agents/triage-labels.md` for full definitions, assignment rules, and the `ready-for-agent` gate):
+- **Area:** `search`, `ingestion`, `harness`, `cli`, `docs`, `graph-model`, `eval`, `ui`, `ci` (`docs` replaces `documentation`).
+- **Kind:** `spec`, `bug`, `enhancement`, `perf`, `security`, `refactor`, `deferred` (`deferred` is held past Release 1 and must never carry `ready-for-agent`).
+- **Triage & workflow:** `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`, `wayfinder:map`, `wayfinder:task`.
 
 ### Domain docs
 
