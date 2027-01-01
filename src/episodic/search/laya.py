@@ -26,10 +26,36 @@ _MAX_LABEL_CHARS = 512
 _MAX_PATH_CHARS = 512
 _MAX_LOCATOR_CHARS = 512
 _MAX_CRITERION_CHARS = 1_024
+_INFERENCE_TIME_HEADER = "x-inference-time-ms"
+_SERVER_TIMING_HEADER = "server-timing"
+_INFERENCE_METRIC = "inference"
+_DURATION_PARAM = "dur"
 
 
 class LayaSystemOneAdapter:
-    """SystemOneAdapter backed by a stateless laya-router /v1/systemone endpoint."""
+    """SystemOneAdapter backed by a stateless laya-router /v1/systemone endpoint.
+
+    The router reports its inference latency in HTTP response headers rather
+    than in the JSON body for text-encoder responses. This was observed on the
+    text-first ``laya.serve`` router, which sets ``X-Inference-Time-Ms: <ms>``
+    and ``Server-Timing: inference;dur=<ms>`` on its ``/v1/systemone``
+    replies; that is a property of the external, unpinned ``laya`` package
+    rather than a guarantee of this adapter, and a router that does not send
+    the headers simply leaves ``HopDecision.latency_ms`` as ``None``.
+
+    This adapter prefers a finite non-negative body ``latency_ms``
+    (Vega-first deployments) and otherwise falls back to
+    ``X-Inference-Time-Ms`` and then to the ``inference`` metric of
+    ``Server-Timing``; malformed or negative values are skipped, and
+    ``HopDecision.latency_ms`` stays ``None`` when no source yields a finite
+    non-negative number.
+
+    Encoder responses omit the optional decision fields: a missing ``abstain``
+    key means the router did not abstain, so ``HopDecision.abstained`` is
+    ``False``; a missing ``route`` means no route was reported, so
+    ``HopDecision.route`` stays ``None``. Neither value is inferred from the
+    model's confidence or probabilities.
+    """
 
     def __init__(
         self,
@@ -175,10 +201,11 @@ class LayaSystemOneAdapter:
             graph=self._graph,
             controls=self._controls,
         )
-        data = self._post_json(body)
+        data, response_headers = self._post_json(body)
         return _parse_response(
             data,
             alias_to_edge,
+            headers=response_headers,
             halt_on_model_abstain=self._halt_on_model_abstain,
             request_chars=len(body),
             criteria_chars=criteria_chars,
@@ -189,7 +216,7 @@ class LayaSystemOneAdapter:
             return http.client.HTTPSConnection(self._host, self._port, timeout=self._timeout)
         return http.client.HTTPConnection(self._host, self._port, timeout=self._timeout)
 
-    def _post_json(self, body: bytes) -> object:
+    def _post_json(self, body: bytes) -> tuple[object, dict[str, str]]:
         headers = {"Content-Type": "application/json"}
         if self._api_key is not None:
             headers["Authorization"] = f"Bearer {self._api_key}"
@@ -207,6 +234,7 @@ class LayaSystemOneAdapter:
                     raw_response = response.read()
                     status = response.status
                     reason = response.reason
+                    response_headers = _collect_response_headers(response.headers)
                     if response.will_close:
                         self._close_locked()
                     break
@@ -232,7 +260,7 @@ class LayaSystemOneAdapter:
                 raise ContextSearchError(f"laya-router returned HTTP {status} {reason}")
 
         try:
-            return json.loads(raw_response.decode("utf-8"))
+            return json.loads(raw_response.decode("utf-8")), response_headers
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             self.close()
             raise ContextSearchError("laya-router returned invalid JSON") from exc
@@ -261,6 +289,127 @@ class LayaSystemOneAdapter:
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> None:
         self.close()
+
+
+def _collect_response_headers(message: http.client.HTTPMessage) -> dict[str, str]:
+    """Flatten response headers into a dict of lower-cased names, joining repeats.
+
+    HTTP allows a header to appear more than once; comma-list headers such as
+    ``Server-Timing`` are then equivalent to one comma-joined value. Names are
+    lower-cased exactly once, here, so later lookups can use the normalized
+    name directly.
+    """
+
+    collected: dict[str, list[str]] = {}
+    for name, value in message.items():
+        collected.setdefault(str(name).lower(), []).append(str(value))
+    return {name: ", ".join(values) for name, values in collected.items()}
+
+
+def _header_latency_ms(headers: dict[str, str] | None) -> float | None:
+    """Read the router-reported inference latency from response headers.
+
+    ``X-Inference-Time-Ms`` wins over the ``inference`` metric of
+    ``Server-Timing``. Header names are expected to be normalized already
+    (lower-cased by :func:`_collect_response_headers`); lookup of the
+    normalized names is therefore case-insensitive end to end. Malformed,
+    negative, or non-finite values yield ``None`` instead of raising.
+    """
+
+    if not headers:
+        return None
+    direct = _parse_duration_ms(headers.get(_INFERENCE_TIME_HEADER))
+    if direct is not None:
+        return direct
+    return _parse_server_timing_ms(headers.get(_SERVER_TIMING_HEADER))
+
+
+def _parse_duration_ms(raw: object) -> float | None:
+    """Parse a millisecond duration, rejecting anything not a plain number.
+
+    The value must be a string holding a finite, non-negative number: empty
+    text, negative durations, ``nan``/``inf``, and trailing units such as
+    ``"12.5ms"`` all yield ``None``.
+    """
+
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    try:
+        number = float(text)
+    except ValueError:
+        return None
+    if not math.isfinite(number) or number < 0.0:
+        return None
+    return number
+
+
+def _split_server_timing_metrics(raw: str) -> list[str]:
+    """Split a ``Server-Timing`` value on commas outside of quoted strings.
+
+    A quoted duration may itself contain a comma (``inference;dur="1,2"``), so
+    commas inside double quotes do not separate metrics.
+    """
+
+    metrics: list[str] = []
+    current: list[str] = []
+    in_quotes = False
+    for char in raw:
+        if char == '"':
+            in_quotes = not in_quotes
+            current.append(char)
+            continue
+        if char == "," and not in_quotes:
+            metrics.append("".join(current))
+            current = []
+            continue
+        current.append(char)
+    metrics.append("".join(current))
+    return metrics
+
+
+def _parse_server_timing_ms(raw: object) -> float | None:
+    """Parse the ``inference`` metric out of a ``Server-Timing`` header value.
+
+    Handles multiple metrics (``db;dur=1.5, inference;dur=209.27``) and quoted
+    durations (``inference;dur="209.27"``). A quoted duration containing a comma
+    is not a valid number, so it yields ``None`` rather than a partial value.
+    """
+
+    if not isinstance(raw, str):
+        return None
+    for metric in _split_server_timing_metrics(raw):
+        parts = [part.strip() for part in metric.split(";")]
+        if not parts or parts[0].lower() != _INFERENCE_METRIC:
+            continue
+        for param in parts[1:]:
+            name, separator, value = param.partition("=")
+            if not separator or name.strip().lower() != _DURATION_PARAM:
+                continue
+            parsed = _parse_duration_ms(value.strip().strip('"'))
+            if parsed is not None:
+                return parsed
+    return None
+
+
+def _body_latency_ms(value: object) -> float | None:
+    """Parse a body ``latency_ms`` value, rejecting invalid numbers.
+
+    Integers too large to represent as a float are rejected rather than
+    raising ``OverflowError``.
+    """
+
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    if not math.isfinite(number) or number < 0.0:
+        return None
+    return number
 
 
 def _optional_str(value: str | None, field: str) -> str | None:
@@ -393,6 +542,7 @@ def _parse_response(
     data: object,
     alias_to_edge: dict[str, str],
     *,
+    headers: dict[str, str] | None = None,
     halt_on_model_abstain: bool,
     request_chars: int | None = None,
     criteria_chars: int | None = None,
@@ -412,14 +562,9 @@ def _parse_response(
     routing = data.get("routing")
     raw_model = routing.get("model") if isinstance(routing, dict) else None
     model = raw_model if isinstance(raw_model, str) else None
-    raw_latency = data.get("latency_ms")
-    latency_ms = (
-        float(raw_latency)
-        if isinstance(raw_latency, (int, float))
-        and not isinstance(raw_latency, bool)
-        and math.isfinite(float(raw_latency))
-        else None
-    )
+    latency_ms = _body_latency_ms(data.get("latency_ms"))
+    if latency_ms is None:
+        latency_ms = _header_latency_ms(headers)
     metadata = {
         "abstained": abstained,
         "route": route,
