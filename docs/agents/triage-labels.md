@@ -64,10 +64,10 @@ Every issue carries **exactly one** `model:*` label indicating the capability ti
 
 | Label | When to use | Popular model examples |
 | --- | --- | --- |
-| `model:orchestrator` | Coordinate multi-ticket specs, Wayfinder maps, task-graph dispatch, merges, and cross-ticket review | Claude Opus 4.5 / Sonnet 4.5, OpenAI GPT-5 / o3, Gemini 2.5 Pro |
-| `model:intelligent` | Solve high-ambiguity architecture, retrieval/ranking quality, System One hop-choice reasoning, concurrency, or security-boundary tickets without a step-by-step recipe | Claude Opus 4.5, OpenAI o3 / GPT-5 (high reasoning), Gemini 2.5 Pro |
-| `model:worker` | Implement well-specified single tickets with locked interfaces, specs, and tests (standard features, bugfixes, CLI, MCP, UI, and refactors) | Claude Sonnet 4.5, OpenAI GPT-5 / GPT-5-Codex, Gemini 2.5 Flash |
-| `model:fast` | Execute small, mechanical, low-ambiguity edits (dependency pins, dead-code/file cleanup, single-file doc tweaks, tiny flags) | Claude Haiku 4.5, OpenAI GPT-5 mini / GPT-4.1 mini, Gemini 2.5 Flash-Lite |
+| `model:orchestrator` | Coordinate multi-ticket specs, Wayfinder maps, task-graph dispatch, merges, and cross-ticket review | **US:** Claude Opus 5.6 / Sonnet 5.6, GPT-6.3 Astra / GPT-6.2 Sol, Gemini 4 Neon · **CN:** Kimi K3.1-Pro, GLM-5.4, Qwen4-Max, DeepSeek-V4-Pro |
+| `model:intelligent` | Solve high-ambiguity architecture, retrieval/ranking quality, System One hop-choice reasoning, concurrency, or security-boundary tickets without a step-by-step recipe | **US:** Claude Opus 5.6 / Fable 5.2, GPT-6.3 Astra, Gemini 4 Carbon / Neon · **CN:** DeepSeek-V4-Pro, GLM-5.4, Kimi K3.1-Pro, Qwen4-Max, MiniMax-M4 |
+| `model:worker` | Implement well-specified single tickets with locked interfaces, specs, and tests (standard features, bugfixes, CLI, MCP, UI, and refactors) | **US:** Claude Sonnet 5.6, GPT-6.2 Sol / GPT-6.1 Terra, Gemini 4 Hydrogen · **CN:** DeepSeek-V4.1-Flash, Qwen3-Coder-Next / Qwen4-Max, GLM-5.3, MiniMax-M4 |
+| `model:fast` | Execute small, mechanical, low-ambiguity edits (dependency pins, dead-code/file cleanup, single-file doc tweaks, tiny flags) | **US:** Claude Haiku 5.5, GPT-6 Luna, Gemini Helium / 3.5 Flash-Lite · **CN:** DeepSeek-V4.1-Flash, Qwen3.8-Flash-Next, GLM-5.3-Flash, Kimi K3.2-Flash, MiniMax-M4-Highspeed |
 | `model:none` | Do **not** dispatch to an automated coding model; reserved for `deferred`, `wontfix`, or `ready-for-human` issues | None (human or policy hold) |
 
 ## Assignment rules
