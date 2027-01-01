@@ -74,13 +74,14 @@ Auto-updated by [`.github/workflows/changelog.yml`](./.github/workflows/changelo
 
 ### Issue tracker
 
-Issues are tracked in this repository's GitHub Issues; use the `gh` CLI. Every new or edited issue requires at least one Area label and one Kind label—or `wayfinder:map` / `wayfinder:task` plus Area for Wayfinder issues; see `docs/agents/triage-labels.md` and `docs/agents/issue-tracker.md`.
+Issues are tracked in this repository's GitHub Issues; use the `gh` CLI. Every new or edited issue requires at least one Area label, one Kind label (or `wayfinder:map` / `wayfinder:task` plus Area for Wayfinder issues), and exactly one `model:*` label; see `docs/agents/triage-labels.md` and `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
-Orthogonal three-axis label taxonomy (see `docs/agents/triage-labels.md` for full definitions, assignment rules, and the `ready-for-agent` gate):
+Orthogonal four-axis label taxonomy (see `docs/agents/triage-labels.md` for full definitions, model examples, assignment rules, and the `ready-for-agent` gate):
 - **Area:** `search`, `ingestion`, `harness`, `cli`, `docs`, `graph-model`, `eval`, `ui`, `ci` (`docs` replaces `documentation`).
 - **Kind:** `spec`, `bug`, `enhancement`, `perf`, `security`, `refactor`, `deferred` (`deferred` is held past Release 1 and must never carry `ready-for-agent`).
+- **Model class:** `model:orchestrator`, `model:intelligent`, `model:worker`, `model:fast`, `model:none` (exactly one per issue).
 - **Triage & workflow:** `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`, `wayfinder:map`, `wayfinder:task`.
 
 ### Domain docs

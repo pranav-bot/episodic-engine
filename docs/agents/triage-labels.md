@@ -1,8 +1,8 @@
 # Triage Labels
 
-Issues in this repository use an orthogonal three-axis label taxonomy: **Area**, **Kind**, and **Triage / Workflow**.
+Issues in this repository use an orthogonal four-axis label taxonomy: **Area**, **Kind**, **Model Class**, and **Triage / Workflow**.
 
-The skills speak in terms of five canonical triage roles. This file maps those roles to the actual label strings used in this repo's issue tracker, alongside the canonical Area and Kind labels.
+The skills speak in terms of five canonical triage roles. This file maps those roles to the actual label strings used in this repo's issue tracker, alongside the canonical Area, Kind, and Model Class labels.
 
 | Label in mattpocock/skills | Label in our tracker | Meaning                                  |
 | -------------------------- | -------------------- | ---------------------------------------- |
@@ -58,10 +58,23 @@ Every non-Wayfinder issue carries at least one Kind label classifying the nature
 
 `deferred` marks work intentionally held past Release 1 ([#145](https://github.com/pranav-bot/episodic-engine/issues/145)): unlike `wontfix`, deferred items remain valid future scope, and unlike active backlog tickets, `deferred` issues must never carry `ready-for-agent`.
 
+## Model class labels
+
+Every issue carries **exactly one** `model:*` label indicating the capability tier recommended to implement or coordinate it. Model names below are representative equivalents; use any available model in the same capability tier.
+
+| Label | When to use | Popular model examples |
+| --- | --- | --- |
+| `model:orchestrator` | Coordinate multi-ticket specs, Wayfinder maps, task-graph dispatch, merges, and cross-ticket review | Claude Opus 4.5 / Sonnet 4.5, OpenAI GPT-5 / o3, Gemini 2.5 Pro |
+| `model:intelligent` | Solve high-ambiguity architecture, retrieval/ranking quality, System One hop-choice reasoning, concurrency, or security-boundary tickets without a step-by-step recipe | Claude Opus 4.5, OpenAI o3 / GPT-5 (high reasoning), Gemini 2.5 Pro |
+| `model:worker` | Implement well-specified single tickets with locked interfaces, specs, and tests (standard features, bugfixes, CLI, MCP, UI, and refactors) | Claude Sonnet 4.5, OpenAI GPT-5 / GPT-5-Codex, Gemini 2.5 Flash |
+| `model:fast` | Execute small, mechanical, low-ambiguity edits (dependency pins, dead-code/file cleanup, single-file doc tweaks, tiny flags) | Claude Haiku 4.5, OpenAI GPT-5 mini / GPT-4.1 mini, Gemini 2.5 Flash-Lite |
+| `model:none` | Do **not** dispatch to an automated coding model; reserved for `deferred`, `wontfix`, or `ready-for-human` issues | None (human or policy hold) |
+
 ## Assignment rules
 
-- **Required axes:** Every issue requires **at least one Area label** and **at least one Kind label**, with Wayfinder issues as the explicit exception (`wayfinder:map` + Area for maps; `wayfinder:task` + Area, plus `enhancement` where applicable, for child tasks).
+- **Required axes:** Every issue requires **at least one Area label**, **at least one Kind label** (with Wayfinder issues as the explicit exception: `wayfinder:map` + Area for maps; `wayfinder:task` + Area, plus `enhancement` where applicable, for child tasks), and **exactly one Model class label (`model:*`)**.
+- **Model-class alignment:** Assign `model:none` to `deferred`, `wontfix`, and `ready-for-human` issues; assign `model:orchestrator` to multi-ticket specs and Wayfinder maps.
 - **Triage optionality:** Triage labels are optional at creation; non-frontier chain tickets remain unlabeled on the triage axis until the frontier advances.
 - **Cross-cutting work:** Apply multiple Area or Kind labels only when an issue modifies or verifies multiple boundaries.
-- **Gate preservation:** Assigning Area and Kind labels must never add `ready-for-agent` to blocked, mid-chain, parent, or `deferred` issues; existing `ready-for-agent`, `ready-for-human`, and Wayfinder labels remain governed strictly by the `ready-for-agent` gate above.
-- **Secondary community labels:** GitHub's remaining default community labels (`duplicate`, `good first issue`, `help wanted`, `invalid`, `question`) remain intact as optional secondary labels while the three-axis set above is canonical.
+- **Gate preservation:** Assigning Area, Kind, and Model class labels must never add `ready-for-agent` to blocked, mid-chain, parent, or `deferred` issues; existing `ready-for-agent`, `ready-for-human`, and Wayfinder labels remain governed strictly by the `ready-for-agent` gate above.
+- **Secondary community labels:** GitHub's remaining default community labels (`duplicate`, `good first issue`, `help wanted`, `invalid`, `question`) remain intact as optional secondary labels while the four-axis set above is canonical.
