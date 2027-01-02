@@ -13,6 +13,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
+docs = ["mkdocs-material>=9.6"]
 
 [project.scripts]
 episodic = "episodic.cli.main:app"
