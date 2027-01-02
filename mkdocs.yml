@@ -30,9 +30,8 @@ markdown_extensions:
       permalink: true
 
 validation:
-  links:
-    # Canonical ADR/benchmark docs link to repo source files outside docs_dir.
-    not_found: info
+  nav:
+    omitted_files: warn
 
 # Scaffold nav; #269 extends this with curated Release-1 Home, Concepts, Guides,
 # Reference, and Benchmarks/Architecture/Releases sections.

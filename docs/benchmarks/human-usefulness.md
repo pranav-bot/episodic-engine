@@ -4,8 +4,8 @@ The fixed-task human usefulness benchmark scores `context_search` (the
 `algorithmic_walk` strategy by default, or `system_one_hop_choice` when a
 `SystemOneAdapter` is supplied) against a committed slice of four public legal
 and enterprise retrieval datasets. The default run makes no model calls, no
-embedding calls, and no network access. The driver is [`benchmarks/human_usefulness.py`](../../benchmarks/human_usefulness.py);
-the fixture lives under [`tests/fixtures/human_usefulness/`](../../tests/fixtures/human_usefulness/).
+embedding calls, and no network access. The driver is [`benchmarks/human_usefulness.py`](https://github.com/pranav-bot/episodic-engine/blob/dev/benchmarks/human_usefulness.py);
+the fixture lives under [`tests/fixtures/human_usefulness/`](https://github.com/pranav-bot/episodic-engine/tree/dev/tests/fixtures/human_usefulness).
 It is outside the shipped `episodic` package and is not imported by the MCP
 server, CLI, or context search.
 
@@ -17,9 +17,9 @@ measurements, and the applications/demos enabled by the search.
 
 The fixture is 54 Markdown documents and 11 fixed tasks. Dataset
 metadata, revisions, and licenses are pinned in
-[`tests/fixtures/human_usefulness/tasks.json`](../../tests/fixtures/human_usefulness/tasks.json),
+[`tests/fixtures/human_usefulness/tasks.json`](https://github.com/pranav-bot/episodic-engine/blob/dev/tests/fixtures/human_usefulness/tasks.json),
 and attribution and the excerpt license notice live in
-[`tests/fixtures/human_usefulness/SOURCES.md`](../../tests/fixtures/human_usefulness/SOURCES.md).
+[`tests/fixtures/human_usefulness/SOURCES.md`](https://github.com/pranav-bot/episodic-engine/blob/dev/tests/fixtures/human_usefulness/SOURCES.md).
 The datasets are not downloaded by tests; the full datasets stay out of the
 repository.
 
@@ -36,7 +36,7 @@ Sources and attribution: Legal RAG Bench (Isaacus) excerpts derive from the
 Judicial College of Victoria Criminal Charge Book (CC BY-NC-SA 4.0);
 HousingQA and Bar Exam QA are Stanford RegLab datasets (CC BY-SA 4.0);
 EnterpriseRAG-Bench is Onyx's synthetic "Redwood Inference" corpus (MIT). See
-[`tests/fixtures/human_usefulness/SOURCES.md`](../../tests/fixtures/human_usefulness/SOURCES.md)
+[`tests/fixtures/human_usefulness/SOURCES.md`](https://github.com/pranav-bot/episodic-engine/blob/dev/tests/fixtures/human_usefulness/SOURCES.md)
 for the full attribution and license notice.
 
 ### Tasks
